@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -70,12 +72,51 @@ function fakeBucket(
 type Row = Record<string, unknown>;
 
 function fakeDb(
-  opts: { failInsert?: boolean; failDup?: boolean; existing?: Row[] } = {},
+  opts: {
+    failInsert?: boolean;
+    failDup?: boolean;
+    failClaim?: boolean;
+    existing?: Row[];
+    claims?: Map<string, Row>;
+  } = {},
 ) {
   const leads: Row[] = [...(opts.existing ?? [])];
   const inserts: Row[] = [];
+  // api_idempotency: the primary key (principal, idem_key) lets one insert in.
+  const claims = opts.claims ?? new Map<string, Row>();
   const db = {
     from(table: string) {
+      if (table === "api_idempotency") {
+        const filters: Record<string, string> = {};
+        let before = "";
+        const c: Record<string, unknown> = {};
+        c.insert = async (row: Row) => {
+          if (opts.failClaim)
+            return { error: { code: "XX000", message: "db down" } };
+          const k = `${row.principal}/${row.idem_key}`;
+          if (claims.has(k))
+            return { error: { code: "23505", message: "dup" } };
+          claims.set(k, row);
+          return { error: null };
+        };
+        c.delete = () => c;
+        c.eq = (col: string, v: string) => ((filters[col] = v), c);
+        c.lt = (_col: string, v: string) => ((before = v), c);
+        c.select = () => c;
+        c.then = (resolve: (v: unknown) => void) => {
+          const k = `${filters.principal}/${filters.idem_key}`;
+          const row = claims.get(k);
+          if (!row || (before && String(row.expires_at) >= before)) {
+            return resolve({ data: [], error: null });
+          }
+          claims.delete(k);
+          return resolve({
+            data: [{ idem_key: filters.idem_key }],
+            error: null,
+          });
+        };
+        return c;
+      }
       if (table !== "leads") {
         const chain: Record<string, unknown> = {};
         chain.select = () => chain;
@@ -122,7 +163,7 @@ function fakeDb(
       return q;
     },
   } as unknown as ReplayDb;
-  return { db, leads, inserts };
+  return { db, leads, inserts, claims };
 }
 
 const K = (n: string) => `held-leads/2026-11-28/${n}.json`;
@@ -300,6 +341,88 @@ describe("replayHeld", () => {
     expect(r.ok).toBe(false);
     expect(inserts).toHaveLength(0);
     expect(objects.size).toBe(1);
+  });
+
+  it("two calls at the same time insert one object once: the loser sees the claim and leaves the object", async () => {
+    const f = fakeBucket({ [K("a")]: held() });
+    const claims = new Map<string, Row>();
+    const a = fakeDb({ claims });
+    const b = fakeDb({ claims, existing: a.leads });
+    // Run both to the end; whichever gets the claim inserts, the other must not.
+    const [ra, rb] = await Promise.all([
+      replayHeld({ bucket: f.bucket, db: a.db, mode: "live" }),
+      replayHeld({ bucket: f.bucket, db: b.db, mode: "live" }),
+    ]);
+    expect(ra.counts.inserted + rb.counts.inserted).toBe(1);
+    expect(a.inserts.length + b.inserts.length).toBe(1);
+    expect(a.leads.filter((l) => l.phone === "+12025550123")).toHaveLength(1);
+    // Every claim is let go once the round is over.
+    expect(claims.size).toBe(0);
+  });
+
+  it("leaves an object alone while another round holds its claim, and takes it over once the lease ran out", async () => {
+    const f = fakeBucket({ [K("a")]: held() });
+    const claims = new Map<string, Row>();
+    const held1 = fakeDb({ claims });
+    // Another round holds the claim now.
+    await held1.db.from("api_idempotency").insert({
+      principal: "replay-held",
+      idem_key: createHash("sha256").update(K("a")).digest("hex"),
+      expires_at: new Date(Date.now() + 5 * 60 * 1000).toISOString(),
+    });
+    const busy = await replayHeld({
+      bucket: f.bucket,
+      db: held1.db,
+      mode: "live",
+    });
+    expect(busy).toMatchObject({ ok: true });
+    expect(busy.counts).toMatchObject({ listed: 1, inserted: 0, kept: 1 });
+    expect(held1.inserts).toHaveLength(0);
+    expect(f.objects.size).toBe(1);
+    // A claim past its lease belonged to a dead round.
+    for (const row of claims.values()) {
+      row.expires_at = new Date(Date.now() - 1000).toISOString();
+    }
+    const after = await replayHeld({
+      bucket: f.bucket,
+      db: held1.db,
+      mode: "live",
+    });
+    expect(after.counts).toMatchObject({ inserted: 1, kept: 0 });
+    expect(claims.size).toBe(0);
+  });
+
+  it("releases the claim when the insert fails, so the next round can try again, and stops when the claim itself fails", async () => {
+    const f = fakeBucket({ [K("a")]: held() });
+    const claims = new Map<string, Row>();
+    const failing = fakeDb({ claims, failInsert: true });
+    const r = await replayHeld({
+      bucket: f.bucket,
+      db: failing.db,
+      mode: "live",
+    });
+    expect(r).toMatchObject({ ok: false, error: "db-insert-failed" });
+    expect(claims.size).toBe(0);
+    expect(f.objects.size).toBe(1);
+
+    const noClaim = fakeDb({ failClaim: true });
+    const r2 = await replayHeld({
+      bucket: f.bucket,
+      db: noClaim.db,
+      mode: "live",
+    });
+    expect(r2).toMatchObject({ ok: false, error: "db-insert-failed" });
+    expect(noClaim.inserts).toHaveLength(0);
+  });
+
+  it("dry mode takes no claim", async () => {
+    const f = fakeBucket({ [K("a")]: held() });
+    const claims = new Map<string, Row>();
+    const { db } = fakeDb({ claims });
+    const spy = vi.spyOn(db, "from");
+    await replayHeld({ bucket: f.bucket, db, mode: "dry" });
+    expect(spy.mock.calls.map((c) => c[0])).not.toContain("api_idempotency");
+    expect(claims.size).toBe(0);
   });
 
   it("dry mode checks everything and inserts and deletes nothing", async () => {

@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 import { HOLD_PREFIX, type HeldLead } from "@/lib/cloudflare/lead-hold";
@@ -15,7 +17,10 @@ import { LeadSchema, type LeadInput } from "@/lib/validation/lead";
  * Standard: store-and-forward with idempotent replay (the consumer side of the
  * transactional outbox). Delivery is at least once; the duplicate check before
  * each insert makes a second pass over the same object insert nothing; the
- * object is deleted only after its insert returned an id.
+ * object is deleted only after its insert returned an id. Two calls at the same
+ * time (a cron round and a manual one) cannot both insert one object: each
+ * object is claimed first through a row in `api_idempotency` whose primary key
+ * (principal, idem_key) lets exactly one writer in.
  *
  * Data minimisation (GDPR Art. 5(1)(c) as the house standard): this module logs
  * nothing. The caller logs one fixed line of counts. Never a lead field, the IP
@@ -49,6 +54,10 @@ const HOUR_MS = 60 * 60 * 1000;
 /** An app insert that landed late still carries its own consent_ts a little after receivedAt. */
 const DUPLICATE_BEFORE_MS = 60 * 1000;
 const DUPLICATE_AFTER_MS = 5 * 60 * 1000;
+/** The claim row per object: `api_idempotency` (principal, idem_key) is its primary key. */
+const CLAIM_PRINCIPAL = "replay-held";
+/** A claim a crashed round left behind frees itself after this (the cron comes every 15 minutes). */
+const CLAIM_LEASE_MS = 10 * 60 * 1000;
 /** The owner-approved test enquiry (OPS-399): deleted, never inserted. */
 const TEST_NAME_PREFIX = "TEST Crew";
 
@@ -121,6 +130,55 @@ function parseRecord(key: string, text: string): Parsed | null {
     },
   };
   return { key, record, receivedMs };
+}
+
+type ClaimResult = "claimed" | "busy" | "error";
+
+/**
+ * Take the claim on one object: an insert into `api_idempotency` keyed by the
+ * hash of the object key (never the key itself). The primary key lets one
+ * writer in; a second gets 23505 and leaves the object to the first. A claim
+ * past its lease belonged to a round that died, and is replaced once.
+ */
+async function claimRecord(db: ReplayDb, key: string): Promise<ClaimResult> {
+  const idemKey = createHash("sha256").update(key).digest("hex");
+  const tryInsert = () =>
+    db.from("api_idempotency").insert({
+      principal: CLAIM_PRINCIPAL,
+      idem_key: idemKey,
+      request_hash: idemKey,
+      state: "in_progress",
+      expires_at: new Date(Date.now() + CLAIM_LEASE_MS).toISOString(),
+    });
+  const first = await tryInsert();
+  if (!first.error) return "claimed";
+  if (first.error.code !== "23505") return "error";
+  const stale = await db
+    .from("api_idempotency")
+    .delete()
+    .eq("principal", CLAIM_PRINCIPAL)
+    .eq("idem_key", idemKey)
+    .lt("expires_at", new Date().toISOString())
+    .select("idem_key");
+  if (stale.error || (stale.data ?? []).length === 0) {
+    return stale.error ? "error" : "busy";
+  }
+  const second = await tryInsert();
+  if (!second.error) return "claimed";
+  return second.error.code === "23505" ? "busy" : "error";
+}
+
+/** Let go of a claim. A failure here only means the lease runs out by itself. */
+async function releaseClaim(db: ReplayDb, key: string): Promise<void> {
+  try {
+    await db
+      .from("api_idempotency")
+      .delete()
+      .eq("principal", CLAIM_PRINCIPAL)
+      .eq("idem_key", createHash("sha256").update(key).digest("hex"));
+  } catch {
+    // The lease ends the claim.
+  }
 }
 
 async function listKeys(
@@ -257,134 +315,146 @@ export async function replayHeld(opts: {
         company: data.company,
       }) || rateSpam;
 
-    // Idempotency: the same phone with a consent time from one minute before to
-    // five minutes after receivedAt is this enquiry (or the app stored it late).
-    const dup = await db
-      .from("leads")
-      .select("id")
-      .eq("phone", data.phone)
-      .gte(
-        "consent_ts",
-        new Date(receivedMs - DUPLICATE_BEFORE_MS).toISOString(),
-      )
-      .lte(
-        "consent_ts",
-        new Date(receivedMs + DUPLICATE_AFTER_MS).toISOString(),
-      )
-      .limit(1);
-    if (dup.error) {
-      return finish({ ok: false, error: "db-insert-failed" });
+    // Claim the object before anything is read or written for it. Dry and
+    // selftest runs write nothing, so they take no claim.
+    if (live) {
+      const claim = await claimRecord(db, key);
+      if (claim === "error")
+        return finish({ ok: false, error: "db-insert-failed" });
+      if (claim === "busy") continue; // another call has this object; it stays
     }
-    if ((dup.data ?? []).length > 0) {
-      counts.duplicate++;
+    try {
+      // Idempotency: the same phone with a consent time from one minute before to
+      // five minutes after receivedAt is this enquiry (or the app stored it late).
+      const dup = await db
+        .from("leads")
+        .select("id")
+        .eq("phone", data.phone)
+        .gte(
+          "consent_ts",
+          new Date(receivedMs - DUPLICATE_BEFORE_MS).toISOString(),
+        )
+        .lte(
+          "consent_ts",
+          new Date(receivedMs + DUPLICATE_AFTER_MS).toISOString(),
+        )
+        .limit(1);
+      if (dup.error) {
+        return finish({ ok: false, error: "db-insert-failed" });
+      }
+      if ((dup.data ?? []).length > 0) {
+        counts.duplicate++;
+        await drop(key);
+        continue;
+      }
+
+      if (!live) {
+        counts.wouldInsert++;
+        continue;
+      }
+
+      // The same slug lookups as /api/leads. A lookup error means the database is
+      // not answering properly: stop and keep the object rather than store the
+      // lead without its matter and place.
+      let practiceAreaId: string | null = null;
+      let countyId: string | null = null;
+      let cityId: string | null = null;
+      if (data.practice_area) {
+        const r = await db
+          .from("practice_areas")
+          .select("id")
+          .eq("slug", data.practice_area)
+          .maybeSingle();
+        if (r.error) {
+          return finish({ ok: false, error: "db-insert-failed" });
+        }
+        practiceAreaId = r.data?.id ?? null;
+      }
+      if (data.county_slug) {
+        const r = await db
+          .from("counties")
+          .select("id")
+          .eq("slug", data.county_slug)
+          .maybeSingle();
+        if (r.error) {
+          return finish({ ok: false, error: "db-insert-failed" });
+        }
+        countyId = r.data?.id ?? null;
+      }
+      if (data.city_slug && countyId) {
+        const r = await db
+          .from("cities")
+          .select("id")
+          .eq("slug", data.city_slug)
+          .eq("county_id", countyId)
+          .maybeSingle();
+        if (r.error) {
+          return finish({ ok: false, error: "db-insert-failed" });
+        }
+        cityId = r.data?.id ?? null;
+      }
+
+      const localeTag = data.locale ? LOCALE_LEAD_TAG[data.locale] : null;
+      const tags = [
+        ...(localeTag ? [localeTag] : []),
+        "held-replay",
+        ...(record.reason === "app-timeout" ? ["captcha-unchecked"] : []),
+      ];
+      const insert = await db
+        .from("leads")
+        .insert({
+          full_name: data.full_name,
+          email: data.email ?? null,
+          phone: data.phone,
+          preferred_contact: data.preferred_contact ?? "phone",
+          practice_area_id: practiceAreaId,
+          county_id: countyId,
+          city_id: cityId,
+          incident_date: data.incident_date ?? null,
+          description: data.description ?? null,
+          has_attorney: data.has_attorney ?? false,
+          // What the person ticked, never a fixed true (OPS-410 makes the box optional).
+          consent_contact:
+            (record.lead as { consent_contact?: unknown }).consent_contact ===
+            true,
+          consent_text: consentTextFor(data.locale),
+          tags,
+          consent_ip: parseClientIp(ip, null),
+          consent_ts: record.receivedAt,
+          source_url: data.source_url ?? null,
+          landing_url: data.landing_url ?? null,
+          utm_source: data.utm_source ?? null,
+          utm_medium: data.utm_medium ?? null,
+          utm_campaign: data.utm_campaign ?? null,
+          utm_term: data.utm_term ?? null,
+          utm_content: data.utm_content ?? null,
+          gclid: data.gclid ?? null,
+          referrer: data.referrer ?? null,
+          user_agent: record.consent.userAgent,
+          status: isSpam ? "spam" : "new",
+        })
+        .select("id")
+        .maybeSingle();
+      const id = insert.data?.id ?? null;
+      if (insert.error || !id) {
+        return finish({ ok: false, error: "db-insert-failed" });
+      }
+
+      counts.inserted++;
+      if (isSpam) counts.spam++;
+      inserted.push({
+        id: String(id),
+        data,
+        receivedAt: record.receivedAt,
+        reason: record.reason,
+        isSpam,
+        ip,
+      });
+      // Delete only after the insert returned an id.
       await drop(key);
-      continue;
+    } finally {
+      if (live) await releaseClaim(db, key);
     }
-
-    if (!live) {
-      counts.wouldInsert++;
-      continue;
-    }
-
-    // The same slug lookups as /api/leads. A lookup error means the database is
-    // not answering properly: stop and keep the object rather than store the
-    // lead without its matter and place.
-    let practiceAreaId: string | null = null;
-    let countyId: string | null = null;
-    let cityId: string | null = null;
-    if (data.practice_area) {
-      const r = await db
-        .from("practice_areas")
-        .select("id")
-        .eq("slug", data.practice_area)
-        .maybeSingle();
-      if (r.error) {
-        return finish({ ok: false, error: "db-insert-failed" });
-      }
-      practiceAreaId = r.data?.id ?? null;
-    }
-    if (data.county_slug) {
-      const r = await db
-        .from("counties")
-        .select("id")
-        .eq("slug", data.county_slug)
-        .maybeSingle();
-      if (r.error) {
-        return finish({ ok: false, error: "db-insert-failed" });
-      }
-      countyId = r.data?.id ?? null;
-    }
-    if (data.city_slug && countyId) {
-      const r = await db
-        .from("cities")
-        .select("id")
-        .eq("slug", data.city_slug)
-        .eq("county_id", countyId)
-        .maybeSingle();
-      if (r.error) {
-        return finish({ ok: false, error: "db-insert-failed" });
-      }
-      cityId = r.data?.id ?? null;
-    }
-
-    const localeTag = data.locale ? LOCALE_LEAD_TAG[data.locale] : null;
-    const tags = [
-      ...(localeTag ? [localeTag] : []),
-      "held-replay",
-      ...(record.reason === "app-timeout" ? ["captcha-unchecked"] : []),
-    ];
-    const insert = await db
-      .from("leads")
-      .insert({
-        full_name: data.full_name,
-        email: data.email ?? null,
-        phone: data.phone,
-        preferred_contact: data.preferred_contact ?? "phone",
-        practice_area_id: practiceAreaId,
-        county_id: countyId,
-        city_id: cityId,
-        incident_date: data.incident_date ?? null,
-        description: data.description ?? null,
-        has_attorney: data.has_attorney ?? false,
-        // What the person ticked, never a fixed true (OPS-410 makes the box optional).
-        consent_contact:
-          (record.lead as { consent_contact?: unknown }).consent_contact ===
-          true,
-        consent_text: consentTextFor(data.locale),
-        tags,
-        consent_ip: parseClientIp(ip, null),
-        consent_ts: record.receivedAt,
-        source_url: data.source_url ?? null,
-        landing_url: data.landing_url ?? null,
-        utm_source: data.utm_source ?? null,
-        utm_medium: data.utm_medium ?? null,
-        utm_campaign: data.utm_campaign ?? null,
-        utm_term: data.utm_term ?? null,
-        utm_content: data.utm_content ?? null,
-        gclid: data.gclid ?? null,
-        referrer: data.referrer ?? null,
-        user_agent: record.consent.userAgent,
-        status: isSpam ? "spam" : "new",
-      })
-      .select("id")
-      .maybeSingle();
-    const id = insert.data?.id ?? null;
-    if (insert.error || !id) {
-      return finish({ ok: false, error: "db-insert-failed" });
-    }
-
-    counts.inserted++;
-    if (isSpam) counts.spam++;
-    inserted.push({
-      id: String(id),
-      data,
-      receivedAt: record.receivedAt,
-      reason: record.reason,
-      isSpam,
-      ip,
-    });
-    // Delete only after the insert returned an id.
-    await drop(key);
   }
 
   return finish({ ok: true });
