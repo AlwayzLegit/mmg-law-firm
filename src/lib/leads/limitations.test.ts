@@ -20,12 +20,8 @@ describe("ruleForPracticeArea", () => {
   });
 
   it("a public-entity defendant overrides everything with the 6-month claim", () => {
-    expect(
-      ruleForPracticeArea("car-accidents", { governmentEntity: true }),
-    ).toBe(GOVERNMENT_CLAIM);
-    expect(
-      ruleForPracticeArea("wrongful-termination", { governmentEntity: true }),
-    ).toBe(GOVERNMENT_CLAIM);
+    expect(ruleForPracticeArea("car-accidents", { governmentEntity: true })).toBe(GOVERNMENT_CLAIM);
+    expect(ruleForPracticeArea("wrongful-termination", { governmentEntity: true })).toBe(GOVERNMENT_CLAIM);
   });
 });
 
@@ -51,16 +47,8 @@ describe("deadlineFor", () => {
     expect(g.daysLeft).toBe(51);
     expect(g.tone).toBe("urgent");
 
-    expect(deadlineFor("2024-01-01", PERSONAL_INJURY, now)!.tone).toBe(
-      "passed",
-    );
-    expect(
-      deadlineFor(
-        "2026-06-01",
-        PERSONAL_INJURY,
-        Date.parse("2028-01-01T00:00:00Z"),
-      )!.tone,
-    ).toBe("warn");
+    expect(deadlineFor("2024-01-01", PERSONAL_INJURY, now)!.tone).toBe("passed");
+    expect(deadlineFor("2026-06-01", PERSONAL_INJURY, Date.parse("2028-01-01T00:00:00Z"))!.tone).toBe("warn");
   });
 
   it("returns null without a usable incident date", () => {
