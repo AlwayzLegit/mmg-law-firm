@@ -645,3 +645,70 @@ After an enquiry is stored, the site sends ONE pointer to the Crew's Leads board
 - **`/api/health` has an eighth key**, `leads`: `lastStoredAt` (time of the last stored non-spam enquiry), `failedStores24h` and `failedPointers24h`. `null` means not counted (no bucket, an error or no answer in 3 seconds). The counts never change `ok`, `status` or the 503.
 - **Staging proof.** `LEADS_REHEARSAL=1` is set on staging only: every pointer is marked a rehearsal on the board, and `POST /api/cron/lead-pointer-selftest` sends one (3 an hour) and answers `{ ok, pageId }`. It answers 404 where `LEADS_REHEARSAL` is not 1. The staging deploy calls it after its deploy steps (`continue-on-error`, so a board outage cannot fail a deploy) and prints `lead pointer selftest: ok page [id]`.
 - **Before it works on production**, `crew-intake` must be deployed with the `MmgLawIntake` entrypoint (AlwayzLegit-Crew OPS-373 and the follow-up). Until then the binding is missing at deploy time; check the receiver first. This change adds no secret and no Supabase migration.
+
+## Supabase safety export (OPS-430)
+
+Part of OPS-353 (the move off Supabase). The database answers only part of the
+day (OPS-345), and no copy of the firm's data exists outside Supabase until
+OPS-366's copy runs. This export keeps one in a private R2 bucket, read from
+outside, in the first window the database answers.
+
+**What it holds.** `workflow: Supabase safety export`
+(`.github/workflows/supabase-export.yml`, script `scripts/supabase-export/export.mjs`)
+writes `exports/[UTC stamp]/` in the bucket `mmg-law-supabase-export`:
+`tables/[name].json` for every public table (27 expected; the run prints how many
+PostgREST lists and names any difference), `auth-users.json`,
+`storage-[bucket]-part-NNN.tar.gz` and `storage-[bucket]-index.json` for each
+Storage bucket (`attorney-headshots`, `media`), and `manifest.json` with exact row
+counts per table, the Auth user count, files and bytes per bucket, and a sha256
+for every object. `exports/latest-complete.json` points at the newest complete
+export and is written last, after every file and the manifest were read back
+(size and sha256). A run that stops earlier leaves a folder with no manifest and
+no pointer: that folder is not an export.
+
+**It holds client personal data.** The bucket stays private: never bound to a
+Worker, no `r2.dev` address, no custom domain. The script reads both settings
+before it touches Supabase and refuses (`refused: ... is public`, or
+`refused: bucket mmg-law-supabase-export not found`) otherwise. Creating the
+bucket is a Cloudflare account change outside the Crew (OPS-431). The repo is
+public, so the log is too: names, counts, sizes, yes or no, never a row value,
+host or key.
+
+**Read-only.** The client in `export.mjs` sends only `GET /rest/v1/*`,
+`GET /auth/v1/admin/users`, `GET /storage/v1/bucket`,
+`POST /storage/v1/object/list/*` and `GET /storage/v1/object/authenticated/*`.
+Any other request throws before it leaves the machine (tested). Nothing writes to
+Supabase.
+
+**Password hashes are not in it.** The Admin API never returns
+`encrypted_password`, and no secret the repo holds reaches the `auth` schema (a
+`DATABASE_URL` secret would, and is the owner's). The manifest says
+`hashes: false`. OPS-365's `import-users` sends a user without a hash a new invite
+after the move, so only a password is lost.
+
+**When it runs.** On a schedule every 2 hours (`17 */2 * * *`) and by hand
+(Actions, Supabase safety export, Run workflow; run it from main).
+
+- A scheduled run ends at once with `already complete: exports/[stamp]/` when
+  `latest-complete.json` is in the bucket. A schedule cannot remove itself, so this
+  idle rule is how it "stops": the run costs about a minute.
+- If the database answers neither of two probes 30 seconds apart, the run prints
+  `database not answering, no export this run` and ends green. Expected while
+  Supabase is down; not a failure.
+- A database that goes down mid-export fails the run (red). Nothing is marked
+  complete; the next scheduled run tries again.
+- Hand start inputs: `mode` preflight (default: reads and counts, uploads nothing,
+  downloads no file) or export; `force` yes exports again even when a complete
+  export exists.
+
+**Reading a manifest.**
+`pnpm exec wrangler r2 object get mmg-law-supabase-export/exports/[stamp]/manifest.json --remote --pipe`
+(or open it in the Cloudflare dashboard). The last log line of a good run reads:
+`export complete: exports/[stamp]/ tables N of N, rows R, auth users U (hashes no), files F (...), read back ok`.
+
+**How to stop it.** Remove the `schedule:` block from the workflow, or disable the
+workflow in Actions. To drop the exports, delete the bucket's objects in the
+Cloudflare dashboard (deleting data is the owner's).
+
+**Tests.** `node --test scripts/supabase-export/export.test.mjs`, also a step of
+`ci.yml` ("Export tests"). Fakes only: no network, no Cloudflare, no database.
