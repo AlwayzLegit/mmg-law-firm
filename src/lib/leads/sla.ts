@@ -9,7 +9,10 @@ export const SLA_WARN_MINUTES = 60;
 export type SlaTone = "ok" | "warn" | "breach";
 
 export function ageMinutes(createdAt: string | Date, now = Date.now()): number {
-  const t = typeof createdAt === "string" ? new Date(createdAt).getTime() : createdAt.getTime();
+  const t =
+    typeof createdAt === "string"
+      ? new Date(createdAt).getTime()
+      : createdAt.getTime();
   return Math.max(0, Math.floor((now - t) / 60000));
 }
 

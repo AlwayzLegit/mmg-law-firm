@@ -18,7 +18,10 @@
     {
       "binding": "WORKER_SELF_REFERENCE",
       "service": "mmg-law-firm"
-    }
+    },
+    // OPS-372: the Crew's shared intake Worker, entrypoint MmgLawIntake. The site sends one
+    // pointer per enquiry to the Leads board through it and holds no key (see src/lib/leads/pointer.ts).
+    { "binding": "LEADS", "service": "crew-intake", "entrypoint": "MmgLawIntake" }
   ],
   // Cloudflare Images binding: with it, OpenNext resizes/encodes /_next/image
   // requests (AVIF/WebP at the requested width). Without it the original file
@@ -72,7 +75,8 @@
         {
           "binding": "WORKER_SELF_REFERENCE",
           "service": "mmg-law-firm-staging"
-        }
+        },
+        { "binding": "LEADS", "service": "crew-intake", "entrypoint": "MmgLawIntake" }
       ],
       "images": { "binding": "IMAGES" },
       "r2_buckets": [
@@ -93,7 +97,10 @@
       "routes": [],
       "workers_dev": true,
       "vars": {
-        "NEXT_PUBLIC_SITE_URL": "https://staging.mmg-lawfirm.com"
+        "NEXT_PUBLIC_SITE_URL": "https://staging.mmg-lawfirm.com",
+        // OPS-372: staging only. Marks every pointer a rehearsal on the Leads board and turns on
+        // POST /api/cron/lead-pointer-selftest (404 everywhere else).
+        "LEADS_REHEARSAL": "1"
       },
       "observability": { "enabled": true }
     }

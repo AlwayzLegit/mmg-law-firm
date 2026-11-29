@@ -399,6 +399,23 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
 
+      # OPS-372: staging proof of the lead pointer. The app Worker sends one rehearsal pointer to the
+      # Crew's Leads board through the LEADS binding (crew-intake). The route answers 404 unless
+      # LEADS_REHEARSAL is 1, which only the staging Worker sets. The step gates nothing: a failed
+      # line sends the pull request back, it does not stop the deploy. Reaches both deploy.yml runs,
+      # which call this file.
+      - name: Lead pointer selftest
+        if: inputs.target == 'staging'
+        continue-on-error: true
+        run: |
+          res=$(curl -s --max-time 60 -X POST -w '\n%{http_code}' "$SITE_URL/api/cron/lead-pointer-selftest" || true)
+          status=$(echo "$res" | tail -1); body=$(echo "$res" | head -n -1)
+          if [ "$status" = 200 ] && [ "$(echo "$body" | jq -r '.ok')" = true ]; then
+            echo "lead pointer selftest: ok page $(echo "$body" | jq -r '.pageId')"
+          else
+            echo "lead pointer selftest: failed $(echo "$body" | jq -r '.reason // "no answer"' 2>/dev/null) (status ${status:-none})"
+          fi
+
   # Reads the live site from outside after the deploy (black box, GET only,
   # no secret, no environment). The caller's production job needs this job of
   # staging, so a red check here keeps production from starting.

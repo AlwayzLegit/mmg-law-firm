@@ -1,5 +1,6 @@
 import { env } from "@/lib/env";
 import { envName } from "@/lib/cloudflare/error-count";
+import { countLeadEvents24h, readLastStoredAt } from "@/lib/leads/lead-events";
 import { getStaticSupabase, isSupabaseConfigured } from "@/lib/supabase/server";
 
 /**
@@ -24,8 +25,19 @@ import { getStaticSupabase, isSupabaseConfigured } from "@/lib/supabase/server";
  * is not applied yet, or the read failed. The counts never change ok, status,
  * failing or the 503: a 503 keeps meaning that the database does not answer.
  *
+ * Lead storage (OPS-372): the body also holds a leads block with the time of the
+ * newest stored lead and two counts of the last 24 hours, enquiries or texts the
+ * database refused (failedStores24h) and pointers to the Leads board that were
+ * refused or not sent (failedPointers24h). The two counts are R2 markers
+ * (src/lib/leads/lead-events.ts), so they are still counted while the database is
+ * down; null means not counted (no bucket, an error or no answer in 3 seconds).
+ * lastStoredAt is the time the site last stored a (non-spam) enquiry, a marker in
+ * the same bucket (the leads table is admin-only and this route never uses the
+ * service role). Counts and one time only. They never change ok, status,
+ * failing or the 503, which keep meaning that the database does not answer.
+ *
  * What it never returns: error text, row data, keys, project names, a path.
- * The body holds exactly the seven keys of PublicHealth.
+ * The body holds exactly the eight keys of PublicHealth.
  */
 export const DATABASE_TIMEOUT_MS = 5_000;
 
@@ -39,6 +51,17 @@ export interface PublicHealth {
   errors24h: number | null;
   /** Server errors (5xx) in about the last 3 hours; null when not counted. */
   errors3h: number | null;
+  /** Lead storage, counts and one time only (OPS-372). */
+  leads: LeadHealth;
+}
+
+export interface LeadHealth {
+  /** Time the site last stored a (non-spam) enquiry; null when not read. */
+  lastStoredAt: string | null;
+  /** Enquiries or texts the database refused in the last 24 hours; null when not counted. */
+  failedStores24h: number | null;
+  /** Pointers to the Leads board that were refused or not sent in the last 24 hours; null when not counted. */
+  failedPointers24h: number | null;
 }
 
 export interface ErrorCounts {
@@ -104,6 +127,15 @@ export async function checkDatabase(
   }
 }
 
+export async function readLeadHealth(): Promise<LeadHealth> {
+  const [lastStoredAt, failedStores24h, failedPointers24h] = await Promise.all([
+    readLastStoredAt(),
+    countLeadEvents24h("not-stored"),
+    countLeadEvents24h("pointer-failed"),
+  ]);
+  return { lastStoredAt, failedStores24h, failedPointers24h };
+}
+
 export async function publicHealth(
   now: Date = new Date(),
 ): Promise<PublicHealth> {
@@ -112,6 +144,7 @@ export async function publicHealth(
     checkDatabase(),
     readErrorCounts(),
   ]);
+  const leads = await readLeadHealth();
   if (!databaseOk) failing.push("database");
   const ok = failing.length === 0;
   return {
@@ -122,5 +155,6 @@ export async function publicHealth(
     timestamp: now.toISOString(),
     errors24h: counts.errors24h,
     errors3h: counts.errors3h,
+    leads,
   };
 }

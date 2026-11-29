@@ -9,10 +9,16 @@ const mocks = vi.hoisted(() => ({
   select: vi.fn(),
   eq: vi.fn(),
   limit: vi.fn(),
+  countEvents: vi.fn(),
+  lastStored: vi.fn(),
 }));
 vi.mock("@/lib/supabase/server", () => ({
   isSupabaseConfigured: mocks.configured,
   getStaticSupabase: () => ({ from: mocks.from, rpc: mocks.rpc }),
+}));
+vi.mock("@/lib/leads/lead-events", () => ({
+  countLeadEvents24h: mocks.countEvents,
+  readLastStoredAt: mocks.lastStored,
 }));
 vi.mock("@/lib/env", () => ({
   env: {
@@ -24,12 +30,13 @@ import * as routeModule from "./route";
 import { DATABASE_TIMEOUT_MS } from "@/lib/health";
 
 const { GET } = routeModule;
-// Seven keys since OPS-21: the five of OPS-27 and two server-error counts.
-const SEVEN_KEYS = [
+// Eight keys since OPS-372: the five of OPS-27, two server-error counts (OPS-21) and the leads block.
+const EIGHT_KEYS = [
   "env",
   "errors24h",
   "errors3h",
   "failing",
+  "leads",
   "ok",
   "status",
   "timestamp",
@@ -48,6 +55,10 @@ describe("GET /api/health", () => {
       data: [{ id: "private-row-id" }],
       error: null,
     });
+    mocks.countEvents.mockImplementation(async (kind: string) =>
+      kind === "not-stored" ? 2 : 1,
+    );
+    mocks.lastStored.mockResolvedValue("2026-11-29T14:00:00.000Z");
     mocks.rpc.mockReturnValue({ abortSignal: mocks.rpcAbortSignal });
     mocks.rpcAbortSignal.mockResolvedValue({
       data: [{ errors24h: 4, errors3h: 1 }],
@@ -56,11 +67,11 @@ describe("GET /api/health", () => {
   });
   afterEach(() => vi.restoreAllMocks());
 
-  it("answers 200 healthy with only the seven keys, and reads one published row", async () => {
+  it("answers 200 healthy with only the eight keys, and reads one published row", async () => {
     const res = await GET();
     const body = await res.json();
     expect(res.status).toBe(200);
-    expect(Object.keys(body).sort()).toEqual(SEVEN_KEYS);
+    expect(Object.keys(body).sort()).toEqual(EIGHT_KEYS);
     expect(body).toMatchObject({
       ok: true,
       status: "healthy",
@@ -75,6 +86,31 @@ describe("GET /api/health", () => {
     expect(mocks.select).toHaveBeenCalledWith("id");
     expect(mocks.eq).toHaveBeenCalledWith("is_published", true);
     expect(mocks.limit).toHaveBeenCalledWith(1);
+  });
+
+  it("carries the leads block: last stored time and two counts, counts only", async () => {
+    const body = await (await GET()).json();
+    expect(body.leads).toEqual({
+      lastStoredAt: "2026-11-29T14:00:00.000Z",
+      failedStores24h: 2,
+      failedPointers24h: 1,
+    });
+    expect(mocks.countEvents).toHaveBeenCalledWith("not-stored");
+    expect(mocks.countEvents).toHaveBeenCalledWith("pointer-failed");
+  });
+
+  it("gives null leads counts, and stays 200 healthy, when the bucket cannot be read", async () => {
+    mocks.countEvents.mockResolvedValue(null);
+    mocks.lastStored.mockResolvedValue(null);
+    const res = await GET();
+    const body = await res.json();
+    expect(res.status).toBe(200);
+    expect(body.ok).toBe(true);
+    expect(body.leads).toEqual({
+      lastStoredAt: null,
+      failedStores24h: null,
+      failedPointers24h: null,
+    });
   });
 
   it("is never cached and never indexed", async () => {
@@ -101,7 +137,7 @@ describe("GET /api/health", () => {
     const res = await GET();
     const body = await res.json();
     expect(res.status).toBe(503);
-    expect(Object.keys(body).sort()).toEqual(SEVEN_KEYS);
+    expect(Object.keys(body).sort()).toEqual(EIGHT_KEYS);
     expect(body).toMatchObject({
       ok: false,
       status: "unhealthy",
@@ -174,7 +210,7 @@ describe("GET /api/health", () => {
       errors24h: null,
       errors3h: null,
     });
-    expect(Object.keys(body).sort()).toEqual(SEVEN_KEYS);
+    expect(Object.keys(body).sort()).toEqual(EIGHT_KEYS);
     expect(JSON.stringify(body)).not.toContain("Could not find");
     // Only the code reaches the log.
     expect(JSON.stringify(vi.mocked(console.error).mock.calls)).not.toContain(
