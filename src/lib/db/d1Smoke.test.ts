@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import bcrypt from "bcryptjs";
 import { createD1DataClient, type D1Like } from "@/lib/db/d1Client";
+import type { Caller } from "@/lib/db/policies";
 import { buildBetterAuth } from "@/lib/auth/better";
 import { authRowsFromSupabase } from "@/lib/auth/import-users";
 import { consumeLink, issueLink } from "@/lib/auth/links";
@@ -15,6 +16,7 @@ import { consumeLink, issueLink } from "@/lib/auth/links";
 //   wrangler d1 execute DB --local --persist-to .wrangler/state --config cloudflare/wrangler.d1-ci.jsonc --file migrations/d1/0001_schema.sql
 //   D1_SMOKE=1 pnpm exec vitest run src/lib/db/d1Smoke.test.ts
 //
+// Steps 10 and 11 (OPS-404) run the policy map on the same engine.
 // Steps 8 and 9 (OPS-365) run the admin sign-in on the same engine: a user
 // imported from Supabase rows signs in through Better Auth and gets a session
 // row, and a recovery token works once. They apply migrations/d1/0002_auth.sql
@@ -44,7 +46,7 @@ describe.skipIf(!RUN)("d1 smoke (local D1)", () => {
   }, 60_000);
 
   afterAll(async () => {
-    process.stdout.write(`d1 smoke: ${passed.length} of 9\n`);
+    process.stdout.write(`d1 smoke: ${passed.length} of 11\n`);
     await dispose?.();
   });
 
@@ -151,5 +153,37 @@ describe.skipIf(!RUN)("d1 smoke (local D1)", () => {
     expect(await consumeLink(db, { token, type: "recovery" })).toBe(USER_ID);
     expect(await consumeLink(db, { token, type: "recovery" })).toBeNull();
     passed.push("link");
+  });
+
+  // Steps 10 and 11: the policy map (OPS-404) on D1's own engine.
+  const asCaller = (caller: Caller) => createD1DataClient(async () => db, { caller: async () => caller });
+
+  it("10. an anon caller sees the published location page of two seeded rows", async () => {
+    const c = client();
+    const { data: county } = await c.from<Row>("counties").insert({ slug: `${RUN_ID}-pcounty`, name: "Policy County", short_name: "Policy", is_published: true }).select("id").single();
+    const { data: city } = await c.from<Row>("cities").insert({ county_id: county!.id, slug: `${RUN_ID}-pcity`, name: "Policy City", is_published: true }).select("id").single();
+    const pa = (slug: string) => ({ slug: `${RUN_ID}-${slug}`, name: slug, short_name: slug, noun_singular: "s", noun_plural: "s", lawyer_phrase: "s" });
+    const { data: areas } = await c.from<Row[]>("practice_areas").insert([pa("p-live"), pa("p-draft")]).select("id, slug");
+    const idOf = (slug: string) => areas!.find((a) => a.slug === `${RUN_ID}-${slug}`)!.id;
+    await c.from("location_pages").insert([
+      { city_id: city!.id, practice_area_id: idOf("p-live"), intro_md: "live", is_published: true, local_angle_md: "A local angle" },
+      { city_id: city!.id, practice_area_id: idOf("p-draft"), intro_md: "draft", is_published: false, local_angle_md: "A local angle" },
+    ]);
+    const anon = await asCaller({ kind: "anon" }).from<Row[]>("location_pages").select("intro_md").eq("city_id", city!.id);
+    expect(anon.error).toBeNull();
+    expect(anon.data).toEqual([{ intro_md: "live" }]);
+    expect(((await c.from<Row[]>("location_pages").select("intro_md").eq("city_id", city!.id)).data ?? []).length).toBe(2);
+    passed.push("anon-read");
+  });
+
+  it("11. an intake user's insert into blog_posts is refused with 42501, a staff user's passes", async () => {
+    const post = (slug: string) => ({ slug: `${RUN_ID}-${slug}`, title: slug, body_md: "body" });
+    const intake = await asCaller({ kind: "user", userId: "smoke-intake", role: "intake" }).from("blog_posts").insert(post("intake"));
+    expect(intake.error?.code).toBe("42501");
+    const staff = await asCaller({ kind: "user", userId: "smoke-staff", role: "staff" }).from("blog_posts").insert(post("staff"));
+    expect(staff.error).toBeNull();
+    const rows = await client().from<Row[]>("blog_posts").select("slug").like("slug", `${RUN_ID}-%`);
+    expect((rows.data ?? []).map((r) => r.slug)).toEqual([`${RUN_ID}-staff`]);
+    passed.push("write-refused");
   });
 });
