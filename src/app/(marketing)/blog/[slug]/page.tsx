@@ -18,7 +18,7 @@ import { BLOG_MARKDOWN_COMPONENTS } from "@/lib/blog/markdown-components";
 import { relatedPosts } from "@/lib/blog/related";
 import { extractToc } from "@/lib/blog/toc";
 import { getPostBySlug, getPublishedPosts, getRedirectMap } from "@/lib/data/blog";
-import { canonicalUrl, defaultOgImageUrl } from "@/lib/seo/canonical";
+import { absoluteUrl, canonicalUrl, defaultOgImageUrl } from "@/lib/seo/canonical";
 import { jsonLd } from "@/lib/seo/json-ld";
 import { buildMetadata } from "@/lib/seo/metadata";
 import { buildArticle } from "@/lib/seo/schema";
@@ -70,7 +70,7 @@ export default async function BlogPostPage({ params }: Props) {
     title: post.title,
     description: post.meta_description ?? post.excerpt ?? post.title,
     path,
-    image: post.hero_image_url ?? defaultOgImageUrl(),
+    image: post.hero_image_url ? absoluteUrl(post.hero_image_url) : defaultOgImageUrl(),
     publishedAt: post.published_at ?? undefined,
     author: post.author_name,
   });

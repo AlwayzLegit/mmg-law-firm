@@ -3,10 +3,11 @@ import "server-only";
 import { randomUUID } from "node:crypto";
 
 import { getServiceSupabase } from "@/lib/supabase/admin";
+import { getMediaStore, MEDIA_BUCKET } from "@/lib/storage/provider";
 
 import type { ApiPrincipal } from "./auth";
 
-export const IMAGE_BUCKET = "media";
+export const IMAGE_BUCKET = MEDIA_BUCKET;
 export const IMAGE_MAX_BYTES = 10 * 1024 * 1024;
 export const IMAGE_ALLOWED = new Set([
   "image/png",
@@ -70,14 +71,13 @@ export async function storeImageBytes(
     filename ?? "image",
   )}.${extFor(type)}`;
 
-  const supabase = getServiceSupabase();
-  const { error } = await supabase.storage
-    .from(IMAGE_BUCKET)
-    .upload(key, bytes, { contentType: type, upsert: false });
-  if (error) return { ok: false, status: 500, error: error.message };
+  const store = getMediaStore();
+  const { error } = await store.put(IMAGE_BUCKET, key, bytes, type, {
+    upsert: false,
+  });
+  if (error) return { ok: false, status: 500, error };
 
-  const url = supabase.storage.from(IMAGE_BUCKET).getPublicUrl(key).data
-    .publicUrl;
+  const url = store.publicUrl(IMAGE_BUCKET, key);
   return { ok: true, url, name: key };
 }
 
@@ -148,33 +148,27 @@ export async function listImages(
   limit: number,
   offset: number,
 ): Promise<ImageItem[]> {
-  const supabase = getServiceSupabase();
-  const { data, error } = await supabase.storage
-    .from(IMAGE_BUCKET)
-    .list("", {
-      limit,
-      offset,
-      sortBy: { column: "created_at", order: "desc" },
-    });
-  if (error) throw error;
-  return (data ?? [])
-    .filter((f) => f.name && f.name !== ".emptyFolderPlaceholder")
-    .map((f) => ({
-      name: f.name,
-      url: supabase.storage.from(IMAGE_BUCKET).getPublicUrl(f.name).data
-        .publicUrl,
-      size: (f.metadata as { size?: number } | null)?.size ?? null,
-      created_at: f.created_at ?? null,
-    }));
+  const store = getMediaStore();
+  const { files, error } = await store.list(IMAGE_BUCKET, {
+    limit,
+    offset,
+    order: "newest",
+  });
+  if (error) throw new Error(error);
+  return files.map((f) => ({
+    name: f.name,
+    url: store.publicUrl(IMAGE_BUCKET, f.name),
+    size: f.size,
+    created_at: f.createdAt,
+  }));
 }
 
 /** Delete one image by object name. */
 export async function deleteImage(
   name: string,
 ): Promise<{ ok: true } | { ok: false; error: string }> {
-  const supabase = getServiceSupabase();
-  const { error } = await supabase.storage.from(IMAGE_BUCKET).remove([name]);
-  if (error) return { ok: false, error: error.message };
+  const { error } = await getMediaStore().remove(IMAGE_BUCKET, [name]);
+  if (error) return { ok: false, error };
   return { ok: true };
 }
 

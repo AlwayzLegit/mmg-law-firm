@@ -28,7 +28,7 @@ const DEFAULT_SLUG = "mihran-ghazaryan";
  *  the firm's real owner-provided photo in the media bucket (optimized by
  *  Vercel), so the homepage "Meet" section never falls back to the gradient
  *  initials. */
-const DEFAULT_HEADSHOT_URL = mediaUrl(ATTORNEY_IMAGES.homepageHero);
+const defaultHeadshotUrl = () => mediaUrl(ATTORNEY_IMAGES.homepageHero);
 
 export async function AttorneyBioCard({
   className,
@@ -45,7 +45,7 @@ export async function AttorneyBioCard({
     .join("")
     .slice(0, 3);
 
-  const headshotUrl = profile.headshot_url ?? DEFAULT_HEADSHOT_URL;
+  const headshotUrl = profile.headshot_url ?? defaultHeadshotUrl();
 
   const lawSchoolLine = profile.law_school
     ? profile.law_school_year

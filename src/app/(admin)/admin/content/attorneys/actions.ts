@@ -5,7 +5,7 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 
 import { requireEditor } from "@/lib/auth/require-admin";
-import { getServiceSupabase } from "@/lib/supabase/admin";
+import { getMediaStore, HEADSHOT_BUCKET } from "@/lib/storage/provider";
 import { getServerSupabase } from "@/lib/supabase/server";
 import { logAudit } from "@/lib/audit";
 
@@ -438,22 +438,19 @@ export async function uploadAttorneyHeadshot(
   const ext = file.type === "image/png" ? "png" : file.type === "image/webp" ? "webp" : "jpg";
   const path = `${row.slug}/${Date.now()}.${ext}`;
 
-  const service = getServiceSupabase();
-  const { error: uploadErr } = await service.storage
-    .from("attorney-headshots")
-    .upload(path, file, {
-      contentType: file.type,
-      cacheControl: "3600",
-      upsert: false,
-    });
+  const store = getMediaStore();
+  const { error: uploadErr } = await store.put(
+    HEADSHOT_BUCKET,
+    path,
+    file,
+    file.type,
+    { upsert: false, cacheControl: "3600" },
+  );
   if (uploadErr) {
-    return { ok: false, error: `Upload failed: ${uploadErr.message}` };
+    return { ok: false, error: `Upload failed: ${uploadErr}` };
   }
 
-  const { data: pub } = service.storage
-    .from("attorney-headshots")
-    .getPublicUrl(path);
-  const url = pub.publicUrl;
+  const url = store.publicUrl(HEADSHOT_BUCKET, path);
 
   const { error: updateErr } = await userClient
     .from("attorney_profiles")
