@@ -1,0 +1,447 @@
+// Copy the Supabase safety export into MMG Law's STAGING D1 database and STAGING media bucket
+// (OPS-466, part 4B of OPS-366, part of OPS-353, the move off Supabase).
+//
+//   DRY_RUN=true  node scripts/staging-copy/copy.mjs   read the export, check it, print the plan, write NOTHING (default)
+//   DRY_RUN=false node scripts/staging-copy/copy.mjs   load every table, the Auth users and the media files, then verify
+//
+// Started by hand from .github/workflows/staging-copy.yml, from main only. It reads the complete export that
+// scripts/supabase-export/export.mjs (OPS-430) left in the private R2 bucket, so it never touches Supabase.
+//
+// Staging only, by construction: the database name and the bucket name are constants below, and any other
+// COPY_TARGET is refused. The one other target, "local-fixture", is wrangler's local D1 and local R2 on the runner,
+// used by CI to run this tool against a made-up export (no secret, no Cloudflare account).
+//
+// The log is public (the repo is public): table names, counts, yes or no and the first 12 characters of a
+// checksum. Never a row value, email, key, file name or host.
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, extname, join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { D1_SCHEMA } from "../../src/lib/db/d1Schema.generated.ts";
+import { authRowsFromSupabase } from "../../src/lib/auth/import-users.ts";
+
+export const STAGING_DB = "mmg-law-staging";
+export const STAGING_BUCKET = "mmg-law-media-staging";
+export const EXPORT_BUCKET = "mmg-law-supabase-export";
+/** D1 refuses a statement above 100 KB. One row is one statement, so a bigger row is refused with its table name. */
+export const MAX_STATEMENT_BYTES = 100_000;
+/** One SQL file for `wrangler d1 execute --file` holds statements up to about this many bytes. */
+export const FILE_BYTES = 800_000;
+export const MEDIA_BUCKET = "media";
+const AUTH_TABLE = "auth_users";
+const SEP = "\u001f";
+
+/** The 27 public tables the export must hold (same list as scripts/supabase-export/export.mjs). */
+export const EXPECTED_TABLES = [
+  "admin_profiles", "agent_instructions", "agent_questions", "agent_runs", "api_idempotency", "api_keys",
+  "attorney_profiles", "audit_log", "blog_posts", "case_results", "cities", "content_topics", "counties",
+  "error_counts", "firm_settings", "lead_messages", "lead_notes", "lead_saved_views", "leads", "legal_pages",
+  "location_pages", "message_templates", "practice_areas", "rate_limits", "redirects", "tasks", "testimonials",
+]; // prettier-ignore
+
+/** An error whose message is safe to print: it never carries a host, key, row value or file name. */
+export class CopyError extends Error {}
+
+const sha256 = (buf) => createHash("sha256").update(buf).digest("hex");
+const shaFile = (path) => sha256(readFileSync(path));
+const short = (hex) => hex.slice(0, 12);
+
+// ---- values ---------------------------------------------------------------------------------------------------
+
+/** A string that is already JSON text stays as it is, anything else becomes a JSON string (as src/lib/db/d1Sql.ts). */
+function jsonTextOrString(s) {
+  try {
+    JSON.parse(s);
+    return s;
+  } catch {
+    return JSON.stringify(s);
+  }
+}
+
+/** A Postgres JSON value turned into the value D1 stores, by column kind. Mirrors encodeValue in src/lib/db/d1Sql.ts. */
+export function encodeValue(kind, value) {
+  if (value === undefined || value === null) return null;
+  if (kind === "bool") {
+    if (value === true || value === "true" || value === "t" || value === 1 || value === "1") return 1;
+    if (value === false || value === "false" || value === "f" || value === 0 || value === "0") return 0;
+    return value ? 1 : 0;
+  }
+  if (kind === "json") return typeof value === "string" ? jsonTextOrString(value) : JSON.stringify(value);
+  if (typeof value === "boolean") return value ? 1 : 0;
+  if (Array.isArray(value) || typeof value === "object") return JSON.stringify(value);
+  return value;
+} // prettier-ignore
+
+/** One SQL literal. Strings are single-quoted with the quote doubled; a number must be finite. */
+export function sqlLiteral(v) {
+  if (v === null || v === undefined) return "NULL";
+  if (typeof v === "number") {
+    if (!Number.isFinite(v)) throw new CopyError("refused: a number in the export is not finite");
+    return String(v);
+  }
+  if (typeof v === "bigint") return v.toString();
+  const s = String(v);
+  if (s.includes("\0")) throw new CopyError("refused: a text value in the export holds a NUL character");
+  return `'${s.replace(/'/g, "''")}'`;
+}
+
+const quoteId = (name) => {
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) throw new CopyError("refused: a table or column name is not plain");
+  return `"${name}"`;
+};
+
+/**
+ * One upsert statement for a row. ON CONFLICT on the primary key, never INSERT OR REPLACE: a replace deletes the old
+ * row first and cascades the delete to the child rows. A second run therefore changes nothing but the same values.
+ * Columns the export does not have are left to their defaults; a column the schema does not know is refused.
+ */
+export function upsertStatement(table, row, info = D1_SCHEMA[table]) {
+  if (!info) throw new CopyError(`refused: ${table} is not in the D1 schema`);
+  const cols = Object.keys(row);
+  const unknown = cols.filter((c) => !(c in info.columns));
+  if (unknown.length) throw new CopyError(`refused: ${table} has ${unknown.length} column(s) the D1 schema does not know`);
+  const missingPk = info.pk.filter((c) => row[c] === null || row[c] === undefined);
+  if (missingPk.length) throw new CopyError(`refused: a row of ${table} has no primary key`);
+  const vals = cols.map((c) => sqlLiteral(encodeValue(info.columns[c], row[c])));
+  const update = cols.filter((c) => !info.pk.includes(c));
+  const conflict = info.pk.map(quoteId).join(", ");
+  const tail = update.length
+    ? `DO UPDATE SET ${update.map((c) => `${quoteId(c)} = excluded.${quoteId(c)}`).join(", ")}`
+    : "DO NOTHING";
+  const sql = `INSERT INTO ${quoteId(table)} (${cols.map(quoteId).join(", ")}) VALUES (${vals.join(", ")}) ON CONFLICT (${conflict}) ${tail};`;
+  if (Buffer.byteLength(sql) > MAX_STATEMENT_BYTES)
+    throw new CopyError(`refused: a row of ${table} is above D1's 100 KB statement limit`);
+  return sql;
+}
+
+/** Tables in the order their foreign keys need: a parent before its children. A self reference is ignored. */
+export function loadOrder(names, schema = D1_SCHEMA) {
+  const left = new Set(names);
+  const out = [];
+  while (left.size) {
+    const ready = [...left].filter((t) =>
+      (schema[t]?.fks ?? []).every((fk) => fk.table === t || !left.has(fk.table)),
+    );
+    // A cycle cannot be ordered: take the rest as they are, the database will say if a row needs another.
+    const take = ready.length ? ready : [...left];
+    for (const t of take.sort()) {
+      out.push(t);
+      left.delete(t);
+    }
+  }
+  return out;
+}
+
+/** Statements packed into SQL files of at most FILE_BYTES. */
+export function packStatements(statements, limit = FILE_BYTES) {
+  const files = [];
+  let cur = [];
+  let size = 0;
+  for (const s of statements) {
+    const n = Buffer.byteLength(s) + 1;
+    if (cur.length && size + n > limit) {
+      files.push(cur.join("\n"));
+      cur = [];
+      size = 0;
+    }
+    cur.push(s);
+    size += n;
+  }
+  if (cur.length) files.push(cur.join("\n"));
+  return files;
+}
+
+/** The R2 key of a file: the "media" bucket's keys as they are, every other bucket's with its name as a prefix.
+ *  The same rule as r2Key in src/lib/storage/provider.ts (OPS-465), so the site finds what this tool puts. */
+export function r2KeyOf(bucket, name) {
+  return bucket === MEDIA_BUCKET ? name : `${bucket}/${name}`;
+}
+
+const TYPES = {
+  ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp", ".avif": "image/avif",
+  ".gif": "image/gif", ".svg": "image/svg+xml", ".ico": "image/x-icon", ".pdf": "application/pdf",
+  ".mp4": "video/mp4", ".webm": "video/webm", ".json": "application/json", ".txt": "text/plain",
+}; // prettier-ignore
+export const contentTypeOf = (name) => TYPES[extname(name).toLowerCase()] ?? "application/octet-stream";
+
+/** The primary key of each row as one string, the way the SELECT in pkQuery builds it. */
+export const pkStrings = (rows, pk) => rows.map((r) => pk.map((c) => String(r[c])).join(SEP));
+
+/** A SELECT that gives every table's primary keys in one answer: columns t (table) and k (key). */
+export function pkQuery(tables) {
+  return tables
+    .map((t) => {
+      const pk = D1_SCHEMA[t].pk.map((c) => `CAST(${quoteId(c)} AS TEXT)`);
+      return `SELECT '${t}' AS t, ${pk.join(` || char(31) || `)} AS k FROM ${quoteId(t)}`;
+    })
+    .join(" UNION ALL ");
+}
+
+const checksumOfKeys = (keys) => short(sha256([...keys].sort().join("\n")));
+
+// ---- the run --------------------------------------------------------------------------------------------------
+
+/**
+ * The whole run, with every outside call passed in so a test can fake them. deps:
+ *   getObject(key, file)    read an object of the export into a file  -> { ok, denied }
+ *   d1Query(sql)            run a SELECT                              -> { ok, denied, rows }
+ *   d1File(file)            run a SQL file                            -> { ok, denied }
+ *   r2Put(key, file, type)  put into the staging bucket               -> { ok, denied }
+ *   r2Get(key, file)        read back from the staging bucket         -> { ok }
+ *   untar(file, dir)        unpack a tar.gz part                      -> { ok }
+ *   dir, now(), log(line)
+ * Returns { outcome: "dry run" | "complete" }.
+ */
+export async function run({ dryRun, target, deps }) {
+  const { getObject, d1Query, d1File, r2Put, r2Get, untar, dir, log } = deps;
+  if (target !== "staging" && target !== "local-fixture") throw new CopyError("refused: staging only");
+  const strict = target === "staging";
+  log(`target: ${target === "staging" ? `${STAGING_DB} and ${STAGING_BUCKET}` : "local fixture"}, ${dryRun ? "dry run" : "write run"}`);
+
+  // (a) the complete export: the pointer, then the manifest, then every file checked against the manifest
+  const fetchText = (key, name) => {
+    const f = join(dir, "dl", name);
+    mkdirSync(dirname(f), { recursive: true });
+    const r = getObject(key, f);
+    if (!r.ok) throw new CopyError(r.denied ? "refused: the token may not read R2" : "refused: no complete export");
+    return { file: f, text: readFileSync(f, "utf8") };
+  };
+  let pointer;
+  try {
+    pointer = JSON.parse(fetchText("exports/latest-complete.json", "latest-complete.json").text);
+  } catch (e) {
+    if (e instanceof CopyError) throw e;
+    throw new CopyError("refused: no complete export");
+  }
+  if (!/^\d{8}T\d{6}Z$/.test(pointer?.stamp ?? "")) throw new CopyError("refused: no complete export");
+  const prefix = `exports/${pointer.stamp}`;
+  let manifest;
+  try {
+    manifest = JSON.parse(fetchText(`${prefix}/manifest.json`, "manifest.json").text);
+  } catch (e) {
+    if (e instanceof CopyError) throw e;
+    throw new CopyError("refused: no complete export");
+  }
+  const items = manifest?.tables?.items;
+  if (!Array.isArray(items) || !items.length || manifest.tables.missingExpected?.length)
+    throw new CopyError("refused: no complete export");
+  for (const it of items) {
+    if (!D1_SCHEMA[it.name]) throw new CopyError(`refused: ${it.name} is not in the D1 schema`);
+    if (it.exported !== it.rows) throw new CopyError(`refused: ${it.name} was exported with ${it.exported} of ${it.rows} rows`);
+  }
+  if (strict) {
+    const have = new Set(items.map((i) => i.name));
+    const lacking = EXPECTED_TABLES.filter((t) => !have.has(t));
+    if (lacking.length) throw new CopyError(`refused: the export lacks ${lacking.length} expected table(s)`);
+  }
+  log(`export ${pointer.stamp}: ${items.length} tables, ${manifest.rows} rows, ${manifest.auth?.users ?? 0} users, ${(manifest.storage ?? []).reduce((n, s) => n + s.files, 0)} files`);
+
+  const sums = new Map((manifest.objects ?? []).map((o) => [o.name, o.sha256]));
+  const download = (name) => {
+    const f = join(dir, "dl", name);
+    mkdirSync(dirname(f), { recursive: true });
+    const r = getObject(`${prefix}/${name}`, f);
+    if (!r.ok) throw new CopyError(r.denied ? "refused: the token may not read R2" : `refused: ${name} is missing from the export`);
+    if (!sums.has(name) || shaFile(f) !== sums.get(name)) throw new CopyError(`refused: checksum differs for ${name}`);
+    return f;
+  };
+
+  // (b) the staging D1 must hold the tables first
+  const names = loadOrder(items.map((i) => i.name));
+  const have = await d1Query(`SELECT name AS t FROM sqlite_master WHERE type = 'table'`);
+  if (!have.ok) throw new CopyError(have.denied ? "refused: the token may not edit D1" : "refused: staging D1 could not be read");
+  const present = new Set(have.rows.map((r) => r.t));
+  if (!present.has(AUTH_TABLE)) throw new CopyError("refused: staging D1 lacks the auth tables, apply 0002_auth.sql (OPS-457)");
+  const noTable = names.filter((t) => !present.has(t));
+  if (noTable.length) throw new CopyError(`refused: staging D1 lacks ${noTable.length} table(s), apply migrations/d1/0001_schema.sql`);
+
+  // (c) read everything into memory and turn it into statements before one byte is written
+  const data = new Map();
+  for (const it of items) {
+    const rows = JSON.parse(readFileSync(download(it.file), "utf8"));
+    if (!Array.isArray(rows) || rows.length !== it.rows) throw new CopyError(`refused: ${it.name} holds ${rows?.length} rows, the manifest says ${it.rows}`);
+    data.set(it.name, rows);
+    log(`table ${it.name}: export ${rows.length}`);
+  }
+  const statements = [];
+  for (const t of names) for (const row of data.get(t)) statements.push(upsertStatement(t, row));
+
+  const authFile = JSON.parse(readFileSync(download(manifest.auth.file), "utf8"));
+  const auth = authRowsFromSupabase(authFile.users, deps.now());
+  const authStatements = auth.users.map((u) => upsertStatement(AUTH_TABLE, u));
+  log(`auth users: export ${authFile.users.length}, to load ${auth.users.length}, invites ${auth.needInvite.length}`);
+
+  const media = [];
+  for (const s of manifest.storage ?? []) {
+    if (!s.files) continue;
+    const index = JSON.parse(readFileSync(download(s.index), "utf8"));
+    if (index.length !== s.files) throw new CopyError(`refused: the file index of ${s.bucket} holds ${index.length} files, the manifest says ${s.files}`);
+    const root = join(dir, "media", s.bucket);
+    mkdirSync(root, { recursive: true });
+    for (const part of s.parts) {
+      const f = download(part);
+      if (!untar(f, root).ok) throw new CopyError(`refused: ${part} could not be unpacked`);
+    }
+    for (const e of index) {
+      const f = join(root, e.file);
+      if (!existsSync(f) || shaFile(f) !== e.sha256) throw new CopyError(`refused: a file of ${s.bucket} differs from its checksum`);
+      media.push({ key: r2KeyOf(s.bucket, e.name), file: f, sha256: e.sha256, type: contentTypeOf(e.name) });
+    }
+    log(`media ${s.bucket}: export ${index.length}, checksums equal`);
+  }
+  log(`checks done: ${statements.length} table rows, ${authStatements.length} users, ${media.length} files`);
+
+  if (dryRun) {
+    log(`dry run: would write ${statements.length} rows in ${names.length} tables, ${authStatements.length} users and ${media.length} files`);
+    log("dry run: nothing written");
+    return { outcome: "dry run" };
+  }
+
+  // (d) write: tables in key order, then the users, then the files
+  let n = 0;
+  const writeAll = (list) => {
+    for (const sql of packStatements(list)) {
+      const f = join(dir, `load-${++n}.sql`);
+      writeFileSync(f, sql);
+      const r = d1File(f);
+      rmSync(f, { force: true });
+      if (!r.ok) throw new CopyError(r.denied ? "refused: the token may not edit D1" : `the load failed (file ${n})`);
+    }
+  };
+  writeAll(statements);
+  writeAll(authStatements);
+  log(`loaded ${n} SQL file(s)`);
+  for (const m of media) {
+    const p = r2Put(m.key, m.file, m.type);
+    if (!p.ok) throw new CopyError(p.denied ? "refused: the token may not write R2" : "a file could not be put into the staging bucket");
+  }
+
+  // (e) verify both sides: the keys of every row, not only the counts
+  const keysOf = new Map(names.map((t) => [t, pkStrings(data.get(t), D1_SCHEMA[t].pk)]));
+  const back = await d1Query(pkQuery(names));
+  if (!back.ok) throw new CopyError("verify failed: the staging tables could not be read back");
+  const got = new Map(names.map((t) => [t, []]));
+  for (const r of back.rows) got.get(r.t)?.push(String(r.k));
+  let bad = 0;
+  for (const t of names) {
+    const exp = keysOf.get(t);
+    const d1 = got.get(t);
+    const match = exp.length === d1.length && checksumOfKeys(exp) === checksumOfKeys(d1);
+    if (!match) bad++;
+    log(`table ${t}: export ${exp.length}, d1 ${d1.length}, match ${match ? "yes" : "no"}`);
+  }
+  const usersBack = await d1Query(`SELECT CAST(id AS TEXT) AS k FROM ${AUTH_TABLE}`);
+  const wantUsers = auth.users.map((u) => u.id);
+  const usersMatch = usersBack.ok && wantUsers.every((id) => usersBack.rows.some((r) => String(r.k) === id));
+  if (!usersMatch) bad++;
+  log(`auth users: export ${authFile.users.length}, d1 ${usersBack.ok ? usersBack.rows.length : "unreadable"}, invites ${auth.needInvite.length}`);
+
+  let filesEqual = 0;
+  for (const m of media) {
+    const f = join(dir, "readback.bin");
+    rmSync(f, { force: true });
+    if (r2Get(m.key, f).ok && existsSync(f) && shaFile(f) === m.sha256) filesEqual++;
+  }
+  const mediaMatch = filesEqual === media.length;
+  if (!mediaMatch) bad++;
+  log(`media: export ${media.length}, r2 ${filesEqual}, match ${mediaMatch ? "yes" : "no"}`);
+
+  if (bad) throw new CopyError(`verify failed: ${bad} check(s) did not match`);
+  if (!strict) log(`copy fixture: ${names.length} tables match, ${auth.users.length} users, ${media.length} files`);
+  log("copy complete");
+  return { outcome: "complete" };
+}
+
+// ---- the real calls -------------------------------------------------------------------------------------------
+
+const DENIED = /\b403\b|not authorized|authentication error|permission|10000\b|10042\b/i;
+
+/** Build the wrangler calls. The token travels in the environment, never in argv. */
+export function realDeps(dir, target, env = process.env) {
+  const local = target === "local-fixture";
+  const state = join(process.cwd(), ".wrangler", "state-copy");
+  const wr = (args) =>
+    spawnSync("pnpm", ["exec", "wrangler", ...args], { encoding: "utf8", maxBuffer: 256 * 1024 * 1024, env });
+  const d1Args = local
+    ? ["d1", "execute", "DB", "--local", "--persist-to", state, "--config", "cloudflare/wrangler.d1-ci.jsonc"]
+    : ["d1", "execute", STAGING_DB, "--remote"];
+  const r2Args = local ? ["--local", "--persist-to", state] : ["--remote"];
+  const bucket = STAGING_BUCKET;
+  const fixtureDir = env.FIXTURE_EXPORT_DIR;
+  const parseRows = (stdout) => {
+    const at = stdout.search(/^\[\s*\{/m);
+    if (at < 0) return [];
+    const parsed = JSON.parse(stdout.slice(at));
+    return parsed.flatMap((p) => p.results ?? []);
+  };
+  return {
+    dir,
+    now: () => new Date(),
+    log: (l) => console.log(l),
+    getObject: (key, file) => {
+      if (local) {
+        const src = join(fixtureDir ?? "", key);
+        if (!fixtureDir || !existsSync(src)) return { ok: false };
+        writeFileSync(file, readFileSync(src));
+        return { ok: true };
+      }
+      const r = wr(["r2", "object", "get", `${EXPORT_BUCKET}/${key}`, "--file", file, "--remote"]);
+      return { ok: r.status === 0 && existsSync(file), denied: DENIED.test(`${r.stdout}\n${r.stderr}`) };
+    },
+    d1Query: (sql) => {
+      const r = wr([...d1Args, "--command", sql, "--json"]);
+      if (r.status !== 0) return { ok: false, denied: DENIED.test(`${r.stdout}\n${r.stderr}`) };
+      try {
+        return { ok: true, rows: parseRows(r.stdout) };
+      } catch {
+        return { ok: false };
+      }
+    },
+    d1File: (file) => {
+      const r = wr([...d1Args, "--file", file, "--json"]);
+      return { ok: r.status === 0, denied: DENIED.test(`${r.stdout}\n${r.stderr}`) };
+    },
+    r2Put: (key, file, type) => {
+      const r = wr(["r2", "object", "put", `${bucket}/${key}`, "--file", file, "--content-type", type, ...r2Args]);
+      return { ok: r.status === 0, denied: DENIED.test(`${r.stdout}\n${r.stderr}`) };
+    },
+    r2Get: (key, file) => {
+      const r = wr(["r2", "object", "get", `${bucket}/${key}`, "--file", file, ...r2Args]);
+      return { ok: r.status === 0 };
+    },
+    untar: (file, to) => ({ ok: spawnSync("tar", ["-xzf", file, "-C", to]).status === 0 }),
+  };
+}
+
+async function main() {
+  const target = process.env.COPY_TARGET || "staging";
+  const dryRun = (process.env.DRY_RUN ?? "true") !== "false";
+  if (target === "staging")
+    for (const v of ["CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID"])
+      if (!process.env[v]) throw new CopyError(`refused: ${v} is not set`);
+  if (target !== "staging" && target !== "local-fixture") throw new CopyError("refused: staging only");
+  const dir = mkdtempSync(join(tmpdir(), "staging-copy-"));
+  try {
+    await run({ dryRun, target, deps: realDeps(dir, target) });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().catch((err) => {
+    // Our own messages only; any other error can quote a host, a key or a row.
+    const msg = err instanceof CopyError ? err.message : `failed (${typeof err?.code === "string" ? err.code : "no code"})`;
+    console.error(`staging-copy ${msg}`);
+    process.exit(1);
+  });
+}

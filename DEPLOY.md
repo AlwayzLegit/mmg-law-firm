@@ -730,3 +730,65 @@ Cloudflare dashboard (deleting data is the owner's).
 
 **Tests.** `node --test scripts/supabase-export/export.test.mjs`, also a step of
 `ci.yml` ("Export tests"). Fakes only: no network, no Cloudflare, no database.
+
+## Staging copy (OPS-466)
+
+Part 4B of OPS-366, part of OPS-353 (the move off Supabase). Supabase has failed
+since 2026-11-29, so staging gets the firm's data from the safety export (OPS-430),
+not from the live project.
+
+**What it does.** `workflow: Staging copy (MMG Law)`
+(`.github/workflows/staging-copy.yml`, script `scripts/staging-copy/copy.mjs`)
+reads `exports/latest-complete.json` and the manifest from the private bucket
+`mmg-law-supabase-export`, checks every file against the manifest's sha256, and
+loads:
+
+- every table into the staging D1 database `mmg-law-staging`, parents before
+  children (foreign keys, from `src/lib/db/d1Schema.generated.ts`), one upsert
+  statement per row (`ON CONFLICT` on the primary key, never `INSERT OR REPLACE`,
+  because a replace deletes the old row and cascades into its child rows);
+- the Auth users into `auth_users` through `authRowsFromSupabase`. The export has
+  no password hashes, so no `auth_accounts` row is written and every user is
+  counted under `invites`. The tool sends no mail: the invites go out after the
+  flip, as in `src/lib/auth/import-users.ts`;
+- every media file into the staging bucket `mmg-law-media-staging`, with a content
+  type. The `media` bucket's keys are kept as they are, any other bucket's keys get
+  its name as a prefix (the rule of `r2Key` in `src/lib/storage/provider.ts`, OPS-465).
+
+**Staging only.** The database and bucket names are constants in the script; any
+other `COPY_TARGET` ends with `refused: staging only`. The workflow runs from main
+only, has no pull request trigger, and holds only `CLOUDFLARE_API_TOKEN` and
+`CLOUDFLARE_ACCOUNT_ID`, no Supabase key.
+
+**How to run it.** Actions, Staging copy (MMG Law), Run workflow, from main.
+
+1. `dry_run` true (the default). Reads the export, checks every checksum and that
+   staging D1 has the tables, prints `dry run: would write N rows in 3 tables ...`
+   and `dry run: nothing written`. Nothing is written.
+2. `dry_run` false. Loads, then reads both sides back. It prints, for each table,
+   `table [name]: export [n], d1 [n], match yes` (counts and a checksum of every
+   row's primary key), then `auth users: export 6, d1 6, invites 6`,
+   `media: export 176, r2 176, match yes` (every file is read back and its sha256
+   compared) and `copy complete`. Any mismatch exits non-zero. The true numbers are
+   those the export's manifest holds on the day.
+
+**It needs, before the real run.** `migrations/d1/0001_schema.sql` and
+`0002_auth.sql` applied to `mmg-law-staging` (OPS-457, done by Claude in chat). If
+`auth_users` is missing the tool says `refused: staging D1 lacks the auth tables,
+apply 0002_auth.sql (OPS-457)`. If the token may not edit D1 or write R2 it says
+`refused: the token may not edit D1` or `may not write R2`: that needs the token's
+scope changed, which is the owner's.
+
+**The log is public** (the repo is public): table names, counts, yes or no, never a
+row value, email or file name. A row above D1's 100 KB statement limit is refused
+by table name.
+
+**Way back.** The tool changes nothing until a person runs it. A bad staging copy is
+undone by running it again (same values) or by re-applying the migrations to an
+empty staging database. Production is never a target. To undo the merge, revert it.
+
+**Tests.** `node --test scripts/staging-copy/copy.test.mjs` (a made-up export from
+`scripts/staging-copy/fixture.mjs`, an in-memory SQLite built from the real
+migrations, fake R2 calls), a step of `ci.yml` ("Staging copy tests"). The CI job
+"D1 data layer" also runs the tool against wrangler's local D1 and local R2 and
+prints `copy fixture: 3 tables match, 2 users, 2 files`.
