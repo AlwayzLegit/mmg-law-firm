@@ -16,7 +16,7 @@ import { env } from "@/lib/env";
 export function getServiceSupabase() {
   // DATA_PROVIDER=d1 sends from()/rpc() to D1 (src/lib/db/provider.ts);
   // by default this is the Supabase client, unchanged.
-  return withDataProvider(buildServiceClient);
+  return withDataProvider(buildServiceClient, "service");
 }
 
 function buildServiceClient() {

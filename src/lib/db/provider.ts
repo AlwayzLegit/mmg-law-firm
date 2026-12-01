@@ -1,6 +1,8 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import * as React from "react";
 
 import { createD1DataClient, type D1DataClient, type D1Like } from "./d1Client";
+import type { Caller, Role } from "./policies";
 
 /**
  * Data provider switch (OPS-362, part 1 of OPS-353).
@@ -13,12 +15,18 @@ import { createD1DataClient, type D1DataClient, type D1Like } from "./d1Client";
  *       other property (`.auth`, `.storage`, ...) still goes to Supabase, which
  *       sign-in and file storage keep using until their own parts.
  *
+ * Row-level security: D1 has none, so in D1 mode the client applies the policy
+ * map (./policies.ts, OPS-404, ported from the 53 Postgres policies in force)
+ * for the caller each client stands for: getServiceSupabase() is the service
+ * role (no policy), getServerSupabase() the signed-in admin (the role of the
+ * session user's admin_profiles row), getStaticSupabase() the anon key.
+ *
  * What D1 mode does NOT have yet, so nothing may set it before the rest of
- * OPS-353 lands: row-level security (the 49 policies become server-side checks,
- * with a test per route, OPS-404), the policy helpers is_admin, is_owner and
- * is_editor (rpc() answers PGRST202), the seed rows and the data copy. The
- * other Postgres functions run in code (./d1Rpcs.ts, OPS-364). No wrangler config names a D1 database today, so with the variable
- * set but no binding every query comes back as an error, loudly.
+ * OPS-353 lands: the seed rows and the data copy. The Postgres functions run in
+ * code (./d1Rpcs.ts, OPS-364); the policy helpers is_admin, is_owner and
+ * is_editor are the role checks of the policy map, not rpc() calls (rpc() still
+ * answers PGRST202 for them). No wrangler config names a D1 database today, so
+ * with the variable set but no binding every query comes back as an error, loudly.
  */
 export type DataProvider = "supabase" | "d1";
 
@@ -34,11 +42,58 @@ async function d1Binding(): Promise<D1Like> {
   return db;
 }
 
+/** Whose rights a client has: the service role, the signed-in admin, or the anon key. */
+export type DataAccess = "service" | "session" | "anon";
+
 let shared: D1DataClient | null = null;
 
+/** The service client: no row-level policy (what getServiceSupabase() hands out). */
 export function getD1Data(): D1DataClient {
   shared ??= createD1DataClient(d1Binding);
   return shared;
+}
+
+const ANON: Caller = { kind: "anon" };
+
+// React's cache() dedupes the lookup inside one render; outside a render (a
+// route handler, a server action) it just runs. Guarded because only some
+// builds of react export it.
+const perRequest = <A extends unknown[], R>(fn: (...a: A) => Promise<R>): ((...a: A) => Promise<R>) => {
+  const c = (React as unknown as { cache?: typeof fn extends never ? never : (f: typeof fn) => typeof fn }).cache;
+  return typeof c === "function" ? c(fn) : fn;
+};
+
+/**
+ * The caller behind getServerSupabase(): the session user (src/lib/auth/session.ts,
+ * Supabase Auth or Better Auth) with the role of their admin_profiles row, read
+ * through the service client. No session, or a failure reading it, is anon:
+ * the safe side, never admin.
+ */
+export const resolveSessionCaller = perRequest(async (): Promise<Caller> => {
+  try {
+    const { getSessionUser } = await import("@/lib/auth/session");
+    const user = await getSessionUser();
+    if (!user) return ANON;
+    const { data, error } = await getD1Data()
+      .from<{ role: string } | null>("admin_profiles")
+      .select("role")
+      .eq("user_id", user.id)
+      .maybeSingle();
+    if (error) return ANON;
+    const role = data?.role;
+    return { kind: "user", userId: user.id, role: role === "owner" || role === "staff" || role === "intake" ? (role as Role) : null };
+  } catch {
+    return ANON;
+  }
+});
+
+const clients: Partial<Record<DataAccess, D1DataClient>> = {};
+
+/** The D1 client for one kind of caller; the service client is the shared one. */
+export function d1For(access: DataAccess): D1DataClient {
+  if (access === "service") return getD1Data();
+  clients[access] ??= createD1DataClient(d1Binding, { caller: access === "anon" ? async () => ANON : resolveSessionCaller });
+  return clients[access] as D1DataClient;
 }
 
 /**
@@ -47,13 +102,13 @@ export function getD1Data(): D1DataClient {
  * D1, everything else to the Supabase client, which is built only when a
  * caller first touches it (so D1 mode needs no Supabase key to query).
  */
-export function withDataProvider<T extends SupabaseClient>(build: () => T): T {
+export function withDataProvider<T extends SupabaseClient>(build: () => T, access: DataAccess = "service"): T {
   if (dataProvider() !== "d1") return build();
   let supabase: T | null = null;
   return new Proxy({} as T, {
     get(_target, prop: string | symbol) {
       if (prop === "from" || prop === "rpc") {
-        const d1 = getD1Data();
+        const d1 = d1For(access);
         return prop === "from" ? d1.from.bind(d1) : d1.rpc.bind(d1);
       }
       supabase ??= build();

@@ -582,11 +582,10 @@ Supabase.
 
 **What D1 mode does not have yet (part 2 and later), so nobody sets it first**
 
-- Row-level security. D1 has none: the 49 Supabase policies must become
-  server-side checks with a test per route before any traffic reads D1.
-- The policy helpers `is_admin`, `is_owner` and `is_editor`. `rpc()` answers
-  `PGRST202` for them until the policy map (OPS-404). The other Postgres
-  functions run in code since part 2a (OPS-364): see below.
+- (Done, OPS-404: D1 mode now enforces the policy map, see "Row-level security
+  in D1 mode" below.) The Postgres functions run in code since part 2a
+  (OPS-364): see below. `rpc()` still answers `PGRST202` for `is_admin`,
+  `is_owner` and `is_editor`: they are the role checks of the policy map.
 - The seed rows and the data copy, sign-in (Supabase Auth), file storage (R2),
   and the D1 database and its binding in `wrangler.jsonc`.
 
@@ -743,3 +742,37 @@ Cloudflare dashboard (deleting data is the owner's).
 
 **Tests.** `node --test scripts/supabase-export/export.test.mjs`, also a step of
 `ci.yml` ("Export tests"). Fakes only: no network, no Cloudflare, no database.
+
+## Row-level security in D1 mode (OPS-404, part 2b of OPS-353)
+
+Postgres filtered every read and write of the anon key and of a signed-in admin
+with 53 policies in force on 27 tables (replaying `supabase/migrations`, the
+do-block of `0039_intake_read_only.sql` included; 49 is the number of
+`create policy` texts). D1 has no row-level security, so in D1 mode the client
+applies the same rules itself. Nothing runs this until `DATA_PROVIDER=d1` is set
+(OPS-366 on staging): the default provider is still Supabase and production and
+staging behave as before.
+
+- `src/lib/db/policies.ts`: the `POLICIES` list, one entry per policy
+  (table, name, operation, USING, WITH CHECK, source migration), and the
+  functions the client calls (`readFilter`, `checkWrite`). Postgres semantics
+  kept: permissive policies OR together per operation, USING picks the rows a
+  read, update or delete touches, WITH CHECK tests rows written (42501 and HTTP
+  403 on a refusal), a table with no policy is closed, the service role bypasses.
+- Callers: `getServiceSupabase()` is the service role (no policy);
+  `getServerSupabase()` is the signed-in admin, the role read from the session
+  user's `admin_profiles` row (`src/lib/db/provider.ts`, `resolveSessionCaller`;
+  no session or a failed lookup is anon, never admin); `getStaticSupabase()` is
+  anon. `is_admin` = any `admin_profiles` row, `is_editor` = owner or staff,
+  `is_owner` = owner.
+- Embeds, filters on embedded columns and `!inner` joins apply the select policy
+  of every table they reach, so an unpublished row cannot leak through a join.
+- Known difference: an upsert whose conflict path hits a row the caller may not
+  update leaves the row alone; Postgres raises an error there.
+- To change a policy: change the migration and `POLICIES` together.
+  `src/lib/db/policies.test.ts` replays the migrations and fails (and prints
+  `policy map: N of N policies in force, T tables`) when the two differ.
+- CI job "D1 data layer" now prints `d1 smoke: 11 of 11` (steps 10 and 11: anon
+  sees only the live location page; an intake user's blog insert is refused with
+  42501 while a staff user's passes).
+- Way back: revert the merge. Nothing live uses it yet.
