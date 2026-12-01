@@ -20,8 +20,10 @@ import {
   type FilterOp,
   type OrderBy,
   type ParsedSelect,
+  type PolicyHook,
 } from "./d1Sql";
 import { D1_RPCS, type RpcImpl } from "./d1Rpcs";
+import { checkWrite, PolicyViolation, readFilter, type Caller } from "./policies";
 
 // supabase-js–compatible query client over a Cloudflare D1 binding.
 // src/lib/supabase/admin.ts and server.ts hand this out instead of the
@@ -64,8 +66,10 @@ export interface PostgrestLikeResult<T = unknown> {
 
 type Row = Record<string, unknown>;
 type Op = "select" | "insert" | "update" | "upsert" | "delete";
+const SERVICE: Caller = { kind: "service" };
 
 function toError(err: unknown): PostgrestLikeError {
+  if (err instanceof PolicyViolation) return { message: err.message, code: err.code, details: null, hint: null };
   if (err instanceof QueryError) return { message: err.message, code: err.code, details: err.details, hint: err.hint };
   const raw = err instanceof Error ? err.message : String(err);
   const code = sqliteErrorCode(raw);
@@ -94,7 +98,7 @@ export async function retryRead<R>(fn: () => Promise<R>, delayMs = 150): Promise
   }
 }
 
-function fail<T>(err: unknown, status = 400): PostgrestLikeResult<T> {
+function fail<T>(err: unknown, status = err instanceof PolicyViolation ? 403 : 400): PostgrestLikeResult<T> {
   return { data: null, error: toError(err), count: null, status, statusText: "Bad Request" };
 }
 
@@ -114,8 +118,15 @@ export class D1QueryBuilder<T = unknown> implements PromiseLike<PostgrestLikeRes
   private ignoreDuplicates = false;
   private shouldThrow = false;
   private pending: Promise<PostgrestLikeResult<T>> | null = null;
+  // Row-level security (OPS-404): who is asking, resolved when the query runs.
+  private caller: Caller = SERVICE;
+  private policy: PolicyHook | undefined;
 
-  constructor(private readonly table: string, private readonly db: () => Promise<D1Like>) {}
+  constructor(
+    private readonly table: string,
+    private readonly db: () => Promise<D1Like>,
+    private readonly getCaller?: () => Promise<Caller>,
+  ) {}
 
   // --- verbs -------------------------------------------------------------
   select(columns?: string, opts?: { count?: "exact" | "planned" | "estimated"; head?: boolean }): this {
@@ -254,6 +265,12 @@ export class D1QueryBuilder<T = unknown> implements PromiseLike<PostgrestLikeRes
   private async run(): Promise<PostgrestLikeResult<T>> {
     try {
       tableInfo(this.table);
+      if (this.getCaller) {
+        this.caller = await this.getCaller();
+        const caller = this.caller;
+        // The select policies of any table the query reaches (embeds, filters on embeds).
+        this.policy = caller.kind === "service" ? undefined : (table, params) => readFilter(table, "select", caller, params);
+      }
       const db = await this.db();
       switch (this.op) {
         case "select": return await retryRead(() => this.runSelect(db));
@@ -287,7 +304,7 @@ export class D1QueryBuilder<T = unknown> implements PromiseLike<PostgrestLikeRes
   private async runSelect(db: D1Like): Promise<PostgrestLikeResult<T>> {
     const parsed = parseSelect(this.table, this.selectString);
     const params: unknown[] = [];
-    const where = compileWhere(this.table, this.filters, params, parsed);
+    const where = this.withPolicy(compileWhere(this.table, this.filters, params, parsed, this.policy), params, ["select"]);
     let count: number | null = null;
     if (this.countMode || this.head) {
       const res = await db.prepare(`SELECT count(*) AS n FROM "${this.table}"${where}`).bind(...params).all<{ n: number }>();
@@ -300,6 +317,21 @@ export class D1QueryBuilder<T = unknown> implements PromiseLike<PostgrestLikeRes
     const { results } = await db.prepare(sql).bind(...params).all<Row>();
     const rows = await this.shape(db, results, parsed, helpers);
     return this.finish(rows, count, 200);
+  }
+
+  // ANDs the caller's row-level policies for this table into a WHERE clause:
+  // every operation needs the select policies (Postgres reads the row to filter
+  // it), update and delete also need their own. Params go in text order.
+  private withPolicy(where: string, params: unknown[], ops: Op[]): string {
+    if (this.caller.kind === "service") return where;
+    const extra: string[] = [];
+    for (const op of ops) {
+      if (op === "upsert") continue;
+      const f = readFilter(this.table, op, this.caller, params);
+      if (f) extra.push(f);
+    }
+    if (!extra.length) return where;
+    return (where ? `${where} AND ` : " WHERE ") + extra.join(" AND ");
   }
 
   private async shape(db: D1Like, raw: Row[], parsed: ParsedSelect, helpers: string[]): Promise<Row[]> {
@@ -332,9 +364,11 @@ export class D1QueryBuilder<T = unknown> implements PromiseLike<PostgrestLikeRes
     const nestedLocals = embed.embeds.map((e) => resolveRelation(embed.table, e.table).localColumn);
     const helpers = [rel.remoteColumn, ...nestedLocals];
     const cols = columnList(embed.table, embed, helpers);
+    const ps: unknown[] = [JSON.stringify(keys)];
+    const pol = this.policy?.(embed.table, ps) ?? null;
     const { results } = await db
-      .prepare(`SELECT ${cols} FROM "${embed.table}" WHERE "${rel.remoteColumn}" IN (SELECT value FROM json_each(?))`)
-      .bind(JSON.stringify(keys))
+      .prepare(`SELECT ${cols} FROM "${embed.table}" WHERE "${rel.remoteColumn}" IN (SELECT value FROM json_each(?))${pol ? ` AND ${pol}` : ""}`)
+      .bind(...ps)
       .all<Row>();
     const decoded = results.map((r) => decodeRow(embed.table, r));
     const outs = await this.shapeRows(db, embed.table, decoded, embed, helpers);
@@ -378,6 +412,9 @@ export class D1QueryBuilder<T = unknown> implements PromiseLike<PostgrestLikeRes
     const info = tableInfo(this.table);
     const conflict = this.onConflict ?? info.pk;
     const ret = this.returning ? " RETURNING *" : "";
+    // WITH CHECK of the insert policies (and, for an upsert, of the update ones).
+    checkWrite(this.table, "insert", this.values, this.caller);
+    if (this.op === "upsert" && !this.ignoreDuplicates) checkWrite(this.table, "update", this.values, this.caller);
     const stmts = this.values.map((row) => {
       const { cols, vals } = this.encodeRow(row);
       let sql = cols.length
@@ -388,6 +425,11 @@ export class D1QueryBuilder<T = unknown> implements PromiseLike<PostgrestLikeRes
         const updatable = cols.filter((c) => !conflict.includes(c));
         sql += ` ON CONFLICT (${conflict.map((c) => `"${c}"`).join(", ")}) ` +
           (this.ignoreDuplicates || !updatable.length ? "DO NOTHING" : `DO UPDATE SET ${updatable.map((c) => `"${c}" = excluded."${c}"`).join(", ")}`);
+        // The conflict path updates an existing row: only one the caller may see and update
+        // (Postgres refuses with an error; here the row is left alone).
+        if (!(this.ignoreDuplicates || !updatable.length) && this.caller.kind !== "service") {
+          sql += this.withPolicy("", vals, ["update", "select"]);
+        }
       }
       return db.prepare(sql + ret).bind(...vals);
     });
@@ -411,7 +453,11 @@ export class D1QueryBuilder<T = unknown> implements PromiseLike<PostgrestLikeRes
     const { cols, vals } = this.encodeRow(this.values[0] || {});
     if (!cols.length) return this.finish([], 0, 200);
     const params: unknown[] = [...vals];
-    const where = compileWhere(this.table, this.filters, params);
+    // Rows the caller cannot update are simply not matched (0 rows, no error).
+    // WITH CHECK is tested only when some update policy lets the caller in at all.
+    const updatable = this.caller.kind === "service" || readFilter(this.table, "update", this.caller, []) !== "0";
+    if (updatable) checkWrite(this.table, "update", [this.values[0] || {}], this.caller);
+    const where = this.withPolicy(compileWhere(this.table, this.filters, params, undefined, this.policy), params, ["update", "select"]);
     const set = cols.map((c) => `"${c}" = ?`).join(", ");
     const sql = `UPDATE "${this.table}" SET ${set}${where}`;
     if (this.returning || this.countMode) {
@@ -427,7 +473,7 @@ export class D1QueryBuilder<T = unknown> implements PromiseLike<PostgrestLikeRes
   private async runDelete(db: D1Like): Promise<PostgrestLikeResult<T>> {
     this.requireFilter("DELETE");
     const params: unknown[] = [];
-    const where = compileWhere(this.table, this.filters, params);
+    const where = this.withPolicy(compileWhere(this.table, this.filters, params, undefined, this.policy), params, ["delete", "select"]);
     const sql = `DELETE FROM "${this.table}"${where}`;
     if (this.returning || this.countMode) {
       const { results } = await db.prepare(`${sql} RETURNING *`).bind(...params).all<Row>();
@@ -442,10 +488,10 @@ export class D1QueryBuilder<T = unknown> implements PromiseLike<PostgrestLikeRes
 
 // --- RPCs ------------------------------------------------------------------
 // MMG Law's Postgres functions that moved to D1 live in d1Rpcs.ts (OPS-364).
-// A name that is not there (is_admin, is_owner, is_editor: the policy helpers
-// of OPS-404) still answers PGRST202 (function not found), exactly what
-// PostgREST says for a name it does not know, so a route that calls one fails
-// loudly instead of silently.
+// A name that is not there still answers PGRST202 (function not found), exactly
+// what PostgREST says for a name it does not know, so a route that calls one
+// fails loudly instead of silently. is_admin, is_owner and is_editor are not
+// RPCs here: they are the role checks of the policy map (./policies.ts, OPS-404).
 
 export const RPCS: Record<string, RpcImpl> = D1_RPCS;
 
@@ -515,9 +561,18 @@ export interface D1DataClient {
   rpc<T = unknown>(name: string, args?: Record<string, unknown>): D1RpcCall<T>;
 }
 
-export function createD1DataClient(getDb: () => Promise<D1Like>): D1DataClient {
+export interface D1ClientOptions {
+  /**
+   * Who is asking (OPS-404). Without it every query runs as the service role,
+   * with no row-level policy, as getServiceSupabase() does. With it the client
+   * applies the policy map (./policies.ts) for that caller.
+   */
+  caller?: () => Promise<Caller>;
+}
+
+export function createD1DataClient(getDb: () => Promise<D1Like>, opts: D1ClientOptions = {}): D1DataClient {
   return {
-    from: <T>(table: string) => new D1QueryBuilder<T>(table, getDb),
+    from: <T>(table: string) => new D1QueryBuilder<T>(table, getDb, opts.caller),
     rpc: <T>(name: string, args: Record<string, unknown> = {}) => new D1RpcCall<T>(name, args, getDb),
   };
 }

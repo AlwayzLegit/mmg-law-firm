@@ -35,7 +35,7 @@ export async function getServerSupabase() {
         },
       },
     },
-  ));
+  ), "session");
 }
 
 /**
@@ -53,7 +53,7 @@ export function getStaticSupabase() {
         setAll: () => {},
       },
     },
-  ));
+  ), "anon");
 }
 
 export function isSupabaseConfigured(): boolean {

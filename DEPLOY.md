@@ -238,7 +238,7 @@ In **Settings → Environment Variables**, add every variable from
 | `NEXT_PUBLIC_TURNSTILE_SITE_KEY` | Yes | From step 5 |
 | `TURNSTILE_SECRET_KEY` | Yes | From step 5 |
 | `REVALIDATE_SECRET` | Yes | Any random string — `openssl rand -hex 32` |
-| `CRON_SECRET` | Yes | Any random string — `openssl rand -hex 32`. Without it the four scheduled jobs (`src/lib/cron/schedules.ts`) return 503. Production only; the scheduler sends it as `Authorization: Bearer`. |
+| `CRON_SECRET` | Yes | Any random string — `openssl rand -hex 32`. Without it the five scheduled jobs (`src/lib/cron/schedules.ts`) return 503. Production only; the scheduler sends it as `Authorization: Bearer`. |
 | `NEXT_PUBLIC_LOCALE_PAGES_LIVE` | No | `1` publishes the Armenian, Russian and Spanish pages (`/hy`, `/ru`, `/es` and their `/contact` pages): indexable, hreflang on the English home/contact pages, sitemap entries, language links in the footer and mobile menu. Unset (default) the pages still render but `noindex`, for attorney review of the translations (`src/lib/i18n/dictionaries/{hy,ru,es}.ts`). Build-time variable: redeploy after changing it. **Set to `1` since 2026-10-25** (owner decision, before attorney review) as a GitHub repository variable, which the Cloudflare builds read, and on Vercel production. |
 | `TWILIO_*` | No | Leave blank until 10DLC is registered |
 | `NEXT_PUBLIC_GA_ID` | No | Add when GA4 is set up |
@@ -582,11 +582,10 @@ Supabase.
 
 **What D1 mode does not have yet (part 2 and later), so nobody sets it first**
 
-- Row-level security. D1 has none: the 49 Supabase policies must become
-  server-side checks with a test per route before any traffic reads D1.
-- The policy helpers `is_admin`, `is_owner` and `is_editor`. `rpc()` answers
-  `PGRST202` for them until the policy map (OPS-404). The other Postgres
-  functions run in code since part 2a (OPS-364): see below.
+- (Done, OPS-404: D1 mode now enforces the policy map, see "Row-level security
+  in D1 mode" below.) The Postgres functions run in code since part 2a
+  (OPS-364): see below. `rpc()` still answers `PGRST202` for `is_admin`,
+  `is_owner` and `is_editor`: they are the role checks of the policy map.
 - The seed rows and the data copy, sign-in (Supabase Auth), file storage (R2),
   and the D1 database and its binding in `wrangler.jsonc`.
 
@@ -609,15 +608,28 @@ Neither builds or deploys the app, sets secrets or pre-loads pages. The build id
 
 **Who starts it.** Claude in chat, or the Merge captain on staging. Production only after the owner's yes, with his click.
 
-**What is held.** The front Worker (`src/lib/cloudflare/lead-hold.ts`) sits in front of `POST /api/leads`. When the app answers 500 `db-insert-failed`, or does not answer within 15 seconds, the enquiry is written to the private cache bucket under `held-leads/<date>/<id>.json` and the visitor sees the normal thank-you only after that write succeeded. Held: the lead fields the form posted (never the Turnstile token) and a consent record (time received, IP, user agent). Not held: anything else. A copy held on a timeout is deleted again when the app then answers with a 4xx or with a stored lead. While the database is down a real enquiry takes the app-timeout path (the rate limit waits on the database before anything else), so held records carry reason `app-timeout`, not `db-insert-failed`, and have not been checked by Turnstile: the replay in OPS-399 must check or drop them.
+**What is held.** The front Worker (`src/lib/cloudflare/lead-hold.ts`) sits in front of `POST /api/leads`. When the app answers 500 `db-insert-failed`, or does not answer within 15 seconds, the enquiry is written to the private cache bucket under `held-leads/<date>/<id>.json` and the visitor sees the normal thank-you only after that write succeeded. Held: the lead fields the form posted (never the Turnstile token) and a consent record (time received, IP, user agent). Not held: anything else. A copy held on a timeout is deleted again when the app then answers with a 4xx or with a stored lead. While the database is down a real enquiry takes the app-timeout path (the rate limit waits on the database before anything else), so held records carry reason `app-timeout`, not `db-insert-failed`, and have not been checked by Turnstile: the replay (OPS-399, below) validates them without Turnstile and tags them `captcha-unchecked`.
 
-**Privacy.** While the database is down a held enquiry sits in an R2 object outside the database, readable by anyone with R2 access on the Cloudflare account. The 7 day lifecycle rule `expire-held-leads` (added by the step `Held enquiries expire`) deletes it. Nothing is logged except fixed words. Replay of held enquiries into `leads` is OPS-399 and must be live within 7 days of the first hold.
+**Privacy.** While the database is down a held enquiry sits in an R2 object outside the database, readable by anyone with R2 access on the Cloudflare account. The 7 day lifecycle rule `expire-held-leads` (added by the step `Held enquiries expire`) deletes it. Nothing is logged except fixed words. Replay of held enquiries into `leads` is OPS-399 (see Replay below) and must be live within 7 days of the first hold.
 
-**Reading the count.** Claude in chat lists the objects under `held-leads/` by prefix (a count, never the content).
+**Reading the count.** `GET /api/health` shows `heldLeads` (OPS-399). Claude in chat can also list the objects under `held-leads/` by prefix (a count, never the content).
 
 **Proof.** The step `Smoke lead hold` runs the staging self test first (the var `HOLD_SELFTEST` and the header `x-hold-selftest`, honoured on the exact staging host only): it holds a made-up enquiry without calling the app, reads it back, checks the token is absent and deletes it: `hold selftest: held yes, read back yes, token absent yes`, `hold selftest: deleted`. It then prints `pass-through: 400 invalid-json` on every target. The app reads the rate limit from the database before it reads the body, so while the database does not answer it cannot send that 400; only then, and only when `/api/health` names the database as failing, the step prints `pass-through: not proved, the app did not answer in 20 s and /api/health names the database as failing` instead of failing. Read that line as an open item, not a pass: run the step again once a database answers.
 
 **Way back.** Revert the pull request and run `front-production` on `main` again (it redeploys the earlier front Worker with the live build id), or roll `mmg-law-firm-front` back to its previous version in Cloudflare.
+
+### Replay (OPS-399)
+
+`src/lib/leads/replay-held.ts` puts held enquiries into `leads`. A cron runs it every 15 minutes at :07, :22, :37 and :52 (`/api/cron/replay-held-leads`, behind `CRON_SECRET`, production only like every cron; never started by a visitor). Each round reads at most 25 objects under `held-leads/` (never `held-leads/selftest/`), oldest first.
+
+- **Insert.** The same slug lookups, spam check and columns as `/api/leads`, except `consent_ts` is the time the enquiry was received, `consent_ip` and `user_agent` come from the held consent record, and `consent_contact` is what the person ticked. Tags: the language tag, `held-replay`, and `captcha-unchecked` when the reason is `app-timeout` (Turnstile could not be checked then, and a token cannot be checked later: it is single use and lives 300 seconds). A sixth enquiry from one address inside an hour is stored as spam, as the route's limit of 5 an hour would have done. Notification: the usual email and text, subject `New lead (held, received <time>): <name>`, and an `audit_log` row `create_replayed`. Spam is stored without notifying.
+- **Idempotent.** A lead with the same phone and a `consent_ts` from one minute before to five minutes after the received time counts as a duplicate (this also catches an enquiry the app stored late). A duplicate inserts nothing and its object is deleted.
+- **Delete.** An object is deleted only after its insert returned an id. Also deleted: an invalid record (fails the lead schema) and the owner-approved test enquiry whose name starts `TEST Crew`, which is never stored. A failing insert, or a lookup that fails, stops the round and keeps every object for the next one.
+- **Count.** `GET /api/health` shows `heldLeads`, the number of objects waiting (selftest objects left out; `null` when it cannot be counted). It never changes `ok` or the status code. It should be 0 about 20 minutes after a deploy once the database answers.
+- **Deadline.** A held object expires 7 days after it was held (lifecycle rule `expire-held-leads`). A replay that has not run by then loses the enquiry.
+- **Logs.** One fixed line of counts, `[replay-held] mode=live listed=… inserted=… duplicate=… invalid=… test=… spam=… kept=…`. Never a lead field, an address or an object key.
+- **Proof.** The step `Smoke held replay` prints, on staging, `replay selftest: listed 2, valid 1, invalid 1, would insert 1` and `replay selftest: deleted` (two made-up objects under `held-leads/selftest/replay/`, checked, nothing inserted); on production `replay dry: listed N, valid N, duplicate N, invalid N, test N` (a dry round, nothing inserted or deleted). While the database is down and `/api/health` names it as failing it prints `replay: not proved, /api/health names the database as failing`: read that as an open item, not a pass.
+- **Way back.** Revert the pull request and deploy `main`, and remove the expression `7,22,37,52 * * * *` with it. The replay deletes an object only after its lead is stored, so a revert loses nothing; a replayed lead stays in `leads` with the tag `held-replay`.
 
 ## D1 functions in code (OPS-364, part 2a of OPS-353)
 
@@ -792,3 +804,37 @@ empty staging database. Production is never a target. To undo the merge, revert 
 migrations, fake R2 calls), a step of `ci.yml` ("Staging copy tests"). The CI job
 "D1 data layer" also runs the tool against wrangler's local D1 and local R2 and
 prints `copy fixture: 3 tables match, 2 users, 2 files`.
+
+## Row-level security in D1 mode (OPS-404, part 2b of OPS-353)
+
+Postgres filtered every read and write of the anon key and of a signed-in admin
+with 53 policies in force on 27 tables (replaying `supabase/migrations`, the
+do-block of `0039_intake_read_only.sql` included; 49 is the number of
+`create policy` texts). D1 has no row-level security, so in D1 mode the client
+applies the same rules itself. Nothing runs this until `DATA_PROVIDER=d1` is set
+(OPS-366 on staging): the default provider is still Supabase and production and
+staging behave as before.
+
+- `src/lib/db/policies.ts`: the `POLICIES` list, one entry per policy
+  (table, name, operation, USING, WITH CHECK, source migration), and the
+  functions the client calls (`readFilter`, `checkWrite`). Postgres semantics
+  kept: permissive policies OR together per operation, USING picks the rows a
+  read, update or delete touches, WITH CHECK tests rows written (42501 and HTTP
+  403 on a refusal), a table with no policy is closed, the service role bypasses.
+- Callers: `getServiceSupabase()` is the service role (no policy);
+  `getServerSupabase()` is the signed-in admin, the role read from the session
+  user's `admin_profiles` row (`src/lib/db/provider.ts`, `resolveSessionCaller`;
+  no session or a failed lookup is anon, never admin); `getStaticSupabase()` is
+  anon. `is_admin` = any `admin_profiles` row, `is_editor` = owner or staff,
+  `is_owner` = owner.
+- Embeds, filters on embedded columns and `!inner` joins apply the select policy
+  of every table they reach, so an unpublished row cannot leak through a join.
+- Known difference: an upsert whose conflict path hits a row the caller may not
+  update leaves the row alone; Postgres raises an error there.
+- To change a policy: change the migration and `POLICIES` together.
+  `src/lib/db/policies.test.ts` replays the migrations and fails (and prints
+  `policy map: N of N policies in force, T tables`) when the two differ.
+- CI job "D1 data layer" now prints `d1 smoke: 11 of 11` (steps 10 and 11: anon
+  sees only the live location page; an intake user's blog insert is refused with
+  42501 while a staff user's passes).
+- Way back: revert the merge. Nothing live uses it yet.
