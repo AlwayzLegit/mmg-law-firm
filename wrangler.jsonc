@@ -43,7 +43,7 @@
   // two never drift; the Worker's scheduled() maps a fired expression back
   // to its /api/cron route.
   "triggers": {
-    "crons": ["0 14 * * 1", "0 15 * * 1-5", "*/15 * * * *", "0 * * * *"]
+    "crons": ["0 14 * * 1", "0 15 * * 1-5", "*/15 * * * *", "0 * * * *", "7,22,37,52 * * * *"]
   },
   // OPS-394: cap OpenNext's background page refreshes so a crawler cannot turn
   // thousands of stale pages into a flood of database reads. At most 2 queue
