@@ -676,6 +676,25 @@ The admin sign-in can run on Better Auth with the sessions, users and one-time l
 
 **Way back.** Nothing turns this on: unset `AUTH_PROVIDER` on the Worker (it is unset today), or revert the merge. The `auth_*` tables can stay empty.
 
+## Media storage on R2 (OPS-465, part 4A of OPS-366)
+
+Every file the admin stores or lists goes through one port, `src/lib/storage/provider.ts`, behind the switch `STORAGE_PROVIDER`. This part changes nothing that runs: the variable is unset everywhere, and with it unset every call is the Supabase Storage call it was before.
+
+**The switch.** `STORAGE_PROVIDER=r2` (exactly that value; anything else is Supabase).
+
+- Supabase (default): uploads, listing, deletes and public URLs go to the Supabase buckets `media` and `attorney-headshots`, as before.
+- r2: the same calls go to the R2 binding `MEDIA`, and the site serves the files itself at `/media/[key]` (`src/app/media/[...key]/route.ts`). With no binding every call fails with a message that names wrangler.jsonc.
+
+**Key layout in R2.** The `media` bucket's files keep their names (`hero.webp`). Every other bucket's files get the bucket name as a prefix (`attorney-headshots/mihran/123.jpg`). The copy of the safety export into the staging bucket (OPS-466) must use this layout.
+
+**Stored URLs.** Rows in the database hold full Supabase public URLs (attorney headshots, blog hero images, images inside post bodies). With `STORAGE_PROVIDER=r2` they are mapped to `/media/...` where they are read (`resolveMediaUrl` in `src/lib/media.ts`, used by `src/lib/data/blog.ts`, `src/lib/data/attorney.ts` and the admin attorney pages). The rows themselves are not rewritten.
+
+**Read at render time.** `STORAGE_PROVIDER` is read when a page renders, not when a module loads, so the flip needs it in the Worker's environment and in the build environment of the pages that are built ahead of time. Part C (OPS-467) does the flip together with the `MEDIA` binding in wrangler.jsonc, for staging first.
+
+**Cache and safety of /media.** One hour with an ETag (the freshness Supabase's public bucket gave; the admin can re-import an image under the same name, so it is not immutable). Because the files now come from the site's own origin, every response carries `X-Content-Type-Options: nosniff` and a Content-Security-Policy that allows no script, so an uploaded SVG cannot run code on the site. A key with a backslash, an encoded slash or an empty segment answers 400; a missing key answers 404. The route is left out of `src/proxy.ts`, so an image request never starts a session refresh.
+
+**Way back.** Revert the merge commit. With `STORAGE_PROVIDER` unset nothing live changes, so a revert is safe at any time.
+
 ## Supabase safety export (OPS-430)
 
 Part of OPS-353 (the move off Supabase). The database answers only part of the

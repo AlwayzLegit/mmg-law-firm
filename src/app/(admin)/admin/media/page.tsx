@@ -1,32 +1,28 @@
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { getServiceSupabase } from "@/lib/supabase/admin";
+import { getMediaStore, MEDIA_BUCKET } from "@/lib/storage/provider";
 
 import MediaManager, { type MediaItem } from "./media-manager";
 import { requireAdmin } from "@/lib/auth/require-admin";
 
 export const dynamic = "force-dynamic";
 
-const BUCKET = "media";
+const BUCKET = MEDIA_BUCKET;
 
 export default async function MediaPage() {
   await requireAdmin();
-  const supabase = getServiceSupabase();
-  const { data, error } = await supabase.storage.from(BUCKET).list("", {
+  const store = getMediaStore();
+  const { files, error } = await store.list(BUCKET, {
     limit: 200,
-    sortBy: { column: "created_at", order: "desc" },
+    offset: 0,
+    order: "newest",
   });
 
-  const items: MediaItem[] = (data ?? [])
-    .filter((f) => f.name && f.name !== ".emptyFolderPlaceholder")
-    .map((f) => ({
-      name: f.name,
-      url: supabase.storage.from(BUCKET).getPublicUrl(f.name).data.publicUrl,
-      createdAt: f.created_at ?? null,
-      bytes:
-        typeof (f.metadata as { size?: number } | null)?.size === "number"
-          ? ((f.metadata as { size: number }).size as number)
-          : null,
-    }));
+  const items: MediaItem[] = files.map((f) => ({
+    name: f.name,
+    url: store.publicUrl(BUCKET, f.name),
+    createdAt: f.createdAt,
+    bytes: f.size,
+  }));
 
   return (
     <div>
@@ -45,7 +41,7 @@ export default async function MediaPage() {
         </CardHeader>
         <CardContent>
           {error ? (
-            <p className="text-sm text-destructive">{error.message}</p>
+            <p className="text-sm text-destructive">{error}</p>
           ) : (
             <MediaManager items={items} />
           )}
