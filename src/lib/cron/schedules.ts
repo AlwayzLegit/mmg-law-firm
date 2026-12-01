@@ -39,6 +39,12 @@ export const CRON_JOBS: readonly CronJob[] = [
     schedule: "0 * * * *",
     description: "Hourly: revalidate blog posts whose published_at came due.",
   },
+  {
+    path: "/api/cron/replay-held-leads",
+    schedule: "7,22,37,52 * * * *",
+    description:
+      "Every 15 minutes, offset 7: replay enquiries the front Worker held while the database was down (OPS-399).",
+  },
 ];
 
 /** Route for a fired cron expression (Cloudflare passes `event.cron`). */
