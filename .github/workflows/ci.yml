@@ -59,6 +59,11 @@ jobs:
       - name: Export tests
         run: node --test scripts/supabase-export/export.test.mjs
 
+      # OPS-466: the staging copy tool (scripts/staging-copy), run against a made-up export, an in-memory SQLite and
+      # fake R2 calls. node:test, no secret.
+      - name: Staging copy tests
+        run: node --test scripts/staging-copy/copy.test.mjs
+
   # OPS-362 (part 1 of OPS-353): the D1 data layer against a real D1 engine.
   # The "Tests" step above already runs the client and schema tests in Node's
   # built-in SQLite. This job applies migrations/d1 to wrangler's local D1
@@ -98,3 +103,16 @@ jobs:
         env:
           D1_SMOKE: "1"
         run: pnpm exec vitest run src/lib/db
+
+      # OPS-466: the staging copy tool against wrangler's local D1 and local R2, with a made-up export.
+      # Prints "copy fixture: 3 tables match, 2 users, 2 files". No secret, no Cloudflare account.
+      - name: Staging copy against a local D1
+        env:
+          WRANGLER_SEND_METRICS: "false"
+          COPY_TARGET: local-fixture
+          DRY_RUN: "false"
+        run: |
+          pnpm exec wrangler d1 execute DB --local --persist-to .wrangler/state-copy --config cloudflare/wrangler.d1-ci.jsonc --file migrations/d1/0001_schema.sql
+          pnpm exec wrangler d1 execute DB --local --persist-to .wrangler/state-copy --config cloudflare/wrangler.d1-ci.jsonc --file migrations/d1/0002_auth.sql
+          FIXTURE_EXPORT_DIR="$(node scripts/staging-copy/fixture.mjs)" node scripts/staging-copy/copy.mjs | tee copy.log
+          grep -q "^copy fixture: 3 tables match, 2 users, 2 files$" copy.log
