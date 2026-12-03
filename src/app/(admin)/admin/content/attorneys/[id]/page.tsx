@@ -1,4 +1,5 @@
 import { notFound } from "next/navigation";
+import { resolveMediaUrl } from "@/lib/media";
 import Link from "next/link";
 
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -127,7 +128,7 @@ export default async function AttorneyProfileEditor({ params }: Props) {
             <CardContent>
               <HeadshotUpload
                 id={data.id}
-                currentUrl={data.headshot_url ?? null}
+                currentUrl={resolveMediaUrl(data.headshot_url ?? null)}
                 alt={data.headshot_alt ?? data.full_name}
               />
             </CardContent>

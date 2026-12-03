@@ -582,11 +582,10 @@ Supabase.
 
 **What D1 mode does not have yet (part 2 and later), so nobody sets it first**
 
-- Row-level security. D1 has none: the 49 Supabase policies must become
-  server-side checks with a test per route before any traffic reads D1.
-- The policy helpers `is_admin`, `is_owner` and `is_editor`. `rpc()` answers
-  `PGRST202` for them until the policy map (OPS-404). The other Postgres
-  functions run in code since part 2a (OPS-364): see below.
+- (Done, OPS-404: D1 mode now enforces the policy map, see "Row-level security
+  in D1 mode" below.) The Postgres functions run in code since part 2a
+  (OPS-364): see below. `rpc()` still answers `PGRST202` for `is_admin`,
+  `is_owner` and `is_editor`: they are the role checks of the policy map.
 - The seed rows and the data copy, sign-in (Supabase Auth), file storage (R2),
   and the D1 database and its binding in `wrangler.jsonc`.
 
@@ -631,6 +630,10 @@ Neither builds or deploys the app, sets secrets or pre-loads pages. The build id
 - **Logs.** One fixed line of counts, `[replay-held] mode=live listed=… inserted=… duplicate=… invalid=… test=… spam=… kept=…`. Never a lead field, an address or an object key.
 - **Proof.** The step `Smoke held replay` prints, on staging, `replay selftest: listed 2, valid 1, invalid 1, would insert 1` and `replay selftest: deleted` (two made-up objects under `held-leads/selftest/replay/`, checked, nothing inserted); on production `replay dry: listed N, valid N, duplicate N, invalid N, test N` (a dry round, nothing inserted or deleted). While the database is down and `/api/health` names it as failing it prints `replay: not proved, /api/health names the database as failing`: read that as an open item, not a pass.
 - **Way back.** Revert the pull request and deploy `main`, and remove the expression `7,22,37,52 * * * *` with it. The replay deletes an object only after its lead is stored, so a revert loses nothing; a replayed lead stays in `leads` with the tag `held-replay`.
+
+## Background page refreshes are capped (OPS-394)
+
+A crawler (the daily Semrush Site Audit) can find thousands of stale pages at once, and each one queues a background refresh that reads the database. `wrangler.jsonc` (production and staging) sets three vars that cap that queue: `MAX_REVALIDATE_CONCURRENCY` 2 (queue shards, OpenNext default 10), `NEXT_CACHE_DO_QUEUE_MAX_REVALIDATION` 2 (refreshes at once per shard, default 5) and `NEXT_CACHE_DO_QUEUE_MAX_RETRIES` 2 (default 6). That is at most 4 refreshes at once instead of 50. No page's `revalidate` time changed. A test in `src/lib/cron/schedules.test.ts` keeps both environments equal. If a stale page refreshes too slowly, raise the numbers; reverting the change puts back OpenNext's defaults.
 
 ## D1 functions in code (OPS-364, part 2a of OPS-353)
 
@@ -685,6 +688,25 @@ The admin sign-in can run on Better Auth with the sessions, users and one-time l
 **Proof in CI.** The job "D1 data layer" applies `0002_auth.sql` in the smoke test itself and now prints `d1 smoke: 9 of 9` (steps 8 and 9: an imported user signs in and gets a session row; a recovery token works once; steps 6 and 7 are OPS-364's). Only the comment in the workflow file changed; the older "N of 5" and "N of 7" lines above are as they were.
 
 **Way back.** Nothing turns this on: unset `AUTH_PROVIDER` on the Worker (it is unset today), or revert the merge. The `auth_*` tables can stay empty.
+
+## Media storage on R2 (OPS-465, part 4A of OPS-366)
+
+Every file the admin stores or lists goes through one port, `src/lib/storage/provider.ts`, behind the switch `STORAGE_PROVIDER`. This part changes nothing that runs: the variable is unset everywhere, and with it unset every call is the Supabase Storage call it was before.
+
+**The switch.** `STORAGE_PROVIDER=r2` (exactly that value; anything else is Supabase).
+
+- Supabase (default): uploads, listing, deletes and public URLs go to the Supabase buckets `media` and `attorney-headshots`, as before.
+- r2: the same calls go to the R2 binding `MEDIA`, and the site serves the files itself at `/media/[key]` (`src/app/media/[...key]/route.ts`). With no binding every call fails with a message that names wrangler.jsonc.
+
+**Key layout in R2.** The `media` bucket's files keep their names (`hero.webp`). Every other bucket's files get the bucket name as a prefix (`attorney-headshots/mihran/123.jpg`). The copy of the safety export into the staging bucket (OPS-466) must use this layout.
+
+**Stored URLs.** Rows in the database hold full Supabase public URLs (attorney headshots, blog hero images, images inside post bodies). With `STORAGE_PROVIDER=r2` they are mapped to `/media/...` where they are read (`resolveMediaUrl` in `src/lib/media.ts`, used by `src/lib/data/blog.ts`, `src/lib/data/attorney.ts` and the admin attorney pages). The rows themselves are not rewritten.
+
+**Read at render time.** `STORAGE_PROVIDER` is read when a page renders, not when a module loads, so the flip needs it in the Worker's environment and in the build environment of the pages that are built ahead of time. Part C (OPS-467) does the flip together with the `MEDIA` binding in wrangler.jsonc, for staging first.
+
+**Cache and safety of /media.** One hour with an ETag (the freshness Supabase's public bucket gave; the admin can re-import an image under the same name, so it is not immutable). Because the files now come from the site's own origin, every response carries `X-Content-Type-Options: nosniff` and a Content-Security-Policy that allows no script, so an uploaded SVG cannot run code on the site. A key with a backslash, an encoded slash or an empty segment answers 400; a missing key answers 404. The route is left out of `src/proxy.ts`, so an image request never starts a session refresh.
+
+**Way back.** Revert the merge commit. With `STORAGE_PROVIDER` unset nothing live changes, so a revert is safe at any time.
 
 ## Supabase safety export (OPS-430)
 
@@ -752,3 +774,99 @@ Cloudflare dashboard (deleting data is the owner's).
 
 **Tests.** `node --test scripts/supabase-export/export.test.mjs`, also a step of
 `ci.yml` ("Export tests"). Fakes only: no network, no Cloudflare, no database.
+
+## Staging copy (OPS-466)
+
+Part 4B of OPS-366, part of OPS-353 (the move off Supabase). Supabase has failed
+since 2026-11-29, so staging gets the firm's data from the safety export (OPS-430),
+not from the live project.
+
+**What it does.** `workflow: Staging copy (MMG Law)`
+(`.github/workflows/staging-copy.yml`, script `scripts/staging-copy/copy.mjs`)
+reads `exports/latest-complete.json` and the manifest from the private bucket
+`mmg-law-supabase-export`, checks every file against the manifest's sha256, and
+loads:
+
+- every table into the staging D1 database `mmg-law-staging`, parents before
+  children (foreign keys, from `src/lib/db/d1Schema.generated.ts`), one upsert
+  statement per row (`ON CONFLICT` on the primary key, never `INSERT OR REPLACE`,
+  because a replace deletes the old row and cascades into its child rows);
+- the Auth users into `auth_users` through `authRowsFromSupabase`. The export has
+  no password hashes, so no `auth_accounts` row is written and every user is
+  counted under `invites`. The tool sends no mail: the invites go out after the
+  flip, as in `src/lib/auth/import-users.ts`;
+- every media file into the staging bucket `mmg-law-media-staging`, with a content
+  type. The `media` bucket's keys are kept as they are, any other bucket's keys get
+  its name as a prefix (the rule of `r2Key` in `src/lib/storage/provider.ts`, OPS-465).
+
+**Staging only.** The database and bucket names are constants in the script; any
+other `COPY_TARGET` ends with `refused: staging only`. The workflow runs from main
+only, has no pull request trigger, and holds only `CLOUDFLARE_API_TOKEN` and
+`CLOUDFLARE_ACCOUNT_ID`, no Supabase key.
+
+**How to run it.** Actions, Staging copy (MMG Law), Run workflow, from main.
+
+1. `dry_run` true (the default). Reads the export, checks every checksum and that
+   staging D1 has the tables, prints `dry run: would write N rows in 3 tables ...`
+   and `dry run: nothing written`. Nothing is written.
+2. `dry_run` false. Loads, then reads both sides back. It prints, for each table,
+   `table [name]: export [n], d1 [n], match yes` (counts and a checksum of every
+   row's primary key), then `auth users: export 6, d1 6, invites 6`,
+   `media: export 176, r2 176, match yes` (every file is read back and its sha256
+   compared) and `copy complete`. Any mismatch exits non-zero. The true numbers are
+   those the export's manifest holds on the day.
+
+**It needs, before the real run.** `migrations/d1/0001_schema.sql` and
+`0002_auth.sql` applied to `mmg-law-staging` (OPS-457, done by Claude in chat). If
+`auth_users` is missing the tool says `refused: staging D1 lacks the auth tables,
+apply 0002_auth.sql (OPS-457)`. If the token may not edit D1 or write R2 it says
+`refused: the token may not edit D1` or `may not write R2`: that needs the token's
+scope changed, which is the owner's.
+
+**The log is public** (the repo is public): table names, counts, yes or no, never a
+row value, email or file name. A row above D1's 100 KB statement limit is refused
+by table name.
+
+**Way back.** The tool changes nothing until a person runs it. A bad staging copy is
+undone by running it again (same values) or by re-applying the migrations to an
+empty staging database. Production is never a target. To undo the merge, revert it.
+
+**Tests.** `node --test scripts/staging-copy/copy.test.mjs` (a made-up export from
+`scripts/staging-copy/fixture.mjs`, an in-memory SQLite built from the real
+migrations, fake R2 calls), a step of `ci.yml` ("Staging copy tests"). The CI job
+"D1 data layer" also runs the tool against wrangler's local D1 and local R2 and
+prints `copy fixture: 3 tables match, 2 users, 2 files`.
+
+## Row-level security in D1 mode (OPS-404, part 2b of OPS-353)
+
+Postgres filtered every read and write of the anon key and of a signed-in admin
+with 53 policies in force on 27 tables (replaying `supabase/migrations`, the
+do-block of `0039_intake_read_only.sql` included; 49 is the number of
+`create policy` texts). D1 has no row-level security, so in D1 mode the client
+applies the same rules itself. Nothing runs this until `DATA_PROVIDER=d1` is set
+(OPS-366 on staging): the default provider is still Supabase and production and
+staging behave as before.
+
+- `src/lib/db/policies.ts`: the `POLICIES` list, one entry per policy
+  (table, name, operation, USING, WITH CHECK, source migration), and the
+  functions the client calls (`readFilter`, `checkWrite`). Postgres semantics
+  kept: permissive policies OR together per operation, USING picks the rows a
+  read, update or delete touches, WITH CHECK tests rows written (42501 and HTTP
+  403 on a refusal), a table with no policy is closed, the service role bypasses.
+- Callers: `getServiceSupabase()` is the service role (no policy);
+  `getServerSupabase()` is the signed-in admin, the role read from the session
+  user's `admin_profiles` row (`src/lib/db/provider.ts`, `resolveSessionCaller`;
+  no session or a failed lookup is anon, never admin); `getStaticSupabase()` is
+  anon. `is_admin` = any `admin_profiles` row, `is_editor` = owner or staff,
+  `is_owner` = owner.
+- Embeds, filters on embedded columns and `!inner` joins apply the select policy
+  of every table they reach, so an unpublished row cannot leak through a join.
+- Known difference: an upsert whose conflict path hits a row the caller may not
+  update leaves the row alone; Postgres raises an error there.
+- To change a policy: change the migration and `POLICIES` together.
+  `src/lib/db/policies.test.ts` replays the migrations and fails (and prints
+  `policy map: N of N policies in force, T tables`) when the two differ.
+- CI job "D1 data layer" now prints `d1 smoke: 11 of 11` (steps 10 and 11: anon
+  sees only the live location page; an intake user's blog insert is refused with
+  42501 while a staff user's passes).
+- Way back: revert the merge. Nothing live uses it yet.

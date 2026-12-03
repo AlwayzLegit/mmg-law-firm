@@ -11,6 +11,7 @@
 import { cache } from "react";
 
 import { FIRM } from "@/lib/constants";
+import { resolveMediaUrl } from "@/lib/media";
 import {
   getStaticSupabase,
   getServerSupabase,
@@ -54,6 +55,11 @@ export type AttorneyProfile = {
   display_order: number;
   is_published: boolean;
 };
+
+/** The headshot as the page renders it: the site's own /media/ path when STORAGE_PROVIDER=r2 (OPS-465). */
+function withMediaUrl(profile: AttorneyProfile): AttorneyProfile {
+  return { ...profile, headshot_url: resolveMediaUrl(profile.headshot_url) };
+}
 
 const SELECT_COLS = `id, slug, full_name, display_name, job_title, bar_state, bar_number, bar_admission_date, headshot_url, headshot_alt, short_bio, bio_md, law_school, law_school_year, undergrad_school, undergrad_degree, undergrad_year, federal_court_admissions, bar_associations, honors_md, languages, avvo_url, justia_url, linkedin_url, super_lawyers_url, display_order, is_published` as const;
 
@@ -113,7 +119,7 @@ export const getAttorneyProfile = cache(async function getAttorneyProfile(
     console.warn("[attorney] profile:", error.message);
     return SEED_PROFILES.find((p) => p.slug === slug) ?? null;
   }
-  return (data as AttorneyProfile) ?? null;
+  return data ? withMediaUrl(data as AttorneyProfile) : null;
 });
 
 /** Variant for the bio page: returns the row even when unpublished, so admins
@@ -134,7 +140,7 @@ export async function getAttorneyProfileForPreview(
     .select(SELECT_COLS)
     .eq("slug", slug)
     .maybeSingle();
-  if (data) return data as AttorneyProfile;
+  if (data) return withMediaUrl(data as AttorneyProfile);
   return getAttorneyProfile(slug);
 }
 
