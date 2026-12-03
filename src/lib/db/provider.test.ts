@@ -153,3 +153,105 @@ describe("who is asking (OPS-404)", () => {
     expect(await resolveSessionCaller()).toEqual({ kind: "anon" });
   });
 });
+
+describe("build-time D1 over HTTP (OPS-467)", () => {
+  const BUILD = {
+    NEXT_PHASE: "phase-production-build",
+    BUILD_D1_ACCOUNT_ID: "acct",
+    BUILD_D1_API_TOKEN: "TOKEN-VALUE",
+    BUILD_D1_DATABASE_ID: "dbid",
+    BUILD_D1_DATABASE_NAME: "mmg-law-staging",
+  };
+
+  function stubBuild(env: Record<string, string>) {
+    vi.stubEnv("DATA_PROVIDER", "d1");
+    for (const [k, v] of Object.entries(env)) vi.stubEnv(k, v);
+  }
+
+  async function freshProvider() {
+    vi.resetModules();
+    return import("@/lib/db/provider");
+  }
+
+  it("during a build with the four variables, reads go over the HTTP client, not the binding", async () => {
+    stubBuild(BUILD);
+    const fetchMock = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            success: true,
+            result: [{ success: true, results: [{ slug: "la" }], meta: {} }],
+          }),
+          { status: 200 },
+        ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      const { withDataProvider: wrap } = await freshProvider();
+      // No binding is bound in this test: a read that works came over HTTP.
+      const res = await wrap(() => fakeSupabase().client, "service")
+        .from("counties")
+        .select("slug");
+      expect(res.error).toBeNull();
+      expect(res.data).toEqual([{ slug: "la" }]);
+      expect(fetchMock).toHaveBeenCalled();
+      const [url, init] = fetchMock.mock.calls[0] as unknown as [
+        string,
+        RequestInit,
+      ];
+      expect(url).toBe(
+        "https://api.cloudflare.com/client/v4/accounts/acct/d1/database/dbid/query",
+      );
+      expect(JSON.parse(String(init.body)).sql).toMatch(/^select /i);
+      expect(log).toHaveBeenCalledWith("build d1: mmg-law-staging, read only");
+      expect(JSON.stringify(log.mock.calls)).not.toContain("TOKEN-VALUE");
+    } finally {
+      vi.unstubAllGlobals();
+      log.mockRestore();
+    }
+  });
+
+  it("a write during a build is refused, as an error in the result", async () => {
+    stubBuild(BUILD);
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      const { withDataProvider: wrap } = await freshProvider();
+      const res = await wrap(() => fakeSupabase().client, "service")
+        .from("counties")
+        .insert({ slug: "x", name: "X", short_name: "X" });
+      expect(res.error).not.toBeNull();
+      expect(fetchMock).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("outside a build the binding is used even when the variables are set", async () => {
+    const { NEXT_PHASE: _skip, ...rest } = BUILD;
+    void _skip;
+    stubBuild(rest);
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      const { withDataProvider: wrap } = await freshProvider();
+      const res = await wrap(() => fakeSupabase().client, "service")
+        .from("counties")
+        .select("slug");
+      expect(res.error?.message).toContain("needs the D1 binding DB");
+      expect(fetchMock).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("during a build with a variable missing, it falls back to the binding", async () => {
+    stubBuild({ ...BUILD, BUILD_D1_API_TOKEN: "" });
+    const { withDataProvider: wrap } = await freshProvider();
+    const res = await wrap(() => fakeSupabase().client, "service")
+      .from("counties")
+      .select("slug");
+    expect(res.error?.message).toContain("needs the D1 binding DB");
+  });
+});

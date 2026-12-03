@@ -62,11 +62,16 @@
   "observability": { "enabled": true },
 
   // Staging: a separate Worker (`mmg-law-firm-staging`) on
-  // staging.mmg-lawfirm.com with its own cache bucket and NO cron triggers —
-  // it reads and writes the production Supabase project, so scheduled jobs
-  // (breach alerts, agenda email, publish) must only ever run once, from
-  // production. Deploy with `wrangler deploy --env staging`. Bindings are
-  // repeated here on purpose: wrangler does not inherit them into envs.
+  // staging.mmg-lawfirm.com with its own cache bucket and NO cron triggers.
+  // Since OPS-467 it has its own D1 database (mmg-law-staging) and media bucket
+  // (mmg-law-media-staging) and reads them through the three provider switches
+  // (DATA_PROVIDER=d1, AUTH_PROVIDER=better-auth, STORAGE_PROVIDER=r2); it no
+  // longer shares the production Supabase project. Crons stay off: scheduled jobs
+  // (breach alerts, agenda email, publish) run only from production. Production
+  // (the top level above) is unchanged and still reads Supabase. Deploy with
+  // `wrangler deploy --env staging`. Bindings are repeated here on purpose:
+  // wrangler does not inherit them into envs. To flip staging back to Supabase,
+  // remove the three provider vars below (DEPLOY.md, "Staging on D1").
   "env": {
     "staging": {
       "name": "mmg-law-firm-staging",
@@ -86,6 +91,17 @@
         {
           "binding": "NEXT_INC_CACHE_R2_BUCKET",
           "bucket_name": "mmg-law-firm-cache-staging"
+        },
+        {
+          "binding": "MEDIA",
+          "bucket_name": "mmg-law-media-staging"
+        }
+      ],
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "mmg-law-staging",
+          "database_id": "ff1cc3aa-4c6e-44b2-9a8a-3a1adb7d78ef"
         }
       ],
       "durable_objects": {
@@ -102,6 +118,9 @@
       // Same refresh caps as production (OPS-394); a test keeps them equal.
       "vars": {
         "NEXT_PUBLIC_SITE_URL": "https://staging.mmg-lawfirm.com",
+        "DATA_PROVIDER": "d1",
+        "AUTH_PROVIDER": "better-auth",
+        "STORAGE_PROVIDER": "r2",
         "MAX_REVALIDATE_CONCURRENCY": "2",
         "NEXT_CACHE_DO_QUEUE_MAX_REVALIDATION": "2",
         "NEXT_CACHE_DO_QUEUE_MAX_RETRIES": "2"

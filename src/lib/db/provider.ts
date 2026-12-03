@@ -2,6 +2,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import * as React from "react";
 
 import { createD1DataClient, type D1DataClient, type D1Like } from "./d1Client";
+import { httpD1FromEnv } from "./d1Http";
 import type { Caller, Role } from "./policies";
 
 /**
@@ -25,8 +26,10 @@ import type { Caller, Role } from "./policies";
  * OPS-353 lands: the seed rows and the data copy. The Postgres functions run in
  * code (./d1Rpcs.ts, OPS-364); the policy helpers is_admin, is_owner and
  * is_editor are the role checks of the policy map, not rpc() calls (rpc() still
- * answers PGRST202 for them). No wrangler config names a D1 database today, so
- * with the variable set but no binding every query comes back as an error, loudly.
+ * answers PGRST202 for them). Since OPS-467 the staging environment of
+ * wrangler.jsonc names a D1 database (mmg-law-staging) and sets the variable;
+ * production names none, so with the variable set and no binding every query comes
+ * back as an error, loudly.
  */
 export type DataProvider = "supabase" | "d1";
 
@@ -34,7 +37,22 @@ export function dataProvider(): DataProvider {
   return process.env.DATA_PROVIDER === "d1" ? "d1" : "supabase";
 }
 
+// OPS-467: while `next build` prerenders pages there is no Cloudflare request
+// context, so no DB binding. The deploy job then sets the four BUILD_D1_*
+// variables (the staging database, from the job's own Cloudflare secrets) and the
+// build reads that database through a read-only client over the D1 HTTP API
+// (./d1Http.ts). Outside a build, or without the four variables, nothing changes.
+let buildClient: D1Like | null | undefined;
+
+function buildTimeD1(): D1Like | null {
+  if (process.env.NEXT_PHASE !== "phase-production-build") return null;
+  if (buildClient === undefined) buildClient = httpD1FromEnv(process.env);
+  return buildClient;
+}
+
 async function d1Binding(): Promise<D1Like> {
+  const forBuild = buildTimeD1();
+  if (forBuild) return forBuild;
   const { getCloudflareContext } = await import("@opennextjs/cloudflare");
   const { env } = await getCloudflareContext({ async: true });
   const db = (env as unknown as { DB?: D1Like }).DB;
