@@ -26,9 +26,10 @@ import * as routeModule from "./route";
 import { DATABASE_TIMEOUT_MS } from "@/lib/health";
 
 const { GET } = routeModule;
-// Eight keys since OPS-399: the five of OPS-27, two server-error counts (OPS-21)
-// and the number of held enquiries.
-const EIGHT_KEYS = [
+// Nine keys since OPS-467: the five of OPS-27, two server-error counts (OPS-21),
+// the number of held enquiries (OPS-399) and the database in use (db).
+const NINE_KEYS = [
+  "db",
   "env",
   "errors24h",
   "errors3h",
@@ -63,11 +64,11 @@ describe("GET /api/health", () => {
   });
   afterEach(() => vi.restoreAllMocks());
 
-  it("answers 200 healthy with only the eight keys, and reads one published row", async () => {
+  it("answers 200 healthy with only the nine keys, and reads one published row", async () => {
     const res = await GET();
     const body = await res.json();
     expect(res.status).toBe(200);
-    expect(Object.keys(body).sort()).toEqual(EIGHT_KEYS);
+    expect(Object.keys(body).sort()).toEqual(NINE_KEYS);
     expect(body).toMatchObject({
       ok: true,
       status: "healthy",
@@ -82,6 +83,18 @@ describe("GET /api/health", () => {
     expect(mocks.select).toHaveBeenCalledWith("id");
     expect(mocks.eq).toHaveBeenCalledWith("is_published", true);
     expect(mocks.limit).toHaveBeenCalledWith(1);
+  });
+
+  it("names the database in use as one word: supabase by default, d1 when DATA_PROVIDER is d1 (OPS-467)", async () => {
+    expect((await (await GET()).json()).db).toBe("supabase");
+    vi.stubEnv("DATA_PROVIDER", "d1");
+    try {
+      const body = await (await GET()).json();
+      expect(body.db).toBe("d1");
+      expect(body.ok).toBe(true);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("shows the number of held enquiries, selftest objects left out, and never lets it change ok", async () => {
@@ -140,7 +153,7 @@ describe("GET /api/health", () => {
     const res = await GET();
     const body = await res.json();
     expect(res.status).toBe(503);
-    expect(Object.keys(body).sort()).toEqual(EIGHT_KEYS);
+    expect(Object.keys(body).sort()).toEqual(NINE_KEYS);
     expect(body).toMatchObject({
       ok: false,
       status: "unhealthy",
@@ -213,7 +226,7 @@ describe("GET /api/health", () => {
       errors24h: null,
       errors3h: null,
     });
-    expect(Object.keys(body).sort()).toEqual(EIGHT_KEYS);
+    expect(Object.keys(body).sort()).toEqual(NINE_KEYS);
     expect(JSON.stringify(body)).not.toContain("Could not find");
     // Only the code reaches the log.
     expect(JSON.stringify(vi.mocked(console.error).mock.calls)).not.toContain(
