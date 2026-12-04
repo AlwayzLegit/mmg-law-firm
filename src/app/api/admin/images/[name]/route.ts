@@ -6,7 +6,7 @@ import {
   IMAGE_BUCKET,
   logImageAudit,
 } from "@/lib/api/images";
-import { getServiceSupabase } from "@/lib/supabase/admin";
+import { getMediaStore } from "@/lib/storage/provider";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -28,24 +28,17 @@ export async function GET(req: Request, ctx: Ctx): Promise<Response> {
   if (!auth.ok) return auth.response;
   const name = decodeName((await ctx.params).name);
 
-  const supabase = getServiceSupabase();
-  // list() with a search filter is the cheapest existence check the Storage
-  // API offers for a single object.
-  const { data, error } = await supabase.storage
-    .from(IMAGE_BUCKET)
-    .list("", { limit: 1, search: name });
-  if (error) return json(500, { error: error.message });
-  const hit = (data ?? []).find((f) => f.name === name);
-  if (!hit) return json(404, { error: "Image not found." });
+  const store = getMediaStore();
+  const { file, error } = await store.head(IMAGE_BUCKET, name);
+  if (error) return json(500, { error });
+  if (!file) return json(404, { error: "Image not found." });
 
-  const url = supabase.storage.from(IMAGE_BUCKET).getPublicUrl(name).data
-    .publicUrl;
   return json(200, {
     image: {
       name,
-      url,
-      size: (hit.metadata as { size?: number } | null)?.size ?? null,
-      created_at: hit.created_at ?? null,
+      url: store.publicUrl(IMAGE_BUCKET, name),
+      size: file.size,
+      created_at: file.createdAt,
     },
   });
 }

@@ -5,7 +5,7 @@ import { V3AttorneyPage } from "@/components/v3/pages/attorney";
 import { jsonLd } from "@/lib/seo/json-ld";
 import { FIRM } from "@/lib/constants";
 import { attorneySameAs, getAttorneyProfile } from "@/lib/data/attorney";
-import { canonicalUrl, siteUrl } from "@/lib/seo/canonical";
+import { absoluteUrl, canonicalUrl, siteUrl } from "@/lib/seo/canonical";
 import { buildMetadata } from "@/lib/seo/metadata";
 import { FIRM_LEGAL_SERVICE_ID } from "@/lib/seo/schema";
 
@@ -46,7 +46,9 @@ export default async function AttorneyBioPage() {
     name: profile.full_name,
     jobTitle: profile.job_title ?? "Attorney",
     url: canonicalUrl(PATH),
-    image: profile.headshot_url ?? `${siteUrl()}/opengraph-image`,
+    image: profile.headshot_url
+      ? absoluteUrl(profile.headshot_url)
+      : `${siteUrl()}/opengraph-image`,
     worksFor: {
       "@id": FIRM_LEGAL_SERVICE_ID,
     },
