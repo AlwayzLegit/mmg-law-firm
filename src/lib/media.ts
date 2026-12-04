@@ -10,9 +10,45 @@
 
 const BASE = process.env.NEXT_PUBLIC_SUPABASE_URL ?? "";
 
+/** True when STORAGE_PROVIDER=r2 (OPS-465): files are served by the site at /media/. Read at call time. */
+function servesFromR2(): boolean {
+  return process.env.STORAGE_PROVIDER === "r2";
+}
+
 /** Public URL for an object in the `media` bucket. */
 export function mediaUrl(objectName: string): string {
+  if (servesFromR2()) return `/media/${encodeURIComponent(objectName)}`;
   return `${BASE}/storage/v1/object/public/media/${encodeURIComponent(objectName)}`;
+}
+
+const SUPABASE_PUBLIC_URL =
+  /^https?:\/\/[^/]+\/storage\/v1\/object\/public\/(media|attorney-headshots)\/([^?#]+)(\?[^#]*)?(#.*)?$/;
+
+/**
+ * A stored image URL as the page should render it. With STORAGE_PROVIDER=r2 a
+ * Supabase public URL of the media or attorney-headshots bucket becomes the
+ * site's own /media/ path (headshots keep their bucket name as a prefix, as in
+ * the R2 bucket); anything else, and every URL with the default provider, is
+ * returned unchanged. Rows in the database hold full Supabase URLs, so this
+ * runs where they are read.
+ */
+export function resolveMediaUrl<T extends string | null | undefined>(
+  url: T,
+): T {
+  if (!url || !servesFromR2()) return url;
+  const m = SUPABASE_PUBLIC_URL.exec(url);
+  if (!m) return url;
+  const prefix = m[1] === "media" ? "" : `${m[1]}/`;
+  return `/media/${prefix}${m[2]}` as T;
+}
+
+const SUPABASE_PUBLIC_URL_IN_TEXT =
+  /https?:\/\/[^\s/"'()<>]+\/storage\/v1\/object\/public\/(?:media|attorney-headshots)\/[^\s"'()<>]+/g;
+
+/** resolveMediaUrl for every Supabase media URL inside a text, e.g. a markdown post body. */
+export function resolveMediaUrlsInText(text: string): string {
+  if (!servesFromR2()) return text;
+  return text.replace(SUPABASE_PUBLIC_URL_IN_TEXT, (u) => resolveMediaUrl(u));
 }
 
 /**
