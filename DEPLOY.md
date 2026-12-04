@@ -653,6 +653,15 @@ Still on Supabase and not touched here: `src/lib/cloudflare/error-count.ts`
 writes `bump_error_count` through Supabase's REST address; it moves with the
 staging flip (OPS-366). `DATA_PROVIDER` stays unset everywhere.
 
+## Lead pointers (OPS-372)
+
+After an enquiry is stored, the site sends ONE pointer to the Crew's Leads board (Notion) through the `LEADS` service binding (`crew-intake`, entrypoint `MmgLawIntake`; `wrangler.jsonc`). The pointer holds a source word (Form or Text), a short kind, the stored row's id, a link to `/admin/leads/[id]`, the received time and the reply-due time (15 minutes, `SLA_TARGET_MINUTES`). It holds no name, phone, email or message text, and the site holds no key. First replies from the admin page mark the row Replied on the board. A text from a number with no lead is now kept as a lead (source Text) instead of dropped.
+
+- **A pointer never fails a submit.** The row is stored first; the pointer goes after the response. A refused or missing binding leaves a marker in the Worker's private R2 bucket (`lead-events/pointer-failed/[day]/[id].json`, id and time only). An enquiry or text the database refused leaves `lead-events/not-stored/…`. The markers need no migration and are still written when the database is down.
+- **`/api/health` has an eighth key**, `leads`: `lastStoredAt` (time of the last stored non-spam enquiry), `failedStores24h` and `failedPointers24h`. `null` means not counted (no bucket, an error or no answer in 3 seconds). The counts never change `ok`, `status` or the 503.
+- **Staging proof.** `LEADS_REHEARSAL=1` is set on staging only: every pointer is marked a rehearsal on the board, and `POST /api/cron/lead-pointer-selftest` sends one (3 an hour) and answers `{ ok, pageId }`. It answers 404 where `LEADS_REHEARSAL` is not 1. The staging deploy calls it after its deploy steps (`continue-on-error`, so a board outage cannot fail a deploy) and prints `lead pointer selftest: ok page [id]`.
+- **Before it works on production**, `crew-intake` must be deployed with the `MmgLawIntake` entrypoint (AlwayzLegit-Crew OPS-373 and the follow-up). Until then the binding is missing at deploy time; check the receiver first. This change adds no secret and no Supabase migration.
+
 ## Admin sign-in on Better Auth and D1 (OPS-365, part 3 of OPS-353)
 
 The admin sign-in can run on Better Auth with the sessions, users and one-time links in D1, as The Look's does. It changes nothing that runs: `AUTH_PROVIDER` is unset, so production and staging keep Supabase Auth, and `/api/auth/ba/*` answers 404.

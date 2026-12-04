@@ -3,7 +3,9 @@
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 
+import { runAfterResponse } from "@/lib/after-response";
 import { requireAdmin } from "@/lib/auth/require-admin";
+import { markFirstReply } from "@/lib/leads/pointer";
 import { getServerSupabase } from "@/lib/supabase/server";
 import { logAudit } from "@/lib/audit";
 import { sendSms } from "@/lib/sms/twilio";
@@ -73,7 +75,7 @@ export async function sendLeadMessage(
   const supabase = await getServerSupabase();
   const { data: lead, error: leadErr } = await supabase
     .from("leads")
-    .select("id, full_name, phone, email, consent_contact")
+    .select("id, full_name, phone, email, status, consent_contact")
     .eq("id", leadId)
     .maybeSingle();
   if (leadErr || !lead) {
@@ -146,6 +148,11 @@ export async function sendLeadMessage(
     action: "message_sent",
     diff: { channel, status },
   });
+
+  // OPS-372: the first message that went out to a lead still "new" is the first reply.
+  if (status === "sent" && lead.status === "new") {
+    runAfterResponse("leads-first-reply", () => markFirstReply(leadId));
+  }
 
   revalidatePath(`/admin/leads/${leadId}`);
 

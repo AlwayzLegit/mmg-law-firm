@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 
 import { env } from "@/lib/env";
+import { isCarrierKeyword, keepUnknownText } from "@/lib/leads/unknown-text";
 import { siteUrl } from "@/lib/seo/canonical";
 import { getServiceSupabase } from "@/lib/supabase/admin";
 import { verifyTwilioSignature, formToParams } from "@/lib/sms/twilio-verify";
@@ -46,7 +47,7 @@ export async function POST(request: Request) {
   const supabase = getServiceSupabase();
 
   // Match the most recent lead with this phone number (already E.164).
-  const { data: lead } = await supabase
+  const { data: lead, error: lookupError } = await supabase
     .from("leads")
     .select("id")
     .eq("phone", from)
@@ -63,9 +64,12 @@ export async function POST(request: Request) {
       status: "received",
       provider_id: messageSid,
     });
+  } else if (!isCarrierKeyword(body)) {
+    // OPS-372: a text from a number with no lead is kept as a lead (source Text), not dropped, and
+    // pointed at the Leads board. The empty answer below is the same either way, so Twilio never
+    // retries. No message text goes in any log line or in the pointer.
+    await keepUnknownText(supabase, { from, body, messageSid, lookupFailed: Boolean(lookupError) });
   }
-  // If no lead matches, we still 200 so Twilio doesn't retry. (An unmatched
-  // reply is rare — it would mean a text from a number we never stored.)
 
   return twiml();
 }
