@@ -12,12 +12,16 @@ import {
   STAGING_BUCKET,
   STAGING_DB,
   contentTypeOf,
+  d1Cause,
   encodeValue,
   loadOrder,
   packStatements,
+  getWithRetry,
   pkQuery,
   r2KeyOf,
+  realDeps,
   run,
+  scrubTail,
   sqlLiteral,
   upsertStatement,
 } from "./copy.mjs";
@@ -36,7 +40,7 @@ function memoryD1({ auth = true } = {}) {
 
 /** deps for run(): the export is read from the fixture dir, D1 is the in-memory database, R2 is a Map. */
 function makeDeps({ root, db, r2 = new Map(), dir = mkdtempSync(join(tmpdir(), "copy-test-")), log = [] } = {}) {
-  const calls = { d1Files: 0, r2Puts: 0 };
+  const calls = { d1Files: 0, r2Puts: 0, waits: [] };
   return {
     calls,
     r2,
@@ -45,9 +49,12 @@ function makeDeps({ root, db, r2 = new Map(), dir = mkdtempSync(join(tmpdir(), "
       dir,
       now: () => new Date("2026-11-29T12:00:00Z"),
       log: (l) => log.push(l),
+      sleep: async (ms) => {
+        calls.waits.push(ms);
+      },
       getObject: (key, file) => {
         const src = join(root, key);
-        if (!existsSync(src)) return { ok: false };
+        if (!existsSync(src)) return { ok: false, notFound: true };
         writeFileSync(file, readFileSync(src));
         return { ok: true };
       },
@@ -63,8 +70,8 @@ function makeDeps({ root, db, r2 = new Map(), dir = mkdtempSync(join(tmpdir(), "
         try {
           db.exec(readFileSync(file, "utf8"));
           return { ok: true };
-        } catch {
-          return { ok: false };
+        } catch (e) {
+          return { ok: false, cause: d1Cause(e?.message, 1) };
         }
       },
       r2Put: (key, file, type) => {
@@ -123,10 +130,14 @@ test("tables load parents before children", () => {
   assert.equal(new Set(order).size, 5);
 });
 
-test("statements are packed into files under the limit", () => {
-  const files = packStatements(["a".repeat(60), "b".repeat(60), "c".repeat(60)], 130);
+test("statements are packed into files under the limit, each file knowing its tables", () => {
+  const item = (table, c) => ({ table, sql: c.repeat(60) });
+  const files = packStatements([item("a", "a"), item("a", "b"), item("b", "c")], 130);
   assert.equal(files.length, 2);
-  assert.equal(files.join("\n").split("\n").length, 3);
+  assert.equal(files.map((f) => f.sql).join("\n").split("\n").length, 3);
+  assert.deepEqual(files.map((f) => f.tables), [["a"], ["b"]]);
+  // first-seen order, each table once
+  assert.deepEqual(packStatements([item("b", "a"), item("a", "b"), item("b", "c")], 1000).map((f) => f.tables), [["b", "a"]]);
 });
 
 test("keys: the media bucket as it is, any other bucket prefixed; content types", () => {
@@ -292,4 +303,174 @@ test("a denied token is said plainly", async () => {
 test("pkQuery builds one SELECT for every table with the key as text", () => {
   const q = pkQuery(["counties", "cities"]);
   assert.match(q, /SELECT 'counties' AS t, CAST\("id" AS TEXT\) AS k FROM "counties" UNION ALL SELECT 'cities'/);
+});
+
+// ---- reads from R2 with a time limit and tries (OPS-541) ----------------------------------------------------
+
+/** getObject that fails `fails` times with a timeout (the first answer wraps wrangler's stderr), then reads the fixture. */
+function flaky(t, root, { match, fails, answer }) {
+  const real = t.deps.getObject;
+  const seen = { n: 0, timeouts: [] };
+  t.deps.getObject = (key, file, opts) => {
+    if (key.includes(match)) {
+      seen.timeouts.push(opts?.timeoutMs);
+      if (++seen.n <= fails) return answer;
+    }
+    return real(key, file, opts);
+  };
+  return seen;
+}
+
+test("the media archive fails twice, then succeeds: the run completes, two try lines, waits 15 and 30 seconds", async () => {
+  const { root } = buildFixtureExport();
+  const t = makeDeps({ root, db: memoryD1() });
+  const seen = flaky(t, root, { match: ".tar.gz", fails: 2, answer: { ok: false, status: "timeout", tail: "connect ETIMEDOUT 10.0.0.1:443" } });
+  const res = await run({ dryRun: false, target: "local-fixture", deps: t.deps });
+  assert.equal(res.outcome, "complete");
+  assert.equal(seen.n, 3);
+  assert.deepEqual(t.calls.waits, [15_000, 30_000]);
+  assert.deepEqual(seen.timeouts, [8 * 60_000, 8 * 60_000, 8 * 60_000], "an archive gets 8 minutes a try");
+  const tries = t.log.filter((l) => l.startsWith("download try "));
+  assert.equal(tries.length, 2);
+  assert.equal(tries[0], "download try 1 of 4: exit timeout, connect ETIMEDOUT 10.0.0.1:443");
+  assert.equal(t.log.at(-1), "copy complete");
+});
+
+test("every try fails: four lines, three waits, and the refusal says failed, not missing", async () => {
+  const { root } = buildFixtureExport();
+  const t = makeDeps({ root, db: memoryD1() });
+  const seen = flaky(t, root, { match: ".tar.gz", fails: 99, answer: { ok: false, status: 1, tail: "network reset" } });
+  await assert.rejects(run({ dryRun: false, target: "local-fixture", deps: t.deps }), (e) => {
+    assert.ok(e instanceof CopyError);
+    assert.match(e.message, /refused: download of .+\.tar\.gz failed after 4 tries/);
+    assert.doesNotMatch(e.message, /missing from the export/);
+    return true;
+  });
+  assert.equal(seen.n, 4);
+  assert.deepEqual(t.calls.waits, [15_000, 30_000, 60_000]);
+  assert.equal(t.log.filter((l) => l.startsWith("download try ")).length, 4);
+  assert.equal(t.calls.d1Files, 0, "nothing is written when a download fails");
+});
+
+test("a not-found answer is called missing after one try, with no wait", async () => {
+  const { root } = buildFixtureExport();
+  const t = makeDeps({ root, db: memoryD1() });
+  const seen = flaky(t, root, { match: ".tar.gz", fails: 99, answer: { ok: false, notFound: true, status: 1, tail: "NoSuchKey" } });
+  await assert.rejects(run({ dryRun: true, target: "local-fixture", deps: t.deps }), /refused: .+\.tar\.gz is missing from the export/);
+  assert.equal(seen.n, 1);
+  assert.deepEqual(t.calls.waits, []);
+  assert.equal(t.log.filter((l) => l.startsWith("download try ")).length, 0);
+});
+
+test("a denied token stops after one try and an ordinary object gets 2 minutes a try", async () => {
+  const { root } = buildFixtureExport();
+  const t = makeDeps({ root, db: memoryD1() });
+  const seen = flaky(t, root, { match: "manifest.json", fails: 99, answer: { ok: false, denied: true, status: 1 } });
+  await assert.rejects(run({ dryRun: true, target: "local-fixture", deps: t.deps }), /refused: the token may not read R2/);
+  assert.deepEqual(seen.timeouts, [2 * 60_000]);
+  assert.deepEqual(t.calls.waits, []);
+});
+
+test("the try lines and the tail name no key, file, bucket, id, email or address", async () => {
+  const { root } = buildFixtureExport();
+  const t = makeDeps({ root, db: memoryD1() });
+  const dirty = "ENOENT /tmp/copy-test-x/dl/storage-media-part-001.tar.gz exports/20261204T010203Z/storage-media-part-001.tar.gz in mmg-law-supabase-export by ops@example.test see https://api.cloudflare.com/client/v4/accounts/abc 0123456789abcdef0123456789abcdef \u001b[31mred\u001b[0m";
+  flaky(t, root, { match: ".tar.gz", fails: 1, answer: { ok: false, status: 1, tail: dirty } });
+  await run({ dryRun: true, target: "local-fixture", deps: t.deps });
+  const line = t.log.find((l) => l.startsWith("download try "));
+  assert.ok(line, "one failed try is logged");
+  for (const bad of ["storage-media", "exports/", "20261204T", "mmg-law-supabase-export", "example.test", "cloudflare.com", "0123456789abcdef", "copy-test", "\u001b"])
+    assert.ok(!line.includes(bad), `the line must not hold ${bad}: ${line}`);
+  assert.ok(line.length < 300);
+});
+
+test("scrubTail keeps only the last 200 characters, whitespace collapsed", () => {
+  assert.equal(scrubTail("a\n\n  b\tc"), "a b c");
+  assert.equal(scrubTail("x".repeat(10) + " " + "y ".repeat(300)).length, 200);
+  assert.equal(scrubTail("failed for exports/abc/part.tar.gz now", { key: "exports/abc/part.tar.gz" }), "failed for [x] now");
+  assert.equal(scrubTail(undefined), "");
+});
+
+test("getWithRetry returns at once when the first try works", async () => {
+  const waits = [];
+  const log = [];
+  const deps = { dir: "/d", log: (l) => log.push(l), sleep: async (ms) => waits.push(ms), getObject: () => ({ ok: true }) };
+  assert.deepEqual(await getWithRetry(deps, "k", "/f", { name: "n.json" }), { ok: true });
+  assert.deepEqual(waits, []);
+  assert.deepEqual(log, []);
+});
+
+// OPS-541 (Codex review on #274): a timed-out download must not leave anything running that can still write.
+// The stand-in plays `pnpm exec wrangler`: it starts a grandchild (the "wrangler") that lets go of the output pipes,
+// marks that it started, and writes the download file after the time limit. The parent then hangs until killed.
+const FAKE_WRANGLER = `
+const { spawn } = require("node:child_process");
+const file = process.argv[process.argv.indexOf("--file") + 1];
+const code = "require('node:fs').writeFileSync(process.argv[1] + '.started', '');" +
+  "setTimeout(() => require('node:fs').writeFileSync(process.argv[1], 'late bytes'), 1200);";
+spawn(process.execPath, ["-e", code, file], { stdio: "ignore" });
+setInterval(() => {}, 1000);
+`;
+
+test("a timed-out download kills the whole wrangler process tree: nothing writes the file after the try ends", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "copy-kill-"));
+  const fake = join(dir, "fake-wrangler.cjs");
+  writeFileSync(fake, FAKE_WRANGLER);
+  const file = join(dir, "download.bin");
+  const deps = realDeps(dir, "staging", process.env, { wrangler: [process.execPath, fake] });
+  const r = await deps.getObject("db/part.json", file, { timeoutMs: 600 });
+  assert.equal(r.ok, false);
+  assert.equal(r.status, "timeout");
+  assert.ok(existsSync(`${file}.started`), "the grandchild ran before the time limit");
+  await new Promise((res) => setTimeout(res, 1500)); // past the grandchild's write time
+  assert.equal(existsSync(file), false, "no write after the timeout");
+});
+
+test("a failed load file names its number, its tables and the D1 cause (OPS-550)", async () => {
+  const { root } = buildFixtureExport();
+  const db = memoryD1();
+  // staging already holds a user with another id and the email of a fixture user
+  db.exec(`INSERT INTO auth_users (id, email, name) VALUES ('other-id', 'one@example.test', 'x')`);
+  const t = makeDeps({ root, db });
+  await assert.rejects(
+    run({ dryRun: false, target: "local-fixture", deps: t.deps }),
+    (err) => {
+      assert.ok(err instanceof CopyError);
+      assert.equal(err.message, "the load failed (file 2 of 2, tables: auth_users): UNIQUE constraint failed: auth_users.email");
+      return true;
+    },
+  );
+  assert.ok(t.log.some((l) => /^loaded file 1 of 2 \(tables: .*\bcounties\b.*\)$/.test(l)));
+});
+
+test("a cause that is not on the allow-list prints no text of it (OPS-550)", () => {
+  const raw = `X [ERROR] weird failure near 'Secret Value' for who@example.test at https://x.test/p`;
+  const out = d1Cause(raw, 1);
+  assert.match(out, /^unrecognized error \(exit 1, \d+ characters\)$/);
+  assert.doesNotMatch(out, /Secret|who@|example|https/);
+  // a known shape keeps its fixed words and plain names, and drops a quoted value around it
+  assert.equal(d1Cause(`error: UNIQUE constraint failed: leads.email: SQLITE_CONSTRAINT 'Secret Value'`, 1), "UNIQUE constraint failed: leads.email");
+  assert.equal(d1Cause("CHECK constraint failed: json_valid(tags)", 1), "CHECK constraint failed");
+  assert.equal(d1Cause("no such table: leads", 1), "no such table: leads");
+  assert.equal(d1Cause("Network connection lost", 1), "Network connection lost");
+  assert.equal(d1Cause("\u001b[31mFOREIGN KEY constraint failed\u001b[0m", 1), "FOREIGN KEY constraint failed");
+});
+
+test("a rerun after a failed file loads the same rows as one clean run (OPS-550)", async () => {
+  const { root } = buildFixtureExport();
+  const cleanDb = memoryD1();
+  const clean = makeDeps({ root, db: cleanDb });
+  await run({ dryRun: false, target: "local-fixture", deps: clean.deps });
+
+  const db = memoryD1();
+  const t = makeDeps({ root, db });
+  const d1File = t.deps.d1File;
+  let seen = 0;
+  t.deps.d1File = (f) => (++seen === 2 ? { ok: false, cause: d1Cause("Network connection lost", 1) } : d1File(f));
+  await assert.rejects(run({ dryRun: false, target: "local-fixture", deps: t.deps }), /the load failed \(file 2 of 2, tables: auth_users\): Network connection lost/);
+  assert.equal(count(db, "counties"), 2); // file 1 stayed loaded
+  const again = makeDeps({ root, db, r2: t.r2 });
+  await run({ dryRun: false, target: "local-fixture", deps: again.deps });
+  for (const tb of ["counties", "cities", "redirects", "auth_users"]) assert.equal(count(db, tb), count(cleanDb, tb));
+  assert.deepEqual(again.log.filter((l) => /^(table |auth users|media|copy)/.test(l)), clean.log.filter((l) => /^(table |auth users|media|copy)/.test(l)));
 });

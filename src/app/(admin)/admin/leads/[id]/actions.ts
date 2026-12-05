@@ -6,6 +6,8 @@ import { z } from "zod";
 import { requireAdmin } from "@/lib/auth/require-admin";
 import { getServerSupabase } from "@/lib/supabase/server";
 import { logAudit } from "@/lib/audit";
+import { runAfterResponse } from "@/lib/after-response";
+import { markFirstReply } from "@/lib/leads/pointer";
 import { normalizeTags } from "@/lib/leads/tags";
 import {
   deadlineFor,
@@ -76,6 +78,12 @@ export async function updateLeadStatus(
     .eq("id", parsed.data.leadId);
   if (upErr) {
     return { ok: false, error: upErr.message };
+  }
+
+  // OPS-372: the first move away from "new" is the first reply, marked on the Leads board.
+  if (prev.status === "new" && parsed.data.status !== "new") {
+    const firstReplyLeadId = parsed.data.leadId;
+    runAfterResponse("leads-first-reply", () => markFirstReply(firstReplyLeadId));
   }
 
   // Best-effort audit log; don't fail the request on this.
@@ -262,6 +270,9 @@ export async function logContact(formData: FormData): Promise<ActionResult> {
       .update({ status: "contacted", assigned_to: user.id })
       .eq("id", parsed.data.leadId);
     if (!upErr) {
+      // OPS-372: the first logged touch is the first reply, marked on the Leads board.
+      const firstReplyLeadId = parsed.data.leadId;
+      runAfterResponse("leads-first-reply", () => markFirstReply(firstReplyLeadId));
       logAudit({
         actor_id: user.id,
         entity: "leads",

@@ -8,6 +8,8 @@ import { env } from "@/lib/env";
 import { consentTextFor } from "@/lib/i18n";
 import { LOCALE_LEAD_TAG, LOCALE_NAMES, type Locale } from "@/lib/i18n/config";
 import { detectSpam, escapeHtml, parseClientIp } from "@/lib/leads/intake";
+import { recordLastStored, recordLeadEvent } from "@/lib/leads/lead-events";
+import { sendPointer } from "@/lib/leads/pointer";
 import { forcedInsertFailure } from "@/lib/leads/staging-switch";
 import { checkRateLimit } from "@/lib/rate-limit";
 import { sendSms } from "@/lib/sms/twilio";
@@ -212,6 +214,9 @@ export async function POST(request: NextRequest) {
     const stored = await withDeadline(storeLead(), STORE_DEADLINE_MS);
 
     if (!stored) {
+      // OPS-372: counted in R2, not in the database that just refused it (health: failedStores24h).
+      // Counted whether or not the NOT STORED email below leaves (OPS-347).
+      await recordLeadEvent("not-stored", `ns-${crypto.randomUUID()}`);
       // The store did not answer or refused the row. A spam lead, or a site
       // with no notify address, ends exactly as before: 500. A real lead goes
       // to the firm by email only, marked NOT STORED, and the visitor is told
@@ -287,6 +292,22 @@ export async function POST(request: NextRequest) {
         });
         if (error) console.warn("[leads] audit error:", error.message);
       });
+    }
+
+    // OPS-372: one pointer to the Leads board for a stored enquiry, after the response. No name,
+    // phone, email or text goes in it. Spam sends none: the board is for enquiries to answer.
+    if (leadId && !isSpam) {
+      const pointerLeadId = leadId;
+      runAfterResponse("leads-last-stored", () => recordLastStored());
+      runAfterResponse("leads-pointer", () =>
+        sendPointer({
+          subjectId: pointerLeadId,
+          source: "Form",
+          kind: "case evaluation",
+          receivedAt: new Date(),
+          adminPath: `/admin/leads/${pointerLeadId}`,
+        }),
+      );
     }
 
     if (!isSpam && env.LEAD_NOTIFY_EMAIL) {

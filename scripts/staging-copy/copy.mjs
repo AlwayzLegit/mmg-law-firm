@@ -13,7 +13,21 @@
 //
 // The log is public (the repo is public): table names, counts, yes or no and the first 12 characters of a
 // checksum. Never a row value, email, key, file name or host.
-import { spawnSync } from "node:child_process";
+//
+// Reading from R2 (OPS-541): every download has a time limit (8 minutes for a .tar.gz archive, 2 minutes for
+// anything else) and up to 4 tries, with waits of 15, 30 and 60 seconds between them. Each failed try prints
+// one line, "download try N of 4: exit CODE, TAIL", where CODE is wrangler's exit code or "timeout" and TAIL is
+// the last 200 characters of its stderr with keys, names, ids, emails and URLs replaced by [x]. Only a real
+// not-found answer is called "missing from the export"; four failed tries are "failed after 4 tries".
+//
+// Loading into D1 (OPS-550): the statements go in SQL files of at most 800,000 bytes, each file one wrangler call.
+// A file that loads prints "loaded file N of M (tables: a, b)". A file that fails stops the run with
+// "the load failed (file N of M, tables: a, b): CAUSE". CAUSE is built by d1Cause from an allow-list of known
+// message shapes (UNIQUE, NOT NULL, CHECK, FOREIGN KEY, size, timeout and a few more), with identifiers kept only
+// when they are plain names. Wrangler's own text is never printed, because SQLite can quote part of a statement
+// and the log is public. A message not on the list prints "unrecognized error (exit CODE, N characters)". The load
+// is an upsert on the primary key, so a rerun after a failed file loads the same rows as one clean run.
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   existsSync,
@@ -141,23 +155,68 @@ export function loadOrder(names, schema = D1_SCHEMA) {
   return out;
 }
 
-/** Statements packed into SQL files of at most FILE_BYTES. */
-export function packStatements(statements, limit = FILE_BYTES) {
+/**
+ * Statements packed into SQL files of at most FILE_BYTES. Takes items { table, sql } and returns files
+ * { sql, tables }, where tables lists the tables of the file in first-seen order, each once.
+ */
+export function packStatements(items, limit = FILE_BYTES) {
   const files = [];
   let cur = [];
+  let tables = [];
   let size = 0;
-  for (const s of statements) {
-    const n = Buffer.byteLength(s) + 1;
-    if (cur.length && size + n > limit) {
-      files.push(cur.join("\n"));
-      cur = [];
-      size = 0;
-    }
-    cur.push(s);
+  const close = () => {
+    files.push({ sql: cur.map((i) => i.sql).join("\n"), tables });
+    cur = [];
+    tables = [];
+    size = 0;
+  };
+  for (const it of items) {
+    const n = Buffer.byteLength(it.sql) + 1;
+    if (cur.length && size + n > limit) close();
+    cur.push(it);
+    if (!tables.includes(it.table)) tables.push(it.table);
     size += n;
   }
-  if (cur.length) files.push(cur.join("\n"));
+  if (cur.length) close();
   return files;
+}
+
+const PLAIN_NAME = /^[A-Za-z_][A-Za-z0-9_.]*$/;
+const NAME = "[A-Za-z_][A-Za-z0-9_.]*";
+/** Known message shapes of D1 and SQLite, each with the fixed words to print. A captured name is printed only if plain. */
+const D1_CAUSES = [
+  [new RegExp(`UNIQUE constraint failed: (${NAME}(?:, ?${NAME})*)`), (m) => `UNIQUE constraint failed: ${m[1].split(/, ?/).filter((n) => PLAIN_NAME.test(n)).join(", ")}`],
+  [new RegExp(`NOT NULL constraint failed: (${NAME})`), (m) => `NOT NULL constraint failed: ${m[1]}`],
+  [new RegExp(`CHECK constraint failed:? (${NAME})(?![\\w.(])`), (m) => `CHECK constraint failed: ${m[1]}`],
+  [/CHECK constraint failed/, () => "CHECK constraint failed"],
+  [/FOREIGN KEY constraint failed/, () => "FOREIGN KEY constraint failed"],
+  [/PRIMARY KEY must be unique/, () => "PRIMARY KEY must be unique"],
+  [/too many SQL variables/, () => "too many SQL variables"],
+  [/statement too long/i, () => "statement too long"],
+  [/SQLITE_TOOBIG/, () => "SQLITE_TOOBIG"],
+  [/SQLITE_BUSY/, () => "SQLITE_BUSY"],
+  [/D1_RESET_DO/, () => "D1_RESET_DO"],
+  [/timed out|timeout/i, () => "timed out"],
+  [/Network connection lost/i, () => "Network connection lost"],
+  [new RegExp(`no such table: (${NAME})`), (m) => `no such table: ${m[1]}`],
+  [new RegExp(`no such column: (${NAME})`), (m) => `no such column: ${m[1]}`],
+  [new RegExp(`table (${NAME}) has no column named (${NAME})`), (m) => `table ${m[1]} has no column named ${m[2]}`],
+  [/datatype mismatch/, () => "datatype mismatch"],
+];
+
+/**
+ * The cause of a failed D1 file for a public log (OPS-550). Only the earliest known message shape in the text is
+ * kept, as fixed words plus plain table and column names. Anything else, quoted values and emails included, is
+ * never printed: the answer is "unrecognized error (exit CODE, N characters)".
+ */
+export function d1Cause(text, exit = "unknown") {
+  const t = String(text ?? "").replace(/\u001b\[[0-9;]*[A-Za-z]/g, "").replace(/\s+/g, " ").trim();
+  let best = null;
+  for (const [re, say] of D1_CAUSES) {
+    const m = re.exec(t);
+    if (m && (!best || m.index < best.index)) best = { index: m.index, text: say(m) };
+  }
+  return best ? best.text : `unrecognized error (exit ${exit}, ${t.length} characters)`;
 }
 
 /** The R2 key of a file: the "media" bucket's keys as they are, every other bucket's with its name as a prefix.
@@ -190,11 +249,56 @@ const checksumOfKeys = (keys) => short(sha256([...keys].sort().join("\n")));
 
 // ---- the run --------------------------------------------------------------------------------------------------
 
+/** How many times a read from R2 is tried, how long each try may take, and the waits before tries 2 to 4. */
+export const DOWNLOAD_TRIES = 4;
+export const DOWNLOAD_WAITS_MS = [15_000, 30_000, 60_000];
+export const ARCHIVE_TIMEOUT_MS = 8 * 60_000;
+export const OBJECT_TIMEOUT_MS = 2 * 60_000;
+
+/**
+ * Makes a piece of wrangler's output safe for a public log: ANSI codes gone, the key, each path segment of it,
+ * the file and folder paths, any path-like word, export stamps, the bucket names, long ids, emails and URLs replaced by [x], whitespace collapsed,
+ * at most the last 200 characters.
+ */
+export function scrubTail(text, { key = "", file = "", dir = "", buckets = [EXPORT_BUCKET, STAGING_BUCKET] } = {}) {
+  let t = String(text ?? "").replace(/\u001b\[[0-9;]*[A-Za-z]/g, "");
+  const names = [file, dir, key, ...buckets, ...String(key).split("/")].filter((n) => n && n.length >= 2);
+  for (const n of [...new Set(names)].sort((a, b) => b.length - a.length)) t = t.split(n).join("[x]");
+  t = t
+    .replace(/https?:\/\/\S+/gi, "[x]")
+    .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, "[x]")
+    .replace(/\b\d{8}T\d{6}Z\b/g, "[x]")
+    .replace(/[\w.@~-]*(?:\/[\w.@~-]+)+/g, "[x]")
+    .replace(/\b[A-Za-z0-9_-]{24,}\b/g, "[x]")
+    .replace(/\s+/g, " ")
+    .trim();
+  return t.slice(-200);
+}
+
+/**
+ * Reads one object of the export, with the time limit and the tries described at the top of this file.
+ * Returns the last answer of getObject (ok, denied, notFound). Stops at once on ok, denied or notFound.
+ * Each failed try prints "download try N of 4: exit CODE, TAIL" with nothing that names the object.
+ */
+export async function getWithRetry(deps, key, file, { name } = {}) {
+  const timeoutMs = String(name ?? key).endsWith(".tar.gz") ? ARCHIVE_TIMEOUT_MS : OBJECT_TIMEOUT_MS;
+  let r = { ok: false };
+  for (let n = 1; n <= DOWNLOAD_TRIES; n++) {
+    if (n > 1) await deps.sleep(DOWNLOAD_WAITS_MS[n - 2]);
+    r = await deps.getObject(key, file, { timeoutMs });
+    if (r.ok || r.denied || r.notFound) return r;
+    const tail = scrubTail(r.tail ?? "", { key, file, dir: deps.dir });
+    deps.log(`download try ${n} of ${DOWNLOAD_TRIES}: exit ${r.status ?? "unknown"}, ${tail || "no output"}`);
+  }
+  return { ...r, failedTries: DOWNLOAD_TRIES };
+}
+
 /**
  * The whole run, with every outside call passed in so a test can fake them. deps:
- *   getObject(key, file)    read an object of the export into a file  -> { ok, denied }
+ *   getObject(key, file, { timeoutMs })  read an object of the export into a file -> { ok, denied, notFound, status, tail }
+ *   sleep(ms)               wait between two tries of a download
  *   d1Query(sql)            run a SELECT                              -> { ok, denied, rows }
- *   d1File(file)            run a SQL file                            -> { ok, denied }
+ *   d1File(file)            run a SQL file                            -> { ok, denied, cause } (cause: d1Cause, only when it failed)
  *   r2Put(key, file, type)  put into the staging bucket               -> { ok, denied }
  *   r2Get(key, file)        read back from the staging bucket         -> { ok }
  *   untar(file, dir)        unpack a tar.gz part                      -> { ok }
@@ -202,22 +306,22 @@ const checksumOfKeys = (keys) => short(sha256([...keys].sort().join("\n")));
  * Returns { outcome: "dry run" | "complete" }.
  */
 export async function run({ dryRun, target, deps }) {
-  const { getObject, d1Query, d1File, r2Put, r2Get, untar, dir, log } = deps;
+  const { d1Query, d1File, r2Put, r2Get, untar, dir, log } = deps;
   if (target !== "staging" && target !== "local-fixture") throw new CopyError("refused: staging only");
   const strict = target === "staging";
   log(`target: ${target === "staging" ? `${STAGING_DB} and ${STAGING_BUCKET}` : "local fixture"}, ${dryRun ? "dry run" : "write run"}`);
 
   // (a) the complete export: the pointer, then the manifest, then every file checked against the manifest
-  const fetchText = (key, name) => {
+  const fetchText = async (key, name) => {
     const f = join(dir, "dl", name);
     mkdirSync(dirname(f), { recursive: true });
-    const r = getObject(key, f);
-    if (!r.ok) throw new CopyError(r.denied ? "refused: the token may not read R2" : "refused: no complete export");
+    const r = await getWithRetry(deps, key, f, { name });
+    if (!r.ok) throw new CopyError(r.denied ? "refused: the token may not read R2" : r.notFound ? "refused: no complete export" : `refused: download of ${name} failed after ${DOWNLOAD_TRIES} tries`);
     return { file: f, text: readFileSync(f, "utf8") };
   };
   let pointer;
   try {
-    pointer = JSON.parse(fetchText("exports/latest-complete.json", "latest-complete.json").text);
+    pointer = JSON.parse((await fetchText("exports/latest-complete.json", "latest-complete.json")).text);
   } catch (e) {
     if (e instanceof CopyError) throw e;
     throw new CopyError("refused: no complete export");
@@ -226,7 +330,7 @@ export async function run({ dryRun, target, deps }) {
   const prefix = `exports/${pointer.stamp}`;
   let manifest;
   try {
-    manifest = JSON.parse(fetchText(`${prefix}/manifest.json`, "manifest.json").text);
+    manifest = JSON.parse((await fetchText(`${prefix}/manifest.json`, "manifest.json")).text);
   } catch (e) {
     if (e instanceof CopyError) throw e;
     throw new CopyError("refused: no complete export");
@@ -246,11 +350,15 @@ export async function run({ dryRun, target, deps }) {
   log(`export ${pointer.stamp}: ${items.length} tables, ${manifest.rows} rows, ${manifest.auth?.users ?? 0} users, ${(manifest.storage ?? []).reduce((n, s) => n + s.files, 0)} files`);
 
   const sums = new Map((manifest.objects ?? []).map((o) => [o.name, o.sha256]));
-  const download = (name) => {
+  const download = async (name) => {
     const f = join(dir, "dl", name);
     mkdirSync(dirname(f), { recursive: true });
-    const r = getObject(`${prefix}/${name}`, f);
-    if (!r.ok) throw new CopyError(r.denied ? "refused: the token may not read R2" : `refused: ${name} is missing from the export`);
+    const r = await getWithRetry(deps, `${prefix}/${name}`, f, { name });
+    if (!r.ok) {
+      if (r.denied) throw new CopyError("refused: the token may not read R2");
+      if (r.notFound) throw new CopyError(`refused: ${name} is missing from the export`);
+      throw new CopyError(`refused: download of ${name} failed after ${DOWNLOAD_TRIES} tries`);
+    }
     if (!sums.has(name) || shaFile(f) !== sums.get(name)) throw new CopyError(`refused: checksum differs for ${name}`);
     return f;
   };
@@ -267,28 +375,28 @@ export async function run({ dryRun, target, deps }) {
   // (c) read everything into memory and turn it into statements before one byte is written
   const data = new Map();
   for (const it of items) {
-    const rows = JSON.parse(readFileSync(download(it.file), "utf8"));
+    const rows = JSON.parse(readFileSync(await download(it.file), "utf8"));
     if (!Array.isArray(rows) || rows.length !== it.rows) throw new CopyError(`refused: ${it.name} holds ${rows?.length} rows, the manifest says ${it.rows}`);
     data.set(it.name, rows);
     log(`table ${it.name}: export ${rows.length}`);
   }
   const statements = [];
-  for (const t of names) for (const row of data.get(t)) statements.push(upsertStatement(t, row));
+  for (const t of names) for (const row of data.get(t)) statements.push({ table: t, sql: upsertStatement(t, row) });
 
-  const authFile = JSON.parse(readFileSync(download(manifest.auth.file), "utf8"));
+  const authFile = JSON.parse(readFileSync(await download(manifest.auth.file), "utf8"));
   const auth = authRowsFromSupabase(authFile.users, deps.now());
-  const authStatements = auth.users.map((u) => upsertStatement(AUTH_TABLE, u));
+  const authStatements = auth.users.map((u) => ({ table: AUTH_TABLE, sql: upsertStatement(AUTH_TABLE, u) }));
   log(`auth users: export ${authFile.users.length}, to load ${auth.users.length}, invites ${auth.needInvite.length}`);
 
   const media = [];
   for (const s of manifest.storage ?? []) {
     if (!s.files) continue;
-    const index = JSON.parse(readFileSync(download(s.index), "utf8"));
+    const index = JSON.parse(readFileSync(await download(s.index), "utf8"));
     if (index.length !== s.files) throw new CopyError(`refused: the file index of ${s.bucket} holds ${index.length} files, the manifest says ${s.files}`);
     const root = join(dir, "media", s.bucket);
     mkdirSync(root, { recursive: true });
     for (const part of s.parts) {
-      const f = download(part);
+      const f = await download(part);
       if (!untar(f, root).ok) throw new CopyError(`refused: ${part} could not be unpacked`);
     }
     for (const e of index) {
@@ -307,18 +415,17 @@ export async function run({ dryRun, target, deps }) {
   }
 
   // (d) write: tables in key order, then the users, then the files
+  const files = [...packStatements(statements), ...packStatements(authStatements)];
   let n = 0;
-  const writeAll = (list) => {
-    for (const sql of packStatements(list)) {
-      const f = join(dir, `load-${++n}.sql`);
-      writeFileSync(f, sql);
-      const r = d1File(f);
-      rmSync(f, { force: true });
-      if (!r.ok) throw new CopyError(r.denied ? "refused: the token may not edit D1" : `the load failed (file ${n})`);
-    }
-  };
-  writeAll(statements);
-  writeAll(authStatements);
+  for (const file of files) {
+    const f = join(dir, `load-${++n}.sql`);
+    writeFileSync(f, file.sql);
+    const r = d1File(f);
+    rmSync(f, { force: true });
+    const where = `file ${n} of ${files.length}, tables: ${file.tables.join(", ")}`;
+    if (!r.ok) throw new CopyError(r.denied ? "refused: the token may not edit D1" : `the load failed (${where}): ${r.cause || "no cause given"}`);
+    log(`loaded file ${n} of ${files.length} (tables: ${file.tables.join(", ")})`);
+  }
   log(`loaded ${n} SQL file(s)`);
   for (const m of media) {
     const p = r2Put(m.key, m.file, m.type);
@@ -364,13 +471,75 @@ export async function run({ dryRun, target, deps }) {
 // ---- the real calls -------------------------------------------------------------------------------------------
 
 const DENIED = /\b403\b|not authorized|authentication error|permission|10000\b|10042\b/i;
+/** Wrangler's words for an object that is not there (only these make a download "missing"). */
+const NOT_FOUND = /\b404\b|NoSuchKey|does not exist|not found/i;
 
-/** Build the wrangler calls. The token travels in the environment, never in argv. */
-export function realDeps(dir, target, env = process.env) {
+const OUTPUT_KEEP = 1024 * 1024;
+const groupAlive = (pid) => {
+  try {
+    process.kill(-pid, 0);
+    return true;
+  } catch (err) {
+    return err.code === "EPERM";
+  }
+};
+
+/**
+ * Runs a command with a time limit and answers like spawnSync ({ status, signal, stdout, stderr, error }).
+ * The command runs in its own process group, so a wrapper such as `pnpm exec` and the wrangler it starts are one
+ * group. On timeout the whole group gets SIGKILL (on Windows, taskkill /T kills the tree), and the answer comes only
+ * once every process of the group is gone: nothing of a timed-out try can still write a file when the next try starts.
+ */
+export function runKillable(cmd, args, { env = process.env, timeoutMs, groupGoneWithinMs = 10_000 } = {}) {
+  const win = process.platform === "win32";
+  return new Promise((resolve) => {
+    let stdout = "";
+    let stderr = "";
+    let timedOut = false;
+    let spawnError;
+    const child = spawn(cmd, args, { env, detached: !win, stdio: ["ignore", "pipe", "pipe"] });
+    child.stdout.setEncoding("utf8").on("data", (d) => (stdout = (stdout + d).slice(-OUTPUT_KEEP)));
+    child.stderr.setEncoding("utf8").on("data", (d) => (stderr = (stderr + d).slice(-OUTPUT_KEEP)));
+    const killTree = () => {
+      if (!child.pid) return;
+      if (win) spawnSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], { stdio: "ignore" });
+      else
+        try {
+          process.kill(-child.pid, "SIGKILL");
+        } catch {
+          // the group is already gone
+        }
+    };
+    const timer = timeoutMs
+      ? setTimeout(() => {
+          timedOut = true;
+          killTree();
+        }, timeoutMs)
+      : undefined;
+    child.on("error", (err) => (spawnError = err));
+    child.on("close", async (status, signal) => {
+      clearTimeout(timer);
+      if (timedOut && !win && child.pid) {
+        // "close" means the pipes are shut; a process that let go of them could still be alive, so wait for the group.
+        const until = Date.now() + groupGoneWithinMs;
+        while (groupAlive(child.pid) && Date.now() < until) await new Promise((r) => setTimeout(r, 25));
+      }
+      const error = timedOut ? Object.assign(new Error("timed out"), { code: "ETIMEDOUT" }) : spawnError;
+      resolve({ status: timedOut ? null : status, signal, stdout, stderr, error });
+    });
+  });
+}
+
+/**
+ * Build the wrangler calls. The token travels in the environment, never in argv.
+ * `wrangler` is the command that starts wrangler; a test passes a stand-in.
+ */
+export function realDeps(dir, target, env = process.env, { wrangler = ["pnpm", "exec", "wrangler"] } = {}) {
   const local = target === "local-fixture";
   const state = join(process.cwd(), ".wrangler", "state-copy");
-  const wr = (args) =>
-    spawnSync("pnpm", ["exec", "wrangler", ...args], { encoding: "utf8", maxBuffer: 256 * 1024 * 1024, env });
+  const [wrCmd, ...wrPre] = wrangler;
+  const wr = (args, options = {}) =>
+    spawnSync(wrCmd, [...wrPre, ...args], { encoding: "utf8", maxBuffer: 256 * 1024 * 1024, env, ...options });
   const d1Args = local
     ? ["d1", "execute", "DB", "--local", "--persist-to", state, "--config", "cloudflare/wrangler.d1-ci.jsonc"]
     : ["d1", "execute", STAGING_DB, "--remote"];
@@ -387,15 +556,27 @@ export function realDeps(dir, target, env = process.env) {
     dir,
     now: () => new Date(),
     log: (l) => console.log(l),
-    getObject: (key, file) => {
+    sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+    getObject: async (key, file, { timeoutMs = OBJECT_TIMEOUT_MS } = {}) => {
       if (local) {
         const src = join(fixtureDir ?? "", key);
-        if (!fixtureDir || !existsSync(src)) return { ok: false };
+        if (!fixtureDir || !existsSync(src)) return { ok: false, notFound: true };
         writeFileSync(file, readFileSync(src));
         return { ok: true };
       }
-      const r = wr(["r2", "object", "get", `${EXPORT_BUCKET}/${key}`, "--file", file, "--remote"]);
-      return { ok: r.status === 0 && existsSync(file), denied: DENIED.test(`${r.stdout}\n${r.stderr}`) };
+      rmSync(file, { force: true }); // a half-written file of an earlier try is never kept
+      const r = await runKillable(wrCmd, [...wrPre, "r2", "object", "get", `${EXPORT_BUCKET}/${key}`, "--file", file, "--remote"], {
+        env,
+        timeoutMs,
+      });
+      if (r.error?.code === "ETIMEDOUT") rmSync(file, { force: true }); // the group is gone, so what it left is dropped
+      const out = `${r.stdout}\n${r.stderr}`;
+      const denied = DENIED.test(out);
+      const timedOut = r.error?.code === "ETIMEDOUT";
+      const ok = r.status === 0 && existsSync(file);
+      const status = timedOut ? "timeout" : (r.status ?? r.signal ?? "unknown");
+      const notFound = !ok && !denied && !timedOut && NOT_FOUND.test(out);
+      return { ok, denied, notFound, status, tail: ok ? "" : scrubTail(r.stderr || r.stdout || String(r.error?.message ?? ""), { key, file, dir }) };
     },
     d1Query: (sql) => {
       const r = wr([...d1Args, "--command", sql, "--json"]);
@@ -408,7 +589,8 @@ export function realDeps(dir, target, env = process.env) {
     },
     d1File: (file) => {
       const r = wr([...d1Args, "--file", file, "--json"]);
-      return { ok: r.status === 0, denied: DENIED.test(`${r.stdout}\n${r.stderr}`) };
+      const out = `${r.stdout}\n${r.stderr}`;
+      return { ok: r.status === 0, denied: DENIED.test(out), cause: r.status === 0 ? "" : d1Cause(out, r.status ?? r.signal ?? "unknown") };
     },
     r2Put: (key, file, type) => {
       const r = wr(["r2", "object", "put", `${bucket}/${key}`, "--file", file, "--content-type", type, ...r2Args]);
