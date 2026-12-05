@@ -3,6 +3,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   deps: vi.fn(),
   rate: vi.fn(),
+  draftWith: vi.fn(),
+  draftDeps: vi.fn(),
+}));
+vi.mock("@/lib/leads/drafts", () => ({
+  draftWith: mocks.draftWith,
+  realDraftDeps: mocks.draftDeps,
 }));
 vi.mock("@/lib/leads/pointer", async () => {
   const actual = await vi.importActual<typeof import("@/lib/leads/pointer")>(
@@ -88,5 +94,82 @@ describe("POST /api/cron/lead-pointer-selftest", () => {
       "dynamic",
       "runtime",
     ]);
+  });
+
+  describe("the reply-draft case (OPS-379)", () => {
+    const draftRequest = (body: unknown = { case: "reply-draft" }) =>
+      new Request(
+        "https://staging.mmg-lawfirm.com/api/cron/lead-pointer-selftest",
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(body),
+        },
+      );
+
+    it("sends one rehearsal pointer, drafts for a made-up enquiry on the same row, and answers ok with the page id and length", async () => {
+      const createLead = vi.fn(async () => ({ ok: true, pageId: "page-7" }));
+      mocks.deps.mockReturnValue(deps(createLead));
+      mocks.rate.mockResolvedValue({ allowed: true });
+      mocks.draftDeps.mockResolvedValue({ marker: "deps" });
+      mocks.draftWith.mockResolvedValue({ ok: true, chars: 321 });
+      const res = await POST(draftRequest());
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({
+        ok: true,
+        pageId: "page-7",
+        chars: 321,
+      });
+      expect(mocks.rate).toHaveBeenCalledWith("reply-draft-selftest", 3);
+      expect(createLead).toHaveBeenCalledTimes(1);
+      const siteRef = String(
+        ((createLead.mock.calls[0] as unknown[])[0] as { siteRef: string })
+          .siteRef,
+      );
+      expect(siteRef).toMatch(/^selftest-[0-9a-f]{8}$/);
+      const [passedDeps, subject] = mocks.draftWith.mock.calls[0] as [
+        unknown,
+        { leadId: string; facts: string },
+      ];
+      expect(passedDeps).toEqual({ marker: "deps" });
+      expect(subject.leadId).toBe(siteRef);
+      expect(subject.facts).toContain("rehearsal enquiry");
+      expect(subject.facts).not.toMatch(/@|\d{3}-\d{4}/);
+    });
+
+    it("answers 502 with the reason when no draft was made, and drafts nothing when the pointer is refused", async () => {
+      mocks.rate.mockResolvedValue({ allowed: true });
+      mocks.deps.mockReturnValue(
+        deps(vi.fn(async () => ({ ok: true, pageId: "page-8" }))),
+      );
+      mocks.draftWith.mockResolvedValue({ ok: false, reason: "budget" });
+      const none = await POST(draftRequest());
+      expect(none.status).toBe(502);
+      expect(await none.json()).toEqual({ ok: false, reason: "budget" });
+
+      mocks.draftWith.mockClear();
+      mocks.deps.mockReturnValue(
+        deps(vi.fn(async () => ({ ok: false, reason: "bad" }))),
+      );
+      expect((await POST(draftRequest())).status).toBe(502);
+      expect(mocks.draftWith).not.toHaveBeenCalled();
+    });
+
+    it("keeps the pointer case for a missing or other body, and answers 404 off staging", async () => {
+      mocks.rate.mockResolvedValue({ allowed: true });
+      const createLead = vi.fn(async () => ({ ok: true, pageId: "page-9" }));
+      mocks.deps.mockReturnValue(deps(createLead));
+      for (const body of [undefined, { case: "other" }, "x"]) {
+        const res = await POST(
+          body === undefined ? undefined : draftRequest(body),
+        );
+        expect(await res.json()).toEqual({ ok: true, pageId: "page-9" });
+      }
+      expect(mocks.draftWith).not.toHaveBeenCalled();
+      expect(mocks.rate).toHaveBeenCalledWith("lead-pointer-selftest", 3);
+
+      mocks.deps.mockReturnValue(deps(vi.fn(), false));
+      expect((await POST(draftRequest())).status).toBe(404);
+    });
   });
 });

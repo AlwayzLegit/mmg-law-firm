@@ -8,6 +8,7 @@ import { consentTextFor } from "@/lib/i18n";
 import { LOCALE_LEAD_TAG, LOCALE_NAMES } from "@/lib/i18n/config";
 import { detectSpam, escapeHtml, parseClientIp } from "@/lib/leads/intake";
 import { recordLastStored, recordLeadEvent } from "@/lib/leads/lead-events";
+import { draftForLead } from "@/lib/leads/drafts";
 import { sendPointer } from "@/lib/leads/pointer";
 import { checkRateLimit } from "@/lib/rate-limit";
 import { sendSms } from "@/lib/sms/twilio";
@@ -188,15 +189,26 @@ export async function POST(request: NextRequest) {
     if (leadId && !isSpam) {
       const pointerLeadId = leadId;
       runAfterResponse("leads-last-stored", () => recordLastStored());
-      runAfterResponse("leads-pointer", () =>
-        sendPointer({
+      // OPS-379: the reply draft comes after the pointer, and only when the pointer reached the
+      // board (updateLead on a siteRef with no board row fails). The draft is built from the values
+      // held here, never from a second database read, and never holds an email address or phone.
+      runAfterResponse("leads-pointer", async () => {
+        const pageId = await sendPointer({
           subjectId: pointerLeadId,
           source: "Form",
           kind: "case evaluation",
           receivedAt: new Date(),
           adminPath: `/admin/leads/${pointerLeadId}`,
-        }),
-      );
+        });
+        if (!pageId) return;
+        await draftForLead(pointerLeadId, {
+          fullName: parsed.data.full_name,
+          practiceArea: parsed.data.practice_area,
+          city: parsed.data.city_slug,
+          incidentDate: parsed.data.incident_date,
+          description: parsed.data.description,
+        });
+      });
     }
 
     if (!isSpam && env.LEAD_NOTIFY_EMAIL) {

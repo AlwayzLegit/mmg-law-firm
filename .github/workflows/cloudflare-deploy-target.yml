@@ -470,6 +470,24 @@ jobs:
             echo "lead pointer selftest: failed $(echo "$body" | jq -r '.reason // "no answer"' 2>/dev/null) (status ${status:-none})"
           fi
 
+      # OPS-379: staging proof of the reply draft. The same route, with the body {"case":"reply-draft"}:
+      # one rehearsal pointer, then a draft for a made-up enquiry through the CREW_AI_DRAFTS binding
+      # (crew-ai, MmgLawDrafts, its own 50 cent day), kept in the staging bucket, and that row moved to
+      # Draft ready. Nothing is sent to anyone. Like the pointer step it gates nothing: a failed line
+      # sends the pull request back, it does not stop the deploy. The route answers 404 unless
+      # LEADS_REHEARSAL is 1, which only the staging Worker sets.
+      - name: Reply draft selftest
+        if: inputs.target == 'staging'
+        continue-on-error: true
+        run: |
+          res=$(curl -s --max-time 90 -X POST -H 'content-type: application/json' -d '{"case":"reply-draft"}' -w '\n%{http_code}' "$SITE_URL/api/cron/lead-pointer-selftest" || true)
+          status=$(echo "$res" | tail -1); body=$(echo "$res" | head -n -1)
+          if [ "$status" = 200 ] && [ "$(echo "$body" | jq -r '.ok')" = true ]; then
+            echo "reply draft selftest: ok page $(echo "$body" | jq -r '.pageId'), $(echo "$body" | jq -r '.chars') characters"
+          else
+            echo "reply draft selftest: failed $(echo "$body" | jq -r '.reason // "no answer"' 2>/dev/null) (status ${status:-none})"
+          fi
+
   # Reads the live site from outside after the deploy (black box, GET only,
   # no secret, no environment; the one POST is stopped by Turnstile before any
   # insert, OPS-410). The caller's production job needs this job of

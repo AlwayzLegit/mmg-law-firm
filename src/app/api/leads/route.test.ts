@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   sendPointer: vi.fn(),
   recordEvent: vi.fn(),
   recordLastStored: vi.fn(),
+  draftForLead: vi.fn(),
 }));
 vi.mock("@/lib/supabase/server", () => ({
   isSupabaseConfigured: mocks.configured,
@@ -25,11 +26,13 @@ vi.mock("@/lib/env", () => ({ env: {} }));
 vi.mock("@/lib/email/resend", () => ({ sendEmail: vi.fn() }));
 vi.mock("@/lib/sms/twilio", () => ({ sendSms: vi.fn() }));
 vi.mock("@/lib/after-response", () => ({
+  // Like the real helper (src/lib/after-response.ts): a task's own failure is logged, never thrown.
   runAfterResponse: (_label: string, task: () => Promise<unknown>) => {
-    void task();
+    void task().catch(() => {});
   },
 }));
 vi.mock("@/lib/leads/pointer", () => ({ sendPointer: mocks.sendPointer }));
+vi.mock("@/lib/leads/drafts", () => ({ draftForLead: mocks.draftForLead }));
 vi.mock("@/lib/leads/lead-events", () => ({
   recordLeadEvent: mocks.recordEvent,
   recordLastStored: mocks.recordLastStored,
@@ -68,6 +71,7 @@ describe("lead persistence acknowledgement (all transports mocked)", () => {
       insert: table === "leads" ? mocks.insert : mocks.audit,
     }));
     mocks.sendPointer.mockResolvedValue("page");
+    mocks.draftForLead.mockResolvedValue({ ok: true, chars: 100 });
     mocks.recordEvent.mockResolvedValue(true);
     mocks.recordLastStored.mockResolvedValue(true);
     vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -179,6 +183,53 @@ describe("lead persistence acknowledgement (all transports mocked)", () => {
       expect.stringMatching(/^ns-/),
     );
     expect(mocks.sendPointer).not.toHaveBeenCalled();
+  });
+  it("drafts a reply after the pointer reached the board, from the submitted fields and no email or phone (OPS-379)", async () => {
+    await POST(
+      request({
+        ...fixture,
+        email: "visitor@example.test",
+        description: "Rear-ended on the 134",
+      }),
+    );
+    expect(mocks.draftForLead).toHaveBeenCalledTimes(1);
+    const [id, fields] = mocks.draftForLead.mock.calls[0] as [
+      string,
+      Record<string, unknown>,
+    ];
+    expect(id).toBe("private-stored-id");
+    expect(fields).toMatchObject({
+      fullName: "Test Fixture",
+      description: "Rear-ended on the 134",
+    });
+    const sent = JSON.stringify(fields);
+    expect(sent).not.toContain("visitor@example.test");
+    expect(sent).not.toContain("202-555-0123");
+    // the pointer goes first
+    expect(mocks.sendPointer.mock.invocationCallOrder[0]).toBeLessThan(
+      mocks.draftForLead.mock.invocationCallOrder[0],
+    );
+  });
+  it("makes no draft when the pointer did not reach the board, for spam, or when the store failed", async () => {
+    mocks.sendPointer.mockResolvedValue(null);
+    await POST(request());
+    expect(mocks.draftForLead).not.toHaveBeenCalled();
+
+    mocks.sendPointer.mockResolvedValue("page");
+    await POST(request({ ...fixture, company: "honeypot" }));
+    expect(mocks.draftForLead).not.toHaveBeenCalled();
+
+    mocks.single.mockResolvedValue({
+      data: null,
+      error: { message: "fixture failure" },
+    });
+    await POST(request());
+    expect(mocks.draftForLead).not.toHaveBeenCalled();
+  });
+  it("still answers 200 when the draft step fails", async () => {
+    mocks.draftForLead.mockRejectedValue(new Error("crew-ai down"));
+    const response = await POST(request());
+    expect(response.status).toBe(200);
   });
   it("still answers when the pointer send fails", async () => {
     mocks.sendPointer.mockRejectedValue(new Error("binding down"));

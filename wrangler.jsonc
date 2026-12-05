@@ -21,7 +21,10 @@
     },
     // OPS-372: the Crew's shared intake Worker, entrypoint MmgLawIntake. The site sends one
     // pointer per enquiry to the Leads board through it and holds no key (see src/lib/leads/pointer.ts).
-    { "binding": "LEADS", "service": "crew-intake", "entrypoint": "MmgLawIntake" }
+    { "binding": "LEADS", "service": "crew-intake", "entrypoint": "MmgLawIntake" },
+    // OPS-379: the Crew's shared AI Worker, entrypoint MmgLawDrafts (its own 50 cent day, OPS-378).
+    // The site asks it for ONE draft reply per stored enquiry and holds no AI key (src/lib/leads/drafts.ts).
+    { "binding": "CREW_AI_DRAFTS", "service": "crew-ai", "entrypoint": "MmgLawDrafts" }
   ],
   // Cloudflare Images binding: with it, OpenNext resizes/encodes /_next/image
   // requests (AVIF/WebP at the requested width). Without it the original file
@@ -83,7 +86,8 @@
           "binding": "WORKER_SELF_REFERENCE",
           "service": "mmg-law-firm-staging"
         },
-        { "binding": "LEADS", "service": "crew-intake", "entrypoint": "MmgLawIntake" }
+        { "binding": "LEADS", "service": "crew-intake", "entrypoint": "MmgLawIntake" },
+        { "binding": "CREW_AI_DRAFTS", "service": "crew-ai", "entrypoint": "MmgLawDrafts" }
       ],
       "images": { "binding": "IMAGES" },
       "r2_buckets": [
