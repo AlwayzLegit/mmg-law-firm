@@ -18,6 +18,7 @@ import {
   getWithRetry,
   pkQuery,
   r2KeyOf,
+  realDeps,
   run,
   scrubTail,
   sqlLiteral,
@@ -392,4 +393,30 @@ test("getWithRetry returns at once when the first try works", async () => {
   assert.deepEqual(await getWithRetry(deps, "k", "/f", { name: "n.json" }), { ok: true });
   assert.deepEqual(waits, []);
   assert.deepEqual(log, []);
+});
+
+// OPS-541 (Codex review on #274): a timed-out download must not leave anything running that can still write.
+// The stand-in plays `pnpm exec wrangler`: it starts a grandchild (the "wrangler") that lets go of the output pipes,
+// marks that it started, and writes the download file after the time limit. The parent then hangs until killed.
+const FAKE_WRANGLER = `
+const { spawn } = require("node:child_process");
+const file = process.argv[process.argv.indexOf("--file") + 1];
+const code = "require('node:fs').writeFileSync(process.argv[1] + '.started', '');" +
+  "setTimeout(() => require('node:fs').writeFileSync(process.argv[1], 'late bytes'), 1200);";
+spawn(process.execPath, ["-e", code, file], { stdio: "ignore" });
+setInterval(() => {}, 1000);
+`;
+
+test("a timed-out download kills the whole wrangler process tree: nothing writes the file after the try ends", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "copy-kill-"));
+  const fake = join(dir, "fake-wrangler.cjs");
+  writeFileSync(fake, FAKE_WRANGLER);
+  const file = join(dir, "download.bin");
+  const deps = realDeps(dir, "staging", process.env, { wrangler: [process.execPath, fake] });
+  const r = await deps.getObject("db/part.json", file, { timeoutMs: 600 });
+  assert.equal(r.ok, false);
+  assert.equal(r.status, "timeout");
+  assert.ok(existsSync(`${file}.started`), "the grandchild ran before the time limit");
+  await new Promise((res) => setTimeout(res, 1500)); // past the grandchild's write time
+  assert.equal(existsSync(file), false, "no write after the timeout");
 });

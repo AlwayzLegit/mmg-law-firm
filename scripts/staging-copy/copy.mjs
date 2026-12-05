@@ -19,7 +19,7 @@
 // one line, "download try N of 4: exit CODE, TAIL", where CODE is wrangler's exit code or "timeout" and TAIL is
 // the last 200 characters of its stderr with keys, names, ids, emails and URLs replaced by [x]. Only a real
 // not-found answer is called "missing from the export"; four failed tries are "failed after 4 tries".
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   existsSync,
@@ -422,12 +422,72 @@ const DENIED = /\b403\b|not authorized|authentication error|permission|10000\b|1
 /** Wrangler's words for an object that is not there (only these make a download "missing"). */
 const NOT_FOUND = /\b404\b|NoSuchKey|does not exist|not found/i;
 
-/** Build the wrangler calls. The token travels in the environment, never in argv. */
-export function realDeps(dir, target, env = process.env) {
+const OUTPUT_KEEP = 1024 * 1024;
+const groupAlive = (pid) => {
+  try {
+    process.kill(-pid, 0);
+    return true;
+  } catch (err) {
+    return err.code === "EPERM";
+  }
+};
+
+/**
+ * Runs a command with a time limit and answers like spawnSync ({ status, signal, stdout, stderr, error }).
+ * The command runs in its own process group, so a wrapper such as `pnpm exec` and the wrangler it starts are one
+ * group. On timeout the whole group gets SIGKILL (on Windows, taskkill /T kills the tree), and the answer comes only
+ * once every process of the group is gone: nothing of a timed-out try can still write a file when the next try starts.
+ */
+export function runKillable(cmd, args, { env = process.env, timeoutMs, groupGoneWithinMs = 10_000 } = {}) {
+  const win = process.platform === "win32";
+  return new Promise((resolve) => {
+    let stdout = "";
+    let stderr = "";
+    let timedOut = false;
+    let spawnError;
+    const child = spawn(cmd, args, { env, detached: !win, stdio: ["ignore", "pipe", "pipe"] });
+    child.stdout.setEncoding("utf8").on("data", (d) => (stdout = (stdout + d).slice(-OUTPUT_KEEP)));
+    child.stderr.setEncoding("utf8").on("data", (d) => (stderr = (stderr + d).slice(-OUTPUT_KEEP)));
+    const killTree = () => {
+      if (!child.pid) return;
+      if (win) spawnSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], { stdio: "ignore" });
+      else
+        try {
+          process.kill(-child.pid, "SIGKILL");
+        } catch {
+          // the group is already gone
+        }
+    };
+    const timer = timeoutMs
+      ? setTimeout(() => {
+          timedOut = true;
+          killTree();
+        }, timeoutMs)
+      : undefined;
+    child.on("error", (err) => (spawnError = err));
+    child.on("close", async (status, signal) => {
+      clearTimeout(timer);
+      if (timedOut && !win && child.pid) {
+        // "close" means the pipes are shut; a process that let go of them could still be alive, so wait for the group.
+        const until = Date.now() + groupGoneWithinMs;
+        while (groupAlive(child.pid) && Date.now() < until) await new Promise((r) => setTimeout(r, 25));
+      }
+      const error = timedOut ? Object.assign(new Error("timed out"), { code: "ETIMEDOUT" }) : spawnError;
+      resolve({ status: timedOut ? null : status, signal, stdout, stderr, error });
+    });
+  });
+}
+
+/**
+ * Build the wrangler calls. The token travels in the environment, never in argv.
+ * `wrangler` is the command that starts wrangler; a test passes a stand-in.
+ */
+export function realDeps(dir, target, env = process.env, { wrangler = ["pnpm", "exec", "wrangler"] } = {}) {
   const local = target === "local-fixture";
   const state = join(process.cwd(), ".wrangler", "state-copy");
+  const [wrCmd, ...wrPre] = wrangler;
   const wr = (args, options = {}) =>
-    spawnSync("pnpm", ["exec", "wrangler", ...args], { encoding: "utf8", maxBuffer: 256 * 1024 * 1024, env, ...options });
+    spawnSync(wrCmd, [...wrPre, ...args], { encoding: "utf8", maxBuffer: 256 * 1024 * 1024, env, ...options });
   const d1Args = local
     ? ["d1", "execute", "DB", "--local", "--persist-to", state, "--config", "cloudflare/wrangler.d1-ci.jsonc"]
     : ["d1", "execute", STAGING_DB, "--remote"];
@@ -445,7 +505,7 @@ export function realDeps(dir, target, env = process.env) {
     now: () => new Date(),
     log: (l) => console.log(l),
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
-    getObject: (key, file, { timeoutMs = OBJECT_TIMEOUT_MS } = {}) => {
+    getObject: async (key, file, { timeoutMs = OBJECT_TIMEOUT_MS } = {}) => {
       if (local) {
         const src = join(fixtureDir ?? "", key);
         if (!fixtureDir || !existsSync(src)) return { ok: false, notFound: true };
@@ -453,7 +513,11 @@ export function realDeps(dir, target, env = process.env) {
         return { ok: true };
       }
       rmSync(file, { force: true }); // a half-written file of an earlier try is never kept
-      const r = wr(["r2", "object", "get", `${EXPORT_BUCKET}/${key}`, "--file", file, "--remote"], { timeout: timeoutMs, killSignal: "SIGKILL" });
+      const r = await runKillable(wrCmd, [...wrPre, "r2", "object", "get", `${EXPORT_BUCKET}/${key}`, "--file", file, "--remote"], {
+        env,
+        timeoutMs,
+      });
+      if (r.error?.code === "ETIMEDOUT") rmSync(file, { force: true }); // the group is gone, so what it left is dropped
       const out = `${r.stdout}\n${r.stderr}`;
       const denied = DENIED.test(out);
       const timedOut = r.error?.code === "ETIMEDOUT";
