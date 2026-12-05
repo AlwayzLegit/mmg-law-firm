@@ -227,13 +227,20 @@ export function likeToGlob(pattern: string): string {
   return out;
 }
 
-export function compileFilter(table: string, f: Filter, params: unknown[], shape?: SelectShape): string {
+/**
+ * Row-level security for the tables a filter or embed reaches through a
+ * subquery (OPS-404): returns the WHERE fragment of `table`'s select policies
+ * for the caller (params pushed in text order), or null for no restriction.
+ */
+export type PolicyHook = (table: string, params: unknown[]) => string | null;
+
+export function compileFilter(table: string, f: Filter, params: unknown[], shape?: SelectShape, policy?: PolicyHook): string {
   if (f.kind === "group") {
     if (!f.items.length) return f.negate ? "0" : "1";
-    const sql = "(" + f.items.map((i) => compileFilter(table, i, params, shape)).join(f.join === "and" ? " AND " : " OR ") + ")";
+    const sql = "(" + f.items.map((i) => compileFilter(table, i, params, shape, policy)).join(f.join === "and" ? " AND " : " OR ") + ")";
     return f.negate ? `NOT ${sql}` : sql;
   }
-  if (f.column.includes(".")) return compileEmbeddedFilter(table, f, params, shape);
+  if (f.column.includes(".")) return compileEmbeddedFilter(table, f, params, shape, policy);
   const kind = assertColumn(table, f.column);
   const col = `"${f.column}"`;
   let sql: string;
@@ -281,7 +288,7 @@ export function compileFilter(table: string, f: Filter, params: unknown[], shape
 // subqueries, which is the same set of base rows. The hops are to-one in
 // every MMG query; two filters on one to-many hop are checked separately
 // (a PostgREST join would check them on the same row).
-function compileEmbeddedFilter(table: string, f: CmpFilter, params: unknown[], shape?: SelectShape): string {
+function compileEmbeddedFilter(table: string, f: CmpFilter, params: unknown[], shape?: SelectShape, policy?: PolicyHook): string {
   const segments = f.column.split(".");
   const leaf = segments.pop() as string;
   const hops: { from: string; to: string; rel: Relation }[] = [];
@@ -302,26 +309,30 @@ function compileEmbeddedFilter(table: string, f: CmpFilter, params: unknown[], s
   let sql = compileFilter(current, { ...f, column: leaf }, params);
   for (let i = hops.length - 1; i >= 0; i--) {
     const { to, rel } = hops[i];
-    sql = `"${rel.localColumn}" IN (SELECT "${rel.remoteColumn}" FROM "${to}" WHERE ${sql})`;
+    const pol = policy?.(to, params) ?? null;
+    sql = `"${rel.localColumn}" IN (SELECT "${rel.remoteColumn}" FROM "${to}" WHERE ${sql}${pol ? ` AND ${pol}` : ""})`;
   }
   return sql;
 }
 
 // "!inner" embeds with no filter still drop base rows that have no match.
-function innerConditions(table: string, embeds: EmbedItem[]): string[] {
+function innerConditions(table: string, embeds: EmbedItem[], params: unknown[], policy?: PolicyHook): string[] {
   const out: string[] = [];
   for (const e of embeds) {
     if (!e.inner) continue;
     const rel = resolveRelation(table, e.table);
-    const nested = innerConditions(e.table, e.embeds);
-    out.push(`"${rel.localColumn}" IN (SELECT "${rel.remoteColumn}" FROM "${e.table}"${nested.length ? " WHERE " + nested.join(" AND ") : ""})`);
+    // Text order is policy, then nested conditions: push the params in that order.
+    const pol = policy?.(e.table, params) ?? null;
+    const nested = innerConditions(e.table, e.embeds, params, policy);
+    const conds = [...(pol ? [pol] : []), ...nested];
+    out.push(`"${rel.localColumn}" IN (SELECT "${rel.remoteColumn}" FROM "${e.table}"${conds.length ? " WHERE " + conds.join(" AND ") : ""})`);
   }
   return out;
 }
 
-export function compileWhere(table: string, filters: Filter[], params: unknown[], shape?: SelectShape): string {
-  const parts = filters.map((f) => compileFilter(table, f, params, shape));
-  if (shape?.embeds) parts.push(...innerConditions(table, shape.embeds));
+export function compileWhere(table: string, filters: Filter[], params: unknown[], shape?: SelectShape, policy?: PolicyHook): string {
+  const parts = filters.map((f) => compileFilter(table, f, params, shape, policy));
+  if (shape?.embeds) parts.push(...innerConditions(table, shape.embeds, params, policy));
   if (!parts.length) return "";
   return " WHERE " + parts.join(" AND ");
 }

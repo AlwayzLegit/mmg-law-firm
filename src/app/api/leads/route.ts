@@ -7,6 +7,8 @@ import { env } from "@/lib/env";
 import { consentTextFor } from "@/lib/i18n";
 import { LOCALE_LEAD_TAG, LOCALE_NAMES } from "@/lib/i18n/config";
 import { detectSpam, escapeHtml, parseClientIp } from "@/lib/leads/intake";
+import { recordLastStored, recordLeadEvent } from "@/lib/leads/lead-events";
+import { sendPointer } from "@/lib/leads/pointer";
 import { checkRateLimit } from "@/lib/rate-limit";
 import { sendSms } from "@/lib/sms/twilio";
 import { siteUrl } from "@/lib/seo/canonical";
@@ -134,7 +136,7 @@ export async function POST(request: NextRequest) {
         incident_date: parsed.data.incident_date ?? null,
         description: parsed.data.description ?? null,
         has_attorney: parsed.data.has_attorney ?? false,
-        consent_contact: true,
+        consent_contact: parsed.data.consent_contact,
         consent_text: consentTextFor(locale),
         tags: localeTag ? [localeTag] : [],
         consent_ip: ip,
@@ -156,6 +158,8 @@ export async function POST(request: NextRequest) {
 
     if (insertResult.error) {
       console.warn("[leads] insert error:", insertResult.error.message);
+      // OPS-372: counted in R2, not in the database that just refused it (health: failedStores24h).
+      await recordLeadEvent("not-stored", `ns-${crypto.randomUUID()}`);
       return NextResponse.json(
         { ok: false, error: "db-insert-failed" },
         { status: 500 },
@@ -177,6 +181,22 @@ export async function POST(request: NextRequest) {
         });
         if (error) console.warn("[leads] audit error:", error.message);
       });
+    }
+
+    // OPS-372: one pointer to the Leads board for a stored enquiry, after the response. No name,
+    // phone, email or text goes in it. Spam sends none: the board is for enquiries to answer.
+    if (leadId && !isSpam) {
+      const pointerLeadId = leadId;
+      runAfterResponse("leads-last-stored", () => recordLastStored());
+      runAfterResponse("leads-pointer", () =>
+        sendPointer({
+          subjectId: pointerLeadId,
+          source: "Form",
+          kind: "case evaluation",
+          receivedAt: new Date(),
+          adminPath: `/admin/leads/${pointerLeadId}`,
+        }),
+      );
     }
 
     if (!isSpam && env.LEAD_NOTIFY_EMAIL) {

@@ -1,0 +1,629 @@
+// Copy the Supabase safety export into MMG Law's STAGING D1 database and STAGING media bucket
+// (OPS-466, part 4B of OPS-366, part of OPS-353, the move off Supabase).
+//
+//   DRY_RUN=true  node scripts/staging-copy/copy.mjs   read the export, check it, print the plan, write NOTHING (default)
+//   DRY_RUN=false node scripts/staging-copy/copy.mjs   load every table, the Auth users and the media files, then verify
+//
+// Started by hand from .github/workflows/staging-copy.yml, from main only. It reads the complete export that
+// scripts/supabase-export/export.mjs (OPS-430) left in the private R2 bucket, so it never touches Supabase.
+//
+// Staging only, by construction: the database name and the bucket name are constants below, and any other
+// COPY_TARGET is refused. The one other target, "local-fixture", is wrangler's local D1 and local R2 on the runner,
+// used by CI to run this tool against a made-up export (no secret, no Cloudflare account).
+//
+// The log is public (the repo is public): table names, counts, yes or no and the first 12 characters of a
+// checksum. Never a row value, email, key, file name or host.
+//
+// Reading from R2 (OPS-541): every download has a time limit (8 minutes for a .tar.gz archive, 2 minutes for
+// anything else) and up to 4 tries, with waits of 15, 30 and 60 seconds between them. Each failed try prints
+// one line, "download try N of 4: exit CODE, TAIL", where CODE is wrangler's exit code or "timeout" and TAIL is
+// the last 200 characters of its stderr with keys, names, ids, emails and URLs replaced by [x]. Only a real
+// not-found answer is called "missing from the export"; four failed tries are "failed after 4 tries".
+//
+// Loading into D1 (OPS-550): the statements go in SQL files of at most 800,000 bytes, each file one wrangler call.
+// A file that loads prints "loaded file N of M (tables: a, b)". A file that fails stops the run with
+// "the load failed (file N of M, tables: a, b): CAUSE". CAUSE is built by d1Cause from an allow-list of known
+// message shapes (UNIQUE, NOT NULL, CHECK, FOREIGN KEY, size, timeout and a few more), with identifiers kept only
+// when they are plain names. Wrangler's own text is never printed, because SQLite can quote part of a statement
+// and the log is public. A message not on the list prints "unrecognized error (exit CODE, N characters)". The load
+// is an upsert on the primary key, so a rerun after a failed file loads the same rows as one clean run.
+import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, extname, join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { D1_SCHEMA } from "../../src/lib/db/d1Schema.generated.ts";
+import { authRowsFromSupabase } from "../../src/lib/auth/import-users.ts";
+
+export const STAGING_DB = "mmg-law-staging";
+export const STAGING_BUCKET = "mmg-law-media-staging";
+export const EXPORT_BUCKET = "mmg-law-supabase-export";
+/** D1 refuses a statement above 100 KB. One row is one statement, so a bigger row is refused with its table name. */
+export const MAX_STATEMENT_BYTES = 100_000;
+/** One SQL file for `wrangler d1 execute --file` holds statements up to about this many bytes. */
+export const FILE_BYTES = 800_000;
+export const MEDIA_BUCKET = "media";
+const AUTH_TABLE = "auth_users";
+const SEP = "\u001f";
+
+/** The 27 public tables the export must hold (same list as scripts/supabase-export/export.mjs). */
+export const EXPECTED_TABLES = [
+  "admin_profiles", "agent_instructions", "agent_questions", "agent_runs", "api_idempotency", "api_keys",
+  "attorney_profiles", "audit_log", "blog_posts", "case_results", "cities", "content_topics", "counties",
+  "error_counts", "firm_settings", "lead_messages", "lead_notes", "lead_saved_views", "leads", "legal_pages",
+  "location_pages", "message_templates", "practice_areas", "rate_limits", "redirects", "tasks", "testimonials",
+]; // prettier-ignore
+
+/** An error whose message is safe to print: it never carries a host, key, row value or file name. */
+export class CopyError extends Error {}
+
+const sha256 = (buf) => createHash("sha256").update(buf).digest("hex");
+const shaFile = (path) => sha256(readFileSync(path));
+const short = (hex) => hex.slice(0, 12);
+
+// ---- values ---------------------------------------------------------------------------------------------------
+
+/** A string that is already JSON text stays as it is, anything else becomes a JSON string (as src/lib/db/d1Sql.ts). */
+function jsonTextOrString(s) {
+  try {
+    JSON.parse(s);
+    return s;
+  } catch {
+    return JSON.stringify(s);
+  }
+}
+
+/** A Postgres JSON value turned into the value D1 stores, by column kind. Mirrors encodeValue in src/lib/db/d1Sql.ts. */
+export function encodeValue(kind, value) {
+  if (value === undefined || value === null) return null;
+  if (kind === "bool") {
+    if (value === true || value === "true" || value === "t" || value === 1 || value === "1") return 1;
+    if (value === false || value === "false" || value === "f" || value === 0 || value === "0") return 0;
+    return value ? 1 : 0;
+  }
+  if (kind === "json") return typeof value === "string" ? jsonTextOrString(value) : JSON.stringify(value);
+  if (typeof value === "boolean") return value ? 1 : 0;
+  if (Array.isArray(value) || typeof value === "object") return JSON.stringify(value);
+  return value;
+} // prettier-ignore
+
+/** One SQL literal. Strings are single-quoted with the quote doubled; a number must be finite. */
+export function sqlLiteral(v) {
+  if (v === null || v === undefined) return "NULL";
+  if (typeof v === "number") {
+    if (!Number.isFinite(v)) throw new CopyError("refused: a number in the export is not finite");
+    return String(v);
+  }
+  if (typeof v === "bigint") return v.toString();
+  const s = String(v);
+  if (s.includes("\0")) throw new CopyError("refused: a text value in the export holds a NUL character");
+  return `'${s.replace(/'/g, "''")}'`;
+}
+
+const quoteId = (name) => {
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) throw new CopyError("refused: a table or column name is not plain");
+  return `"${name}"`;
+};
+
+/**
+ * One upsert statement for a row. ON CONFLICT on the primary key, never INSERT OR REPLACE: a replace deletes the old
+ * row first and cascades the delete to the child rows. A second run therefore changes nothing but the same values.
+ * Columns the export does not have are left to their defaults; a column the schema does not know is refused.
+ */
+export function upsertStatement(table, row, info = D1_SCHEMA[table]) {
+  if (!info) throw new CopyError(`refused: ${table} is not in the D1 schema`);
+  const cols = Object.keys(row);
+  const unknown = cols.filter((c) => !(c in info.columns));
+  if (unknown.length) throw new CopyError(`refused: ${table} has ${unknown.length} column(s) the D1 schema does not know`);
+  const missingPk = info.pk.filter((c) => row[c] === null || row[c] === undefined);
+  if (missingPk.length) throw new CopyError(`refused: a row of ${table} has no primary key`);
+  const vals = cols.map((c) => sqlLiteral(encodeValue(info.columns[c], row[c])));
+  const update = cols.filter((c) => !info.pk.includes(c));
+  const conflict = info.pk.map(quoteId).join(", ");
+  const tail = update.length
+    ? `DO UPDATE SET ${update.map((c) => `${quoteId(c)} = excluded.${quoteId(c)}`).join(", ")}`
+    : "DO NOTHING";
+  const sql = `INSERT INTO ${quoteId(table)} (${cols.map(quoteId).join(", ")}) VALUES (${vals.join(", ")}) ON CONFLICT (${conflict}) ${tail};`;
+  if (Buffer.byteLength(sql) > MAX_STATEMENT_BYTES)
+    throw new CopyError(`refused: a row of ${table} is above D1's 100 KB statement limit`);
+  return sql;
+}
+
+/** Tables in the order their foreign keys need: a parent before its children. A self reference is ignored. */
+export function loadOrder(names, schema = D1_SCHEMA) {
+  const left = new Set(names);
+  const out = [];
+  while (left.size) {
+    const ready = [...left].filter((t) =>
+      (schema[t]?.fks ?? []).every((fk) => fk.table === t || !left.has(fk.table)),
+    );
+    // A cycle cannot be ordered: take the rest as they are, the database will say if a row needs another.
+    const take = ready.length ? ready : [...left];
+    for (const t of take.sort()) {
+      out.push(t);
+      left.delete(t);
+    }
+  }
+  return out;
+}
+
+/**
+ * Statements packed into SQL files of at most FILE_BYTES. Takes items { table, sql } and returns files
+ * { sql, tables }, where tables lists the tables of the file in first-seen order, each once.
+ */
+export function packStatements(items, limit = FILE_BYTES) {
+  const files = [];
+  let cur = [];
+  let tables = [];
+  let size = 0;
+  const close = () => {
+    files.push({ sql: cur.map((i) => i.sql).join("\n"), tables });
+    cur = [];
+    tables = [];
+    size = 0;
+  };
+  for (const it of items) {
+    const n = Buffer.byteLength(it.sql) + 1;
+    if (cur.length && size + n > limit) close();
+    cur.push(it);
+    if (!tables.includes(it.table)) tables.push(it.table);
+    size += n;
+  }
+  if (cur.length) close();
+  return files;
+}
+
+const PLAIN_NAME = /^[A-Za-z_][A-Za-z0-9_.]*$/;
+const NAME = "[A-Za-z_][A-Za-z0-9_.]*";
+/** Known message shapes of D1 and SQLite, each with the fixed words to print. A captured name is printed only if plain. */
+const D1_CAUSES = [
+  [new RegExp(`UNIQUE constraint failed: (${NAME}(?:, ?${NAME})*)`), (m) => `UNIQUE constraint failed: ${m[1].split(/, ?/).filter((n) => PLAIN_NAME.test(n)).join(", ")}`],
+  [new RegExp(`NOT NULL constraint failed: (${NAME})`), (m) => `NOT NULL constraint failed: ${m[1]}`],
+  [new RegExp(`CHECK constraint failed:? (${NAME})(?![\\w.(])`), (m) => `CHECK constraint failed: ${m[1]}`],
+  [/CHECK constraint failed/, () => "CHECK constraint failed"],
+  [/FOREIGN KEY constraint failed/, () => "FOREIGN KEY constraint failed"],
+  [/PRIMARY KEY must be unique/, () => "PRIMARY KEY must be unique"],
+  [/too many SQL variables/, () => "too many SQL variables"],
+  [/statement too long/i, () => "statement too long"],
+  [/SQLITE_TOOBIG/, () => "SQLITE_TOOBIG"],
+  [/SQLITE_BUSY/, () => "SQLITE_BUSY"],
+  [/D1_RESET_DO/, () => "D1_RESET_DO"],
+  [/timed out|timeout/i, () => "timed out"],
+  [/Network connection lost/i, () => "Network connection lost"],
+  [new RegExp(`no such table: (${NAME})`), (m) => `no such table: ${m[1]}`],
+  [new RegExp(`no such column: (${NAME})`), (m) => `no such column: ${m[1]}`],
+  [new RegExp(`table (${NAME}) has no column named (${NAME})`), (m) => `table ${m[1]} has no column named ${m[2]}`],
+  [/datatype mismatch/, () => "datatype mismatch"],
+];
+
+/**
+ * The cause of a failed D1 file for a public log (OPS-550). Only the earliest known message shape in the text is
+ * kept, as fixed words plus plain table and column names. Anything else, quoted values and emails included, is
+ * never printed: the answer is "unrecognized error (exit CODE, N characters)".
+ */
+export function d1Cause(text, exit = "unknown") {
+  const t = String(text ?? "").replace(/\u001b\[[0-9;]*[A-Za-z]/g, "").replace(/\s+/g, " ").trim();
+  let best = null;
+  for (const [re, say] of D1_CAUSES) {
+    const m = re.exec(t);
+    if (m && (!best || m.index < best.index)) best = { index: m.index, text: say(m) };
+  }
+  return best ? best.text : `unrecognized error (exit ${exit}, ${t.length} characters)`;
+}
+
+/** The R2 key of a file: the "media" bucket's keys as they are, every other bucket's with its name as a prefix.
+ *  The same rule as r2Key in src/lib/storage/provider.ts (OPS-465), so the site finds what this tool puts. */
+export function r2KeyOf(bucket, name) {
+  return bucket === MEDIA_BUCKET ? name : `${bucket}/${name}`;
+}
+
+const TYPES = {
+  ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp", ".avif": "image/avif",
+  ".gif": "image/gif", ".svg": "image/svg+xml", ".ico": "image/x-icon", ".pdf": "application/pdf",
+  ".mp4": "video/mp4", ".webm": "video/webm", ".json": "application/json", ".txt": "text/plain",
+}; // prettier-ignore
+export const contentTypeOf = (name) => TYPES[extname(name).toLowerCase()] ?? "application/octet-stream";
+
+/** The primary key of each row as one string, the way the SELECT in pkQuery builds it. */
+export const pkStrings = (rows, pk) => rows.map((r) => pk.map((c) => String(r[c])).join(SEP));
+
+/** A SELECT that gives every table's primary keys in one answer: columns t (table) and k (key). */
+export function pkQuery(tables) {
+  return tables
+    .map((t) => {
+      const pk = D1_SCHEMA[t].pk.map((c) => `CAST(${quoteId(c)} AS TEXT)`);
+      return `SELECT '${t}' AS t, ${pk.join(` || char(31) || `)} AS k FROM ${quoteId(t)}`;
+    })
+    .join(" UNION ALL ");
+}
+
+const checksumOfKeys = (keys) => short(sha256([...keys].sort().join("\n")));
+
+// ---- the run --------------------------------------------------------------------------------------------------
+
+/** How many times a read from R2 is tried, how long each try may take, and the waits before tries 2 to 4. */
+export const DOWNLOAD_TRIES = 4;
+export const DOWNLOAD_WAITS_MS = [15_000, 30_000, 60_000];
+export const ARCHIVE_TIMEOUT_MS = 8 * 60_000;
+export const OBJECT_TIMEOUT_MS = 2 * 60_000;
+
+/**
+ * Makes a piece of wrangler's output safe for a public log: ANSI codes gone, the key, each path segment of it,
+ * the file and folder paths, any path-like word, export stamps, the bucket names, long ids, emails and URLs replaced by [x], whitespace collapsed,
+ * at most the last 200 characters.
+ */
+export function scrubTail(text, { key = "", file = "", dir = "", buckets = [EXPORT_BUCKET, STAGING_BUCKET] } = {}) {
+  let t = String(text ?? "").replace(/\u001b\[[0-9;]*[A-Za-z]/g, "");
+  const names = [file, dir, key, ...buckets, ...String(key).split("/")].filter((n) => n && n.length >= 2);
+  for (const n of [...new Set(names)].sort((a, b) => b.length - a.length)) t = t.split(n).join("[x]");
+  t = t
+    .replace(/https?:\/\/\S+/gi, "[x]")
+    .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, "[x]")
+    .replace(/\b\d{8}T\d{6}Z\b/g, "[x]")
+    .replace(/[\w.@~-]*(?:\/[\w.@~-]+)+/g, "[x]")
+    .replace(/\b[A-Za-z0-9_-]{24,}\b/g, "[x]")
+    .replace(/\s+/g, " ")
+    .trim();
+  return t.slice(-200);
+}
+
+/**
+ * Reads one object of the export, with the time limit and the tries described at the top of this file.
+ * Returns the last answer of getObject (ok, denied, notFound). Stops at once on ok, denied or notFound.
+ * Each failed try prints "download try N of 4: exit CODE, TAIL" with nothing that names the object.
+ */
+export async function getWithRetry(deps, key, file, { name } = {}) {
+  const timeoutMs = String(name ?? key).endsWith(".tar.gz") ? ARCHIVE_TIMEOUT_MS : OBJECT_TIMEOUT_MS;
+  let r = { ok: false };
+  for (let n = 1; n <= DOWNLOAD_TRIES; n++) {
+    if (n > 1) await deps.sleep(DOWNLOAD_WAITS_MS[n - 2]);
+    r = await deps.getObject(key, file, { timeoutMs });
+    if (r.ok || r.denied || r.notFound) return r;
+    const tail = scrubTail(r.tail ?? "", { key, file, dir: deps.dir });
+    deps.log(`download try ${n} of ${DOWNLOAD_TRIES}: exit ${r.status ?? "unknown"}, ${tail || "no output"}`);
+  }
+  return { ...r, failedTries: DOWNLOAD_TRIES };
+}
+
+/**
+ * The whole run, with every outside call passed in so a test can fake them. deps:
+ *   getObject(key, file, { timeoutMs })  read an object of the export into a file -> { ok, denied, notFound, status, tail }
+ *   sleep(ms)               wait between two tries of a download
+ *   d1Query(sql)            run a SELECT                              -> { ok, denied, rows }
+ *   d1File(file)            run a SQL file                            -> { ok, denied, cause } (cause: d1Cause, only when it failed)
+ *   r2Put(key, file, type)  put into the staging bucket               -> { ok, denied }
+ *   r2Get(key, file)        read back from the staging bucket         -> { ok }
+ *   untar(file, dir)        unpack a tar.gz part                      -> { ok }
+ *   dir, now(), log(line)
+ * Returns { outcome: "dry run" | "complete" }.
+ */
+export async function run({ dryRun, target, deps }) {
+  const { d1Query, d1File, r2Put, r2Get, untar, dir, log } = deps;
+  if (target !== "staging" && target !== "local-fixture") throw new CopyError("refused: staging only");
+  const strict = target === "staging";
+  log(`target: ${target === "staging" ? `${STAGING_DB} and ${STAGING_BUCKET}` : "local fixture"}, ${dryRun ? "dry run" : "write run"}`);
+
+  // (a) the complete export: the pointer, then the manifest, then every file checked against the manifest
+  const fetchText = async (key, name) => {
+    const f = join(dir, "dl", name);
+    mkdirSync(dirname(f), { recursive: true });
+    const r = await getWithRetry(deps, key, f, { name });
+    if (!r.ok) throw new CopyError(r.denied ? "refused: the token may not read R2" : r.notFound ? "refused: no complete export" : `refused: download of ${name} failed after ${DOWNLOAD_TRIES} tries`);
+    return { file: f, text: readFileSync(f, "utf8") };
+  };
+  let pointer;
+  try {
+    pointer = JSON.parse((await fetchText("exports/latest-complete.json", "latest-complete.json")).text);
+  } catch (e) {
+    if (e instanceof CopyError) throw e;
+    throw new CopyError("refused: no complete export");
+  }
+  if (!/^\d{8}T\d{6}Z$/.test(pointer?.stamp ?? "")) throw new CopyError("refused: no complete export");
+  const prefix = `exports/${pointer.stamp}`;
+  let manifest;
+  try {
+    manifest = JSON.parse((await fetchText(`${prefix}/manifest.json`, "manifest.json")).text);
+  } catch (e) {
+    if (e instanceof CopyError) throw e;
+    throw new CopyError("refused: no complete export");
+  }
+  const items = manifest?.tables?.items;
+  if (!Array.isArray(items) || !items.length || manifest.tables.missingExpected?.length)
+    throw new CopyError("refused: no complete export");
+  for (const it of items) {
+    if (!D1_SCHEMA[it.name]) throw new CopyError(`refused: ${it.name} is not in the D1 schema`);
+    if (it.exported !== it.rows) throw new CopyError(`refused: ${it.name} was exported with ${it.exported} of ${it.rows} rows`);
+  }
+  if (strict) {
+    const have = new Set(items.map((i) => i.name));
+    const lacking = EXPECTED_TABLES.filter((t) => !have.has(t));
+    if (lacking.length) throw new CopyError(`refused: the export lacks ${lacking.length} expected table(s)`);
+  }
+  log(`export ${pointer.stamp}: ${items.length} tables, ${manifest.rows} rows, ${manifest.auth?.users ?? 0} users, ${(manifest.storage ?? []).reduce((n, s) => n + s.files, 0)} files`);
+
+  const sums = new Map((manifest.objects ?? []).map((o) => [o.name, o.sha256]));
+  const download = async (name) => {
+    const f = join(dir, "dl", name);
+    mkdirSync(dirname(f), { recursive: true });
+    const r = await getWithRetry(deps, `${prefix}/${name}`, f, { name });
+    if (!r.ok) {
+      if (r.denied) throw new CopyError("refused: the token may not read R2");
+      if (r.notFound) throw new CopyError(`refused: ${name} is missing from the export`);
+      throw new CopyError(`refused: download of ${name} failed after ${DOWNLOAD_TRIES} tries`);
+    }
+    if (!sums.has(name) || shaFile(f) !== sums.get(name)) throw new CopyError(`refused: checksum differs for ${name}`);
+    return f;
+  };
+
+  // (b) the staging D1 must hold the tables first
+  const names = loadOrder(items.map((i) => i.name));
+  const have = await d1Query(`SELECT name AS t FROM sqlite_master WHERE type = 'table'`);
+  if (!have.ok) throw new CopyError(have.denied ? "refused: the token may not edit D1" : "refused: staging D1 could not be read");
+  const present = new Set(have.rows.map((r) => r.t));
+  if (!present.has(AUTH_TABLE)) throw new CopyError("refused: staging D1 lacks the auth tables, apply 0002_auth.sql (OPS-457)");
+  const noTable = names.filter((t) => !present.has(t));
+  if (noTable.length) throw new CopyError(`refused: staging D1 lacks ${noTable.length} table(s), apply migrations/d1/0001_schema.sql`);
+
+  // (c) read everything into memory and turn it into statements before one byte is written
+  const data = new Map();
+  for (const it of items) {
+    const rows = JSON.parse(readFileSync(await download(it.file), "utf8"));
+    if (!Array.isArray(rows) || rows.length !== it.rows) throw new CopyError(`refused: ${it.name} holds ${rows?.length} rows, the manifest says ${it.rows}`);
+    data.set(it.name, rows);
+    log(`table ${it.name}: export ${rows.length}`);
+  }
+  const statements = [];
+  for (const t of names) for (const row of data.get(t)) statements.push({ table: t, sql: upsertStatement(t, row) });
+
+  const authFile = JSON.parse(readFileSync(await download(manifest.auth.file), "utf8"));
+  const auth = authRowsFromSupabase(authFile.users, deps.now());
+  const authStatements = auth.users.map((u) => ({ table: AUTH_TABLE, sql: upsertStatement(AUTH_TABLE, u) }));
+  log(`auth users: export ${authFile.users.length}, to load ${auth.users.length}, invites ${auth.needInvite.length}`);
+
+  const media = [];
+  for (const s of manifest.storage ?? []) {
+    if (!s.files) continue;
+    const index = JSON.parse(readFileSync(await download(s.index), "utf8"));
+    if (index.length !== s.files) throw new CopyError(`refused: the file index of ${s.bucket} holds ${index.length} files, the manifest says ${s.files}`);
+    const root = join(dir, "media", s.bucket);
+    mkdirSync(root, { recursive: true });
+    for (const part of s.parts) {
+      const f = await download(part);
+      if (!untar(f, root).ok) throw new CopyError(`refused: ${part} could not be unpacked`);
+    }
+    for (const e of index) {
+      const f = join(root, e.file);
+      if (!existsSync(f) || shaFile(f) !== e.sha256) throw new CopyError(`refused: a file of ${s.bucket} differs from its checksum`);
+      media.push({ key: r2KeyOf(s.bucket, e.name), file: f, sha256: e.sha256, type: contentTypeOf(e.name) });
+    }
+    log(`media ${s.bucket}: export ${index.length}, checksums equal`);
+  }
+  log(`checks done: ${statements.length} table rows, ${authStatements.length} users, ${media.length} files`);
+
+  if (dryRun) {
+    log(`dry run: would write ${statements.length} rows in ${names.length} tables, ${authStatements.length} users and ${media.length} files`);
+    log("dry run: nothing written");
+    return { outcome: "dry run" };
+  }
+
+  // (d) write: tables in key order, then the users, then the files
+  const files = [...packStatements(statements), ...packStatements(authStatements)];
+  let n = 0;
+  for (const file of files) {
+    const f = join(dir, `load-${++n}.sql`);
+    writeFileSync(f, file.sql);
+    const r = d1File(f);
+    rmSync(f, { force: true });
+    const where = `file ${n} of ${files.length}, tables: ${file.tables.join(", ")}`;
+    if (!r.ok) throw new CopyError(r.denied ? "refused: the token may not edit D1" : `the load failed (${where}): ${r.cause || "no cause given"}`);
+    log(`loaded file ${n} of ${files.length} (tables: ${file.tables.join(", ")})`);
+  }
+  log(`loaded ${n} SQL file(s)`);
+  for (const m of media) {
+    const p = r2Put(m.key, m.file, m.type);
+    if (!p.ok) throw new CopyError(p.denied ? "refused: the token may not write R2" : "a file could not be put into the staging bucket");
+  }
+
+  // (e) verify both sides: the keys of every row, not only the counts
+  const keysOf = new Map(names.map((t) => [t, pkStrings(data.get(t), D1_SCHEMA[t].pk)]));
+  const back = await d1Query(pkQuery(names));
+  if (!back.ok) throw new CopyError("verify failed: the staging tables could not be read back");
+  const got = new Map(names.map((t) => [t, []]));
+  for (const r of back.rows) got.get(r.t)?.push(String(r.k));
+  let bad = 0;
+  for (const t of names) {
+    const exp = keysOf.get(t);
+    const d1 = got.get(t);
+    const match = exp.length === d1.length && checksumOfKeys(exp) === checksumOfKeys(d1);
+    if (!match) bad++;
+    log(`table ${t}: export ${exp.length}, d1 ${d1.length}, match ${match ? "yes" : "no"}`);
+  }
+  const usersBack = await d1Query(`SELECT CAST(id AS TEXT) AS k FROM ${AUTH_TABLE}`);
+  const wantUsers = auth.users.map((u) => u.id);
+  const usersMatch = usersBack.ok && wantUsers.every((id) => usersBack.rows.some((r) => String(r.k) === id));
+  if (!usersMatch) bad++;
+  log(`auth users: export ${authFile.users.length}, d1 ${usersBack.ok ? usersBack.rows.length : "unreadable"}, invites ${auth.needInvite.length}`);
+
+  let filesEqual = 0;
+  for (const m of media) {
+    const f = join(dir, "readback.bin");
+    rmSync(f, { force: true });
+    if (r2Get(m.key, f).ok && existsSync(f) && shaFile(f) === m.sha256) filesEqual++;
+  }
+  const mediaMatch = filesEqual === media.length;
+  if (!mediaMatch) bad++;
+  log(`media: export ${media.length}, r2 ${filesEqual}, match ${mediaMatch ? "yes" : "no"}`);
+
+  if (bad) throw new CopyError(`verify failed: ${bad} check(s) did not match`);
+  if (!strict) log(`copy fixture: ${names.length} tables match, ${auth.users.length} users, ${media.length} files`);
+  log("copy complete");
+  return { outcome: "complete" };
+}
+
+// ---- the real calls -------------------------------------------------------------------------------------------
+
+const DENIED = /\b403\b|not authorized|authentication error|permission|10000\b|10042\b/i;
+/** Wrangler's words for an object that is not there (only these make a download "missing"). */
+const NOT_FOUND = /\b404\b|NoSuchKey|does not exist|not found/i;
+
+const OUTPUT_KEEP = 1024 * 1024;
+const groupAlive = (pid) => {
+  try {
+    process.kill(-pid, 0);
+    return true;
+  } catch (err) {
+    return err.code === "EPERM";
+  }
+};
+
+/**
+ * Runs a command with a time limit and answers like spawnSync ({ status, signal, stdout, stderr, error }).
+ * The command runs in its own process group, so a wrapper such as `pnpm exec` and the wrangler it starts are one
+ * group. On timeout the whole group gets SIGKILL (on Windows, taskkill /T kills the tree), and the answer comes only
+ * once every process of the group is gone: nothing of a timed-out try can still write a file when the next try starts.
+ */
+export function runKillable(cmd, args, { env = process.env, timeoutMs, groupGoneWithinMs = 10_000 } = {}) {
+  const win = process.platform === "win32";
+  return new Promise((resolve) => {
+    let stdout = "";
+    let stderr = "";
+    let timedOut = false;
+    let spawnError;
+    const child = spawn(cmd, args, { env, detached: !win, stdio: ["ignore", "pipe", "pipe"] });
+    child.stdout.setEncoding("utf8").on("data", (d) => (stdout = (stdout + d).slice(-OUTPUT_KEEP)));
+    child.stderr.setEncoding("utf8").on("data", (d) => (stderr = (stderr + d).slice(-OUTPUT_KEEP)));
+    const killTree = () => {
+      if (!child.pid) return;
+      if (win) spawnSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], { stdio: "ignore" });
+      else
+        try {
+          process.kill(-child.pid, "SIGKILL");
+        } catch {
+          // the group is already gone
+        }
+    };
+    const timer = timeoutMs
+      ? setTimeout(() => {
+          timedOut = true;
+          killTree();
+        }, timeoutMs)
+      : undefined;
+    child.on("error", (err) => (spawnError = err));
+    child.on("close", async (status, signal) => {
+      clearTimeout(timer);
+      if (timedOut && !win && child.pid) {
+        // "close" means the pipes are shut; a process that let go of them could still be alive, so wait for the group.
+        const until = Date.now() + groupGoneWithinMs;
+        while (groupAlive(child.pid) && Date.now() < until) await new Promise((r) => setTimeout(r, 25));
+      }
+      const error = timedOut ? Object.assign(new Error("timed out"), { code: "ETIMEDOUT" }) : spawnError;
+      resolve({ status: timedOut ? null : status, signal, stdout, stderr, error });
+    });
+  });
+}
+
+/**
+ * Build the wrangler calls. The token travels in the environment, never in argv.
+ * `wrangler` is the command that starts wrangler; a test passes a stand-in.
+ */
+export function realDeps(dir, target, env = process.env, { wrangler = ["pnpm", "exec", "wrangler"] } = {}) {
+  const local = target === "local-fixture";
+  const state = join(process.cwd(), ".wrangler", "state-copy");
+  const [wrCmd, ...wrPre] = wrangler;
+  const wr = (args, options = {}) =>
+    spawnSync(wrCmd, [...wrPre, ...args], { encoding: "utf8", maxBuffer: 256 * 1024 * 1024, env, ...options });
+  const d1Args = local
+    ? ["d1", "execute", "DB", "--local", "--persist-to", state, "--config", "cloudflare/wrangler.d1-ci.jsonc"]
+    : ["d1", "execute", STAGING_DB, "--remote"];
+  const r2Args = local ? ["--local", "--persist-to", state] : ["--remote"];
+  const bucket = STAGING_BUCKET;
+  const fixtureDir = env.FIXTURE_EXPORT_DIR;
+  const parseRows = (stdout) => {
+    const at = stdout.search(/^\[\s*\{/m);
+    if (at < 0) return [];
+    const parsed = JSON.parse(stdout.slice(at));
+    return parsed.flatMap((p) => p.results ?? []);
+  };
+  return {
+    dir,
+    now: () => new Date(),
+    log: (l) => console.log(l),
+    sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+    getObject: async (key, file, { timeoutMs = OBJECT_TIMEOUT_MS } = {}) => {
+      if (local) {
+        const src = join(fixtureDir ?? "", key);
+        if (!fixtureDir || !existsSync(src)) return { ok: false, notFound: true };
+        writeFileSync(file, readFileSync(src));
+        return { ok: true };
+      }
+      rmSync(file, { force: true }); // a half-written file of an earlier try is never kept
+      const r = await runKillable(wrCmd, [...wrPre, "r2", "object", "get", `${EXPORT_BUCKET}/${key}`, "--file", file, "--remote"], {
+        env,
+        timeoutMs,
+      });
+      if (r.error?.code === "ETIMEDOUT") rmSync(file, { force: true }); // the group is gone, so what it left is dropped
+      const out = `${r.stdout}\n${r.stderr}`;
+      const denied = DENIED.test(out);
+      const timedOut = r.error?.code === "ETIMEDOUT";
+      const ok = r.status === 0 && existsSync(file);
+      const status = timedOut ? "timeout" : (r.status ?? r.signal ?? "unknown");
+      const notFound = !ok && !denied && !timedOut && NOT_FOUND.test(out);
+      return { ok, denied, notFound, status, tail: ok ? "" : scrubTail(r.stderr || r.stdout || String(r.error?.message ?? ""), { key, file, dir }) };
+    },
+    d1Query: (sql) => {
+      const r = wr([...d1Args, "--command", sql, "--json"]);
+      if (r.status !== 0) return { ok: false, denied: DENIED.test(`${r.stdout}\n${r.stderr}`) };
+      try {
+        return { ok: true, rows: parseRows(r.stdout) };
+      } catch {
+        return { ok: false };
+      }
+    },
+    d1File: (file) => {
+      const r = wr([...d1Args, "--file", file, "--json"]);
+      const out = `${r.stdout}\n${r.stderr}`;
+      return { ok: r.status === 0, denied: DENIED.test(out), cause: r.status === 0 ? "" : d1Cause(out, r.status ?? r.signal ?? "unknown") };
+    },
+    r2Put: (key, file, type) => {
+      const r = wr(["r2", "object", "put", `${bucket}/${key}`, "--file", file, "--content-type", type, ...r2Args]);
+      return { ok: r.status === 0, denied: DENIED.test(`${r.stdout}\n${r.stderr}`) };
+    },
+    r2Get: (key, file) => {
+      const r = wr(["r2", "object", "get", `${bucket}/${key}`, "--file", file, ...r2Args]);
+      return { ok: r.status === 0 };
+    },
+    untar: (file, to) => ({ ok: spawnSync("tar", ["-xzf", file, "-C", to]).status === 0 }),
+  };
+}
+
+async function main() {
+  const target = process.env.COPY_TARGET || "staging";
+  const dryRun = (process.env.DRY_RUN ?? "true") !== "false";
+  if (target === "staging")
+    for (const v of ["CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID"])
+      if (!process.env[v]) throw new CopyError(`refused: ${v} is not set`);
+  if (target !== "staging" && target !== "local-fixture") throw new CopyError("refused: staging only");
+  const dir = mkdtempSync(join(tmpdir(), "staging-copy-"));
+  try {
+    await run({ dryRun, target, deps: realDeps(dir, target) });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().catch((err) => {
+    // Our own messages only; any other error can quote a host, a key or a row.
+    const msg = err instanceof CopyError ? err.message : `failed (${typeof err?.code === "string" ? err.code : "no code"})`;
+    console.error(`staging-copy ${msg}`);
+    process.exit(1);
+  });
+}

@@ -4,7 +4,7 @@ import { revalidatePath } from "next/cache";
 
 import { requireEditor } from "@/lib/auth/require-admin";
 import { logAudit } from "@/lib/audit";
-import { getServiceSupabase } from "@/lib/supabase/admin";
+import { getMediaStore, MEDIA_BUCKET } from "@/lib/storage/provider";
 
 const ALLOWED = new Set([
   "image/png",
@@ -15,7 +15,7 @@ const ALLOWED = new Set([
   "image/svg+xml",
 ]);
 const MAX_BYTES = 10 * 1024 * 1024;
-const BUCKET = "media";
+const BUCKET = MEDIA_BUCKET;
 
 export type UploadResult =
   | { ok: true; url: string; name: string }
@@ -38,7 +38,7 @@ export async function uploadMedia(formData: FormData): Promise<UploadResult> {
     return { ok: false, error: "Max file size is 10 MB." };
   }
 
-  const supabase = getServiceSupabase();
+  const store = getMediaStore();
   const safe =
     file.name
       .toLowerCase()
@@ -47,12 +47,12 @@ export async function uploadMedia(formData: FormData): Promise<UploadResult> {
       .slice(0, 80) || "file";
   const key = `${Date.now()}-${safe}`;
 
-  const { error } = await supabase.storage
-    .from(BUCKET)
-    .upload(key, file, { contentType: file.type, upsert: false });
-  if (error) return { ok: false, error: error.message };
+  const { error } = await store.put(BUCKET, key, file, file.type, {
+    upsert: false,
+  });
+  if (error) return { ok: false, error };
 
-  const url = supabase.storage.from(BUCKET).getPublicUrl(key).data.publicUrl;
+  const url = store.publicUrl(BUCKET, key);
   logAudit({
     actor_id: user.id,
     entity: "media",
@@ -74,27 +74,28 @@ export async function removeDuplicateMedia(): Promise<
   { ok: true; removed: number } | { ok: false; error: string }
 > {
   const { user } = await requireEditor();
-  const supabase = getServiceSupabase();
+  const store = getMediaStore();
 
-  const { data: items, error } = await supabase.storage
-    .from(BUCKET)
-    .list("", { limit: 1000, sortBy: { column: "created_at", order: "asc" } });
-  if (error) return { ok: false, error: error.message };
+  const { files: items, error } = await store.list(BUCKET, {
+    limit: 1000,
+    offset: 0,
+    order: "oldest",
+  });
+  if (error) return { ok: false, error };
 
   const seen = new Set<string>();
   const dupes: string[] = [];
-  for (const it of items ?? []) {
-    const meta = (it.metadata ?? {}) as { eTag?: string; size?: number };
-    if (!meta.eTag && meta.size == null) continue; // skip folders/odd rows
-    const sig = `${meta.eTag ?? ""}:${meta.size ?? ""}`;
+  for (const it of items) {
+    if (!it.etag && it.size == null) continue; // skip folders/odd rows
+    const sig = `${it.etag ?? ""}:${it.size ?? ""}`;
     if (seen.has(sig)) dupes.push(it.name);
     else seen.add(sig);
   }
 
   if (dupes.length === 0) return { ok: true, removed: 0 };
 
-  const { error: rmErr } = await supabase.storage.from(BUCKET).remove(dupes);
-  if (rmErr) return { ok: false, error: rmErr.message };
+  const { error: rmErr } = await store.remove(BUCKET, dupes);
+  if (rmErr) return { ok: false, error: rmErr };
 
   logAudit({
     actor_id: user.id,
@@ -191,15 +192,13 @@ export async function importMediaFromUrl(
       .slice(0, 80) || "image";
   const key = base.includes(".") ? base : `${base}.${ext}`;
 
-  const supabase = getServiceSupabase();
+  const store = getMediaStore();
   // upsert so re-importing under the same name replaces (lets us swap an image
   // without churning its referenced object key).
-  const { error } = await supabase.storage
-    .from(BUCKET)
-    .upload(key, buf, { contentType: type, upsert: true });
-  if (error) return { ok: false, error: error.message };
+  const { error } = await store.put(BUCKET, key, buf, type, { upsert: true });
+  if (error) return { ok: false, error };
 
-  const url = supabase.storage.from(BUCKET).getPublicUrl(key).data.publicUrl;
+  const url = store.publicUrl(BUCKET, key);
   logAudit({
     actor_id: user.id,
     entity: "media",
@@ -219,9 +218,8 @@ export async function deleteMedia(
   const name = String(formData.get("name") ?? "");
   if (!name) return { ok: false, error: "Invalid file." };
 
-  const supabase = getServiceSupabase();
-  const { error } = await supabase.storage.from(BUCKET).remove([name]);
-  if (error) return { ok: false, error: error.message };
+  const { error } = await getMediaStore().remove(BUCKET, [name]);
+  if (error) return { ok: false, error };
 
   logAudit({
     actor_id: user.id,

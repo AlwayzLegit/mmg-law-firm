@@ -1,3 +1,4 @@
+import { resolveMediaUrl, resolveMediaUrlsInText } from "@/lib/media";
 import { getStaticSupabase, isSupabaseConfigured } from "@/lib/supabase/server";
 
 export type BlogPostSummary = {
@@ -38,7 +39,10 @@ export async function getPublishedPosts(
     if (strict) throw new Error("Cannot load blog posts for sitemap");
     return [];
   }
-  return (data ?? []) as BlogPostSummary[];
+  return ((data ?? []) as BlogPostSummary[]).map((p) => ({
+    ...p,
+    hero_image_url: resolveMediaUrl(p.hero_image_url),
+  }));
 }
 
 export async function getPostBySlug(slug: string): Promise<BlogPostRow | null> {
@@ -57,7 +61,13 @@ export async function getPostBySlug(slug: string): Promise<BlogPostRow | null> {
     console.warn("[queries] blog post:", error.message);
     return null;
   }
-  return (data as BlogPostRow) ?? null;
+  if (!data) return null;
+  const post = data as BlogPostRow;
+  return {
+    ...post,
+    hero_image_url: resolveMediaUrl(post.hero_image_url),
+    body_md: resolveMediaUrlsInText(post.body_md),
+  };
 }
 
 /** source_path → destination from the admin `redirects` table (public read). */

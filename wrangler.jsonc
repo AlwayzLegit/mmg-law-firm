@@ -18,7 +18,10 @@
     {
       "binding": "WORKER_SELF_REFERENCE",
       "service": "mmg-law-firm"
-    }
+    },
+    // OPS-372: the Crew's shared intake Worker, entrypoint MmgLawIntake. The site sends one
+    // pointer per enquiry to the Leads board through it and holds no key (see src/lib/leads/pointer.ts).
+    { "binding": "LEADS", "service": "crew-intake", "entrypoint": "MmgLawIntake" }
   ],
   // Cloudflare Images binding: with it, OpenNext resizes/encodes /_next/image
   // requests (AVIF/WebP at the requested width). Without it the original file
@@ -45,8 +48,15 @@
   "triggers": {
     "crons": ["0 14 * * 1", "0 15 * * 1-5", "*/15 * * * *", "0 * * * *", "7,22,37,52 * * * *"]
   },
+  // OPS-394: cap OpenNext's background page refreshes so a crawler cannot turn
+  // thousands of stale pages into a flood of database reads. At most 2 queue
+  // shards x 2 refreshes at once = 4 (OpenNext default: 10 x 5 = 50), and 2
+  // retries per failed refresh (default 6). Raising them is the way back.
   "vars": {
-    "NEXT_PUBLIC_SITE_URL": "https://www.mmg-lawfirm.com"
+    "NEXT_PUBLIC_SITE_URL": "https://www.mmg-lawfirm.com",
+    "MAX_REVALIDATE_CONCURRENCY": "2",
+    "NEXT_CACHE_DO_QUEUE_MAX_REVALIDATION": "2",
+    "NEXT_CACHE_DO_QUEUE_MAX_RETRIES": "2"
   },
   // No routes: the public hostnames belong to the front Worker
   // (wrangler.front.jsonc), which calls this one through a service binding.
@@ -72,7 +82,8 @@
         {
           "binding": "WORKER_SELF_REFERENCE",
           "service": "mmg-law-firm-staging"
-        }
+        },
+        { "binding": "LEADS", "service": "crew-intake", "entrypoint": "MmgLawIntake" }
       ],
       "images": { "binding": "IMAGES" },
       "r2_buckets": [
@@ -92,8 +103,15 @@
       // staging front Worker (wrangler.front.jsonc).
       "routes": [],
       "workers_dev": true,
+      // Same refresh caps as production (OPS-394); a test keeps them equal.
       "vars": {
-        "NEXT_PUBLIC_SITE_URL": "https://staging.mmg-lawfirm.com"
+        "NEXT_PUBLIC_SITE_URL": "https://staging.mmg-lawfirm.com",
+        "MAX_REVALIDATE_CONCURRENCY": "2",
+        "NEXT_CACHE_DO_QUEUE_MAX_REVALIDATION": "2",
+        "NEXT_CACHE_DO_QUEUE_MAX_RETRIES": "2",
+        // OPS-372: staging only. Marks every pointer a rehearsal on the Leads board and turns on
+        // POST /api/cron/lead-pointer-selftest (404 everywhere else).
+        "LEADS_REHEARSAL": "1"
       },
       "observability": { "enabled": true }
     }
