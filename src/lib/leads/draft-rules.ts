@@ -47,9 +47,22 @@ const PHONE_RE = /\+?\d[\d\s().-]{6,}\d/g;
 const ISO_DATE_RE =
   /(\b(?:19|20)\d{2}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])\b)/;
 
+/**
+ * Writes the look-alikes of a phone number separator the way PHONE_RE reads them: full-width digits
+ * and letters (NFKC), the Unicode hyphens, dashes and minus signs, and a slash, underscore or dot
+ * of any kind between digits all become "-". Without it 818/555/0199 or a number typed with
+ * non-breaking hyphens would slip past the scrub and the output check (Codex review of #276).
+ */
+export function normalizeSeparators(text: string): string {
+  return text
+    .normalize("NFKC")
+    .replace(/[\u2010-\u2015\u2212\uFE58\uFE63\uFF0D]/g, "-")
+    .replace(/(?<=\d)[/_\u00b7\u2022](?=\d)/g, "-");
+}
+
 /** Takes an email address or a phone number out of a text, whatever field it came from. Dates stay. */
 export function scrub(text: string): string {
-  return text
+  return normalizeSeparators(text)
     .replace(EMAIL_RE, "[email]")
     .split(ISO_DATE_RE)
     .map((part, i) => (i % 2 === 1 ? part : part.replace(PHONE_RE, "[phone]")))
@@ -137,7 +150,10 @@ const RULE_CHECKS: { reason: string; test: (t: string) => boolean }[] = [
         t,
       ),
   },
-  { reason: "email address", test: (t) => new RegExp(EMAIL_RE.source).test(t) },
+  {
+    reason: "email address",
+    test: (t) => new RegExp(EMAIL_RE.source).test(normalizeSeparators(t)),
+  },
   {
     // Only the firm's own number may appear; any other run of digits that looks like a phone number is refused.
     reason: "phone number",
@@ -146,8 +162,9 @@ const RULE_CHECKS: { reason: string; test: (t: string) => boolean }[] = [
         s.replace(/\D/g, "").replace(/^1(?=\d{10}$)/, "");
       const own = digits(FIRM.phone);
       const found =
-        t.replace(ISO_DATE_RE, " ").match(new RegExp(PHONE_RE.source, "g")) ??
-        [];
+        normalizeSeparators(t)
+          .replace(ISO_DATE_RE, " ")
+          .match(new RegExp(PHONE_RE.source, "g")) ?? [];
       return found.some((m) => digits(m) !== own);
     },
   },

@@ -26,13 +26,13 @@ export const dynamic = "force-dynamic";
  * print "reply draft selftest: ok page [id], [n] characters". It has its own cap of 3 an hour.
  * Any other or missing body keeps the pointer case above. Nothing is ever sent to a visitor.
  */
-export async function POST(request?: Request) {
+export async function POST(request: Request) {
   const deps = realDeps();
   if (!deps.rehearsal) return new NextResponse(null, { status: 404 });
 
   let kase: "pointer" | "reply-draft" = "pointer";
   try {
-    const body: unknown = request ? await request.json() : null;
+    const body: unknown = await request.json();
     if (
       body &&
       typeof body === "object" &&

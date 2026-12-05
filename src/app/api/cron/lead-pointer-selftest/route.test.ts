@@ -21,6 +21,15 @@ vi.mock("@/lib/rate-limit", () => ({ checkRateLimit: mocks.rate }));
 import { POST } from "./route";
 import * as routeModule from "./route";
 
+// POST takes the request (the route reads an optional JSON body); a bare POST has none.
+const plain = () =>
+  new Request(
+    "https://staging.mmg-lawfirm.com/api/cron/lead-pointer-selftest",
+    {
+      method: "POST",
+    },
+  );
+
 function deps(
   createLead: (input: unknown) => Promise<unknown>,
   rehearsal = true,
@@ -38,7 +47,7 @@ afterEach(() => vi.clearAllMocks());
 describe("POST /api/cron/lead-pointer-selftest", () => {
   it("answers 404 where LEADS_REHEARSAL is not on (production)", async () => {
     mocks.deps.mockReturnValue(deps(vi.fn(), false));
-    const res = await POST();
+    const res = await POST(plain());
     expect(res.status).toBe(404);
   });
 
@@ -46,7 +55,7 @@ describe("POST /api/cron/lead-pointer-selftest", () => {
     const createLead = vi.fn(async () => ({ ok: true, pageId: "page-9" }));
     mocks.deps.mockReturnValue(deps(createLead));
     mocks.rate.mockResolvedValue({ allowed: true });
-    const res = await POST();
+    const res = await POST(plain());
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ ok: true, pageId: "page-9" });
     expect(createLead).toHaveBeenCalledTimes(1);
@@ -65,16 +74,16 @@ describe("POST /api/cron/lead-pointer-selftest", () => {
   it("answers 429 over three an hour, 503 with no binding, 502 on a refusal or a throw", async () => {
     mocks.deps.mockReturnValue(deps(vi.fn()));
     mocks.rate.mockResolvedValue({ allowed: false });
-    expect((await POST()).status).toBe(429);
+    expect((await POST(plain())).status).toBe(429);
 
     mocks.rate.mockResolvedValue({ allowed: true });
     mocks.deps.mockReturnValue({ ...deps(vi.fn()), binding: null });
-    expect((await POST()).status).toBe(503);
+    expect((await POST(plain())).status).toBe(503);
 
     mocks.deps.mockReturnValue(
       deps(vi.fn(async () => ({ ok: false, reason: "bad" }))),
     );
-    const refused = await POST();
+    const refused = await POST(plain());
     expect(refused.status).toBe(502);
     expect(await refused.json()).toEqual({ ok: false, reason: "bad" });
 
@@ -85,7 +94,7 @@ describe("POST /api/cron/lead-pointer-selftest", () => {
         }),
       ),
     );
-    expect((await POST()).status).toBe(502);
+    expect((await POST(plain())).status).toBe(502);
   });
 
   it("exports POST and route config only (no GET: other methods answer 405)", () => {
@@ -161,7 +170,7 @@ describe("POST /api/cron/lead-pointer-selftest", () => {
       mocks.deps.mockReturnValue(deps(createLead));
       for (const body of [undefined, { case: "other" }, "x"]) {
         const res = await POST(
-          body === undefined ? undefined : draftRequest(body),
+          body === undefined ? plain() : draftRequest(body),
         );
         expect(await res.json()).toEqual({ ok: true, pageId: "page-9" });
       }

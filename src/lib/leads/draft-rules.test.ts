@@ -86,6 +86,15 @@ describe("the facts that go to the model", () => {
     // a calendar date is information the draft may use: it stays
     expect(facts).toContain("2026-11-02");
   });
+  it("takes out phone numbers written with other separators or full-width digits (Codex review of #276)", () => {
+    const facts = buildDraftFacts({
+      fullName: "Ana Lopez",
+      description:
+        "Call 818/555/0199 or 818\u2011555\u20110198 or 818\u2013555\u20130197 or 818_555_0196 or \uFF11\uFF18\uFF11\uFF18\uFF15\uFF15\uFF15\uFF10\uFF11\uFF19\uFF15 or 818\u00a0555\u00a00194",
+    });
+    expect(facts).not.toMatch(/555|0199|0198|0197|0196|0195|0194/);
+    expect(facts.match(/\[phone\]/g)).toHaveLength(6);
+  });
   it("uses the first name only and shows slugs as words", () => {
     const facts = buildDraftFacts({
       fullName: "Mihran Ghazaryan",
@@ -133,6 +142,12 @@ describe("the fixed check refuses a draft that breaks a rule", () => {
     ["a deadline", "The statute of limitations is two years.", "deadline"],
     ["an email address", "Write to someone@example.test.", "email address"],
     ["another phone number", "Call 213-555-0100 now.", "phone number"],
+    ["a phone number with slashes", "Call 213/555/0100 now.", "phone number"],
+    [
+      "a phone number with non-breaking hyphens",
+      "Call 213\u2011555\u20110100 now.",
+      "phone number",
+    ],
   ])("refuses %s", (_label, text, reason) => {
     expect(draftViolation(text)).toBe(reason);
   });
