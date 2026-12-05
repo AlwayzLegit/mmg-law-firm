@@ -7,7 +7,7 @@ import { SectionEyebrow } from "./section-eyebrow";
 // Generic, non-attorney California courthouse scene — reinforces the
 // litigation/"courtroom appearance" message without implying a specific
 // person. (We do not present synthetic likenesses as the attorney.)
-const IMG_PATH = mediaUrl("loc-courthouse.webp");
+const imgPath = () => mediaUrl("loc-courthouse.webp");
 
 /**
  * Editorial "How we work" band — a paired image + copy block that sits
@@ -30,7 +30,7 @@ export function HowWeWork({ className }: { className?: string }) {
             />
             <div className="border-border relative aspect-[4/3] w-full overflow-hidden rounded-2xl border">
               <Image
-                src={IMG_PATH}
+                src={imgPath()}
                 alt="California courthouse where MMG Law Firm represents injured clients"
                 fill
                 className="object-cover"
