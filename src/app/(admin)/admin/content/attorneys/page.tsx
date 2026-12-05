@@ -1,5 +1,6 @@
 import Link from "next/link";
 
+import { resolveMediaUrl } from "@/lib/media";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { getServerSupabase } from "@/lib/supabase/server";
 
@@ -66,7 +67,7 @@ export default async function ContentAttorneysAdmin() {
                   >
                     <div className="flex min-w-0 items-center gap-3">
                       <Avatar
-                        src={p.headshot_url}
+                        src={resolveMediaUrl(p.headshot_url)}
                         name={p.full_name}
                       />
                       <div className="min-w-0">

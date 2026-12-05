@@ -399,8 +399,63 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
 
+      # OPS-399: proves the replay of held enquiries answers (src/lib/leads/replay-held.ts).
+      # Staging: two made-up objects under held-leads/selftest/replay/ (one valid,
+      # one without a phone) are read by the route in selftest mode, which lists,
+      # reads and checks and inserts nothing, then both are deleted.
+      # Production: a dry round, which inserts and deletes nothing and prints the
+      # counts (a held enquiry is never printed). Skipped when only the front
+      # Worker is deployed (the app is not).
+      - name: Smoke held replay
+        if: ${{ !inputs.front_only }}
+        run: |
+          call() { curl -s --max-time 60 -X POST -H "authorization: Bearer $CRON_SECRET" -w '\n%{http_code}' "$SITE_URL/api/cron/replay-held-leads$1"; }
+          not_proved() {
+            health=$(curl -s --max-time 20 "$SITE_URL/api/health" || true)
+            echo "$health" | jq -e '(.failing // []) | index("database")' >/dev/null 2>&1
+          }
+          if [ "${{ inputs.target }}" = staging ]; then
+            for n in 1 2; do
+              if [ "$n" = 1 ]; then
+                echo '{"v":1,"receivedAt":"2026-01-01T00:00:00.000Z","reason":"db-insert-failed","lead":{"full_name":"Crew Replay Selftest","phone":"+12025550123","consent_contact":true,"preferred_contact":"phone"},"consent":{"ip":"203.0.113.9","userAgent":"selftest"}}' > "replay-$n.json"
+              else
+                echo '{"v":1,"receivedAt":"2026-01-01T00:00:00.000Z","reason":"db-insert-failed","lead":{"full_name":"Crew Replay Selftest","consent_contact":true},"consent":{"ip":"203.0.113.9","userAgent":"selftest"}}' > "replay-$n.json"
+              fi
+              pnpm exec wrangler r2 object put "$BUCKET/held-leads/selftest/replay/crew-selftest-$n.json" --remote --file "replay-$n.json" --content-type application/json
+            done
+            res=$(call "?selftest=1" || true)
+            status=$(echo "$res" | tail -1); body=$(echo "$res" | head -n -1)
+            for n in 1 2; do
+              pnpm exec wrangler r2 object delete "$BUCKET/held-leads/selftest/replay/crew-selftest-$n.json" --remote || true
+            done
+            rm -f replay-1.json replay-2.json
+            echo "replay selftest: deleted"
+            if [ "$status" = 200 ] && [ "$(echo "$body" | jq -r '.listed')" = 2 ] && [ "$(echo "$body" | jq -r '.valid')" = 1 ] && [ "$(echo "$body" | jq -r '.invalid')" = 1 ]; then
+              echo "replay selftest: listed 2, valid 1, invalid 1, would insert $(echo "$body" | jq -r '.wouldInsert')"
+            elif { [ "${status:-000}" = 000 ] || [ "$status" = 500 ]; } && not_proved; then
+              echo "replay: not proved, /api/health names the database as failing"
+            else
+              echo "::error::replay selftest: status ${status:-none}, counts not as expected"; exit 1
+            fi
+          else
+            res=$(call "?dry=1" || true)
+            status=$(echo "$res" | tail -1); body=$(echo "$res" | head -n -1)
+            if [ "$status" = 200 ]; then
+              echo "replay dry: listed $(echo "$body" | jq -r '.listed'), valid $(echo "$body" | jq -r '.valid'), duplicate $(echo "$body" | jq -r '.duplicate'), invalid $(echo "$body" | jq -r '.invalid'), test $(echo "$body" | jq -r '.test')"
+            elif { [ "${status:-000}" = 000 ] || [ "$status" = 500 ]; } && not_proved; then
+              echo "replay: not proved, /api/health names the database as failing"
+            else
+              echo "::error::replay dry round: status ${status:-none}"; exit 1
+            fi
+          fi
+        env:
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
   # Reads the live site from outside after the deploy (black box, GET only,
-  # no secret, no environment). The caller's production job needs this job of
+  # no secret, no environment; the one POST is stopped by Turnstile before any
+  # insert, OPS-410). The caller's production job needs this job of
   # staging, so a red check here keeps production from starting.
   check:
     needs: deploy
@@ -428,3 +483,37 @@ jobs:
           # probe leaves out /api/health, which fails for the database.
           if [ "$FRONT_ONLY" = true ]; then export PROBE_SKIP_HEALTH=1; fi
           node scripts/health/probe.mjs --base "$base" --with-health --attempts 3 --wait 20
+
+      # OPS-410: the call and text consent box is optional. One POST with the box
+      # unticked and a token Turnstile refuses: the app must answer 400 without a
+      # consent issue. The bad token stops it before any insert, so nothing is stored.
+      - name: Smoke consent optional
+        if: ${{ inputs.fail_check != true }}
+        run: |
+          # While the database is down, or on a front-only recovery deploy, the front
+          # Worker holds a POST for 15 s and answers 200 persisted false (OPS-398), and
+          # that would leave a synthetic held enquiry. So the POST is sent only when the
+          # app is healthy; otherwise the step says "not proved" and sends nothing.
+          if [ "$FRONT_ONLY" = true ]; then
+            echo "consent optional: not proved, front-only deploy"; exit 0
+          fi
+          health=$(curl -s --max-time 20 "$SITE_URL/api/health" || true)
+          if echo "$health" | jq -e '(.failing // []) | index("database")' >/dev/null 2>&1; then
+            echo "consent optional: not proved, database failing"; exit 0
+          fi
+          code=""
+          for attempt in 1 2 3; do
+            code=$(curl -s -o body.txt -w "%{http_code}" --max-time 25 -X POST -H "content-type: application/json" \
+              --data '{"full_name":"Crew Consent Check","phone":"+12135550123","consent_contact":false,"turnstileToken":"crew-consent-check-not-valid"}' \
+              "$SITE_URL/api/leads" || true)
+            [ "$code" = 400 ] && break
+            echo "attempt $attempt: status ${code:-none}"; sleep 5
+          done
+          if [ "$code" = 400 ] && jq -e '(.issues.consent_contact // null) == null' body.txt >/dev/null 2>&1; then
+            echo "consent optional: status 400, error $(jq -r '.error // "none"' body.txt), consent issue absent"
+          elif [ "$code" = 400 ]; then
+            echo "::error::the app still answers a consent issue for an unticked box"; rm -f body.txt; exit 1
+          else
+            echo "::error::POST /api/leads with an unticked consent box did not answer 400 (status ${code:-none})"; rm -f body.txt; exit 1
+          fi
+          rm -f body.txt

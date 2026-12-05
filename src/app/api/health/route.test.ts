@@ -9,7 +9,9 @@ const mocks = vi.hoisted(() => ({
   select: vi.fn(),
   eq: vi.fn(),
   limit: vi.fn(),
+  heldBucket: vi.fn(),
 }));
+vi.mock("@/lib/leads/held-bucket", () => ({ getHeldBucket: mocks.heldBucket }));
 vi.mock("@/lib/supabase/server", () => ({
   isSupabaseConfigured: mocks.configured,
   getStaticSupabase: () => ({ from: mocks.from, rpc: mocks.rpc }),
@@ -24,12 +26,14 @@ import * as routeModule from "./route";
 import { DATABASE_TIMEOUT_MS } from "@/lib/health";
 
 const { GET } = routeModule;
-// Seven keys since OPS-21: the five of OPS-27 and two server-error counts.
-const SEVEN_KEYS = [
+// Eight keys since OPS-399: the five of OPS-27, two server-error counts (OPS-21)
+// and the number of held enquiries.
+const EIGHT_KEYS = [
   "env",
   "errors24h",
   "errors3h",
   "failing",
+  "heldLeads",
   "ok",
   "status",
   "timestamp",
@@ -38,6 +42,9 @@ const SEVEN_KEYS = [
 describe("GET /api/health", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.heldBucket.mockResolvedValue({
+      list: async () => ({ objects: [], truncated: false }),
+    });
     vi.spyOn(console, "error").mockImplementation(() => {});
     mocks.configured.mockReturnValue(true);
     mocks.from.mockReturnValue({ select: mocks.select });
@@ -56,11 +63,11 @@ describe("GET /api/health", () => {
   });
   afterEach(() => vi.restoreAllMocks());
 
-  it("answers 200 healthy with only the seven keys, and reads one published row", async () => {
+  it("answers 200 healthy with only the eight keys, and reads one published row", async () => {
     const res = await GET();
     const body = await res.json();
     expect(res.status).toBe(200);
-    expect(Object.keys(body).sort()).toEqual(SEVEN_KEYS);
+    expect(Object.keys(body).sort()).toEqual(EIGHT_KEYS);
     expect(body).toMatchObject({
       ok: true,
       status: "healthy",
@@ -75,6 +82,38 @@ describe("GET /api/health", () => {
     expect(mocks.select).toHaveBeenCalledWith("id");
     expect(mocks.eq).toHaveBeenCalledWith("is_published", true);
     expect(mocks.limit).toHaveBeenCalledWith(1);
+  });
+
+  it("shows the number of held enquiries, selftest objects left out, and never lets it change ok", async () => {
+    mocks.heldBucket.mockResolvedValue({
+      list: async () => ({
+        objects: [
+          { key: "held-leads/2026-11-28/a.json" },
+          { key: "held-leads/2026-11-28/b.json" },
+          { key: "held-leads/selftest/c.json" },
+        ],
+        truncated: false,
+      }),
+    });
+    const res = await GET();
+    const body = await res.json();
+    expect(res.status).toBe(200);
+    expect(body.ok).toBe(true);
+    expect(body.heldLeads).toBe(2);
+    expect(JSON.stringify(body)).not.toContain("held-leads/");
+  });
+
+  it("answers heldLeads null when there is no bucket or the list throws, and stays healthy", async () => {
+    mocks.heldBucket.mockResolvedValue(null);
+    expect((await (await GET()).json()).heldLeads).toBeNull();
+    mocks.heldBucket.mockResolvedValue({
+      list: async () => {
+        throw new Error("r2 down");
+      },
+    });
+    const res = await GET();
+    expect(res.status).toBe(200);
+    expect((await res.json()).heldLeads).toBeNull();
   });
 
   it("is never cached and never indexed", async () => {
@@ -101,7 +140,7 @@ describe("GET /api/health", () => {
     const res = await GET();
     const body = await res.json();
     expect(res.status).toBe(503);
-    expect(Object.keys(body).sort()).toEqual(SEVEN_KEYS);
+    expect(Object.keys(body).sort()).toEqual(EIGHT_KEYS);
     expect(body).toMatchObject({
       ok: false,
       status: "unhealthy",
@@ -174,7 +213,7 @@ describe("GET /api/health", () => {
       errors24h: null,
       errors3h: null,
     });
-    expect(Object.keys(body).sort()).toEqual(SEVEN_KEYS);
+    expect(Object.keys(body).sort()).toEqual(EIGHT_KEYS);
     expect(JSON.stringify(body)).not.toContain("Could not find");
     // Only the code reaches the log.
     expect(JSON.stringify(vi.mocked(console.error).mock.calls)).not.toContain(
