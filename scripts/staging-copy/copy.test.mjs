@@ -12,6 +12,7 @@ import {
   STAGING_BUCKET,
   STAGING_DB,
   contentTypeOf,
+  d1Cause,
   encodeValue,
   loadOrder,
   packStatements,
@@ -69,8 +70,8 @@ function makeDeps({ root, db, r2 = new Map(), dir = mkdtempSync(join(tmpdir(), "
         try {
           db.exec(readFileSync(file, "utf8"));
           return { ok: true };
-        } catch {
-          return { ok: false };
+        } catch (e) {
+          return { ok: false, cause: d1Cause(e?.message, 1) };
         }
       },
       r2Put: (key, file, type) => {
@@ -129,10 +130,14 @@ test("tables load parents before children", () => {
   assert.equal(new Set(order).size, 5);
 });
 
-test("statements are packed into files under the limit", () => {
-  const files = packStatements(["a".repeat(60), "b".repeat(60), "c".repeat(60)], 130);
+test("statements are packed into files under the limit, each file knowing its tables", () => {
+  const item = (table, c) => ({ table, sql: c.repeat(60) });
+  const files = packStatements([item("a", "a"), item("a", "b"), item("b", "c")], 130);
   assert.equal(files.length, 2);
-  assert.equal(files.join("\n").split("\n").length, 3);
+  assert.equal(files.map((f) => f.sql).join("\n").split("\n").length, 3);
+  assert.deepEqual(files.map((f) => f.tables), [["a"], ["b"]]);
+  // first-seen order, each table once
+  assert.deepEqual(packStatements([item("b", "a"), item("a", "b"), item("b", "c")], 1000).map((f) => f.tables), [["b", "a"]]);
 });
 
 test("keys: the media bucket as it is, any other bucket prefixed; content types", () => {
@@ -419,4 +424,53 @@ test("a timed-out download kills the whole wrangler process tree: nothing writes
   assert.ok(existsSync(`${file}.started`), "the grandchild ran before the time limit");
   await new Promise((res) => setTimeout(res, 1500)); // past the grandchild's write time
   assert.equal(existsSync(file), false, "no write after the timeout");
+});
+
+test("a failed load file names its number, its tables and the D1 cause (OPS-550)", async () => {
+  const { root } = buildFixtureExport();
+  const db = memoryD1();
+  // staging already holds a user with another id and the email of a fixture user
+  db.exec(`INSERT INTO auth_users (id, email, name) VALUES ('other-id', 'one@example.test', 'x')`);
+  const t = makeDeps({ root, db });
+  await assert.rejects(
+    run({ dryRun: false, target: "local-fixture", deps: t.deps }),
+    (err) => {
+      assert.ok(err instanceof CopyError);
+      assert.equal(err.message, "the load failed (file 2 of 2, tables: auth_users): UNIQUE constraint failed: auth_users.email");
+      return true;
+    },
+  );
+  assert.ok(t.log.some((l) => /^loaded file 1 of 2 \(tables: .*\bcounties\b.*\)$/.test(l)));
+});
+
+test("a cause that is not on the allow-list prints no text of it (OPS-550)", () => {
+  const raw = `X [ERROR] weird failure near 'Secret Value' for who@example.test at https://x.test/p`;
+  const out = d1Cause(raw, 1);
+  assert.match(out, /^unrecognized error \(exit 1, \d+ characters\)$/);
+  assert.doesNotMatch(out, /Secret|who@|example|https/);
+  // a known shape keeps its fixed words and plain names, and drops a quoted value around it
+  assert.equal(d1Cause(`error: UNIQUE constraint failed: leads.email: SQLITE_CONSTRAINT 'Secret Value'`, 1), "UNIQUE constraint failed: leads.email");
+  assert.equal(d1Cause("CHECK constraint failed: json_valid(tags)", 1), "CHECK constraint failed");
+  assert.equal(d1Cause("no such table: leads", 1), "no such table: leads");
+  assert.equal(d1Cause("Network connection lost", 1), "Network connection lost");
+  assert.equal(d1Cause("\u001b[31mFOREIGN KEY constraint failed\u001b[0m", 1), "FOREIGN KEY constraint failed");
+});
+
+test("a rerun after a failed file loads the same rows as one clean run (OPS-550)", async () => {
+  const { root } = buildFixtureExport();
+  const cleanDb = memoryD1();
+  const clean = makeDeps({ root, db: cleanDb });
+  await run({ dryRun: false, target: "local-fixture", deps: clean.deps });
+
+  const db = memoryD1();
+  const t = makeDeps({ root, db });
+  const d1File = t.deps.d1File;
+  let seen = 0;
+  t.deps.d1File = (f) => (++seen === 2 ? { ok: false, cause: d1Cause("Network connection lost", 1) } : d1File(f));
+  await assert.rejects(run({ dryRun: false, target: "local-fixture", deps: t.deps }), /the load failed \(file 2 of 2, tables: auth_users\): Network connection lost/);
+  assert.equal(count(db, "counties"), 2); // file 1 stayed loaded
+  const again = makeDeps({ root, db, r2: t.r2 });
+  await run({ dryRun: false, target: "local-fixture", deps: again.deps });
+  for (const tb of ["counties", "cities", "redirects", "auth_users"]) assert.equal(count(db, tb), count(cleanDb, tb));
+  assert.deepEqual(again.log.filter((l) => /^(table |auth users|media|copy)/.test(l)), clean.log.filter((l) => /^(table |auth users|media|copy)/.test(l)));
 });
