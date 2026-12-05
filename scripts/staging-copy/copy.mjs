@@ -19,6 +19,14 @@
 // one line, "download try N of 4: exit CODE, TAIL", where CODE is wrangler's exit code or "timeout" and TAIL is
 // the last 200 characters of its stderr with keys, names, ids, emails and URLs replaced by [x]. Only a real
 // not-found answer is called "missing from the export"; four failed tries are "failed after 4 tries".
+//
+// Loading into D1 (OPS-550): the statements go in SQL files of at most 800,000 bytes, each file one wrangler call.
+// A file that loads prints "loaded file N of M (tables: a, b)". A file that fails stops the run with
+// "the load failed (file N of M, tables: a, b): CAUSE". CAUSE is built by d1Cause from an allow-list of known
+// message shapes (UNIQUE, NOT NULL, CHECK, FOREIGN KEY, size, timeout and a few more), with identifiers kept only
+// when they are plain names. Wrangler's own text is never printed, because SQLite can quote part of a statement
+// and the log is public. A message not on the list prints "unrecognized error (exit CODE, N characters)". The load
+// is an upsert on the primary key, so a rerun after a failed file loads the same rows as one clean run.
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
@@ -147,23 +155,68 @@ export function loadOrder(names, schema = D1_SCHEMA) {
   return out;
 }
 
-/** Statements packed into SQL files of at most FILE_BYTES. */
-export function packStatements(statements, limit = FILE_BYTES) {
+/**
+ * Statements packed into SQL files of at most FILE_BYTES. Takes items { table, sql } and returns files
+ * { sql, tables }, where tables lists the tables of the file in first-seen order, each once.
+ */
+export function packStatements(items, limit = FILE_BYTES) {
   const files = [];
   let cur = [];
+  let tables = [];
   let size = 0;
-  for (const s of statements) {
-    const n = Buffer.byteLength(s) + 1;
-    if (cur.length && size + n > limit) {
-      files.push(cur.join("\n"));
-      cur = [];
-      size = 0;
-    }
-    cur.push(s);
+  const close = () => {
+    files.push({ sql: cur.map((i) => i.sql).join("\n"), tables });
+    cur = [];
+    tables = [];
+    size = 0;
+  };
+  for (const it of items) {
+    const n = Buffer.byteLength(it.sql) + 1;
+    if (cur.length && size + n > limit) close();
+    cur.push(it);
+    if (!tables.includes(it.table)) tables.push(it.table);
     size += n;
   }
-  if (cur.length) files.push(cur.join("\n"));
+  if (cur.length) close();
   return files;
+}
+
+const PLAIN_NAME = /^[A-Za-z_][A-Za-z0-9_.]*$/;
+const NAME = "[A-Za-z_][A-Za-z0-9_.]*";
+/** Known message shapes of D1 and SQLite, each with the fixed words to print. A captured name is printed only if plain. */
+const D1_CAUSES = [
+  [new RegExp(`UNIQUE constraint failed: (${NAME}(?:, ?${NAME})*)`), (m) => `UNIQUE constraint failed: ${m[1].split(/, ?/).filter((n) => PLAIN_NAME.test(n)).join(", ")}`],
+  [new RegExp(`NOT NULL constraint failed: (${NAME})`), (m) => `NOT NULL constraint failed: ${m[1]}`],
+  [new RegExp(`CHECK constraint failed:? (${NAME})(?![\\w.(])`), (m) => `CHECK constraint failed: ${m[1]}`],
+  [/CHECK constraint failed/, () => "CHECK constraint failed"],
+  [/FOREIGN KEY constraint failed/, () => "FOREIGN KEY constraint failed"],
+  [/PRIMARY KEY must be unique/, () => "PRIMARY KEY must be unique"],
+  [/too many SQL variables/, () => "too many SQL variables"],
+  [/statement too long/i, () => "statement too long"],
+  [/SQLITE_TOOBIG/, () => "SQLITE_TOOBIG"],
+  [/SQLITE_BUSY/, () => "SQLITE_BUSY"],
+  [/D1_RESET_DO/, () => "D1_RESET_DO"],
+  [/timed out|timeout/i, () => "timed out"],
+  [/Network connection lost/i, () => "Network connection lost"],
+  [new RegExp(`no such table: (${NAME})`), (m) => `no such table: ${m[1]}`],
+  [new RegExp(`no such column: (${NAME})`), (m) => `no such column: ${m[1]}`],
+  [new RegExp(`table (${NAME}) has no column named (${NAME})`), (m) => `table ${m[1]} has no column named ${m[2]}`],
+  [/datatype mismatch/, () => "datatype mismatch"],
+];
+
+/**
+ * The cause of a failed D1 file for a public log (OPS-550). Only the earliest known message shape in the text is
+ * kept, as fixed words plus plain table and column names. Anything else, quoted values and emails included, is
+ * never printed: the answer is "unrecognized error (exit CODE, N characters)".
+ */
+export function d1Cause(text, exit = "unknown") {
+  const t = String(text ?? "").replace(/\u001b\[[0-9;]*[A-Za-z]/g, "").replace(/\s+/g, " ").trim();
+  let best = null;
+  for (const [re, say] of D1_CAUSES) {
+    const m = re.exec(t);
+    if (m && (!best || m.index < best.index)) best = { index: m.index, text: say(m) };
+  }
+  return best ? best.text : `unrecognized error (exit ${exit}, ${t.length} characters)`;
 }
 
 /** The R2 key of a file: the "media" bucket's keys as they are, every other bucket's with its name as a prefix.
@@ -245,7 +298,7 @@ export async function getWithRetry(deps, key, file, { name } = {}) {
  *   getObject(key, file, { timeoutMs })  read an object of the export into a file -> { ok, denied, notFound, status, tail }
  *   sleep(ms)               wait between two tries of a download
  *   d1Query(sql)            run a SELECT                              -> { ok, denied, rows }
- *   d1File(file)            run a SQL file                            -> { ok, denied }
+ *   d1File(file)            run a SQL file                            -> { ok, denied, cause } (cause: d1Cause, only when it failed)
  *   r2Put(key, file, type)  put into the staging bucket               -> { ok, denied }
  *   r2Get(key, file)        read back from the staging bucket         -> { ok }
  *   untar(file, dir)        unpack a tar.gz part                      -> { ok }
@@ -328,11 +381,11 @@ export async function run({ dryRun, target, deps }) {
     log(`table ${it.name}: export ${rows.length}`);
   }
   const statements = [];
-  for (const t of names) for (const row of data.get(t)) statements.push(upsertStatement(t, row));
+  for (const t of names) for (const row of data.get(t)) statements.push({ table: t, sql: upsertStatement(t, row) });
 
   const authFile = JSON.parse(readFileSync(await download(manifest.auth.file), "utf8"));
   const auth = authRowsFromSupabase(authFile.users, deps.now());
-  const authStatements = auth.users.map((u) => upsertStatement(AUTH_TABLE, u));
+  const authStatements = auth.users.map((u) => ({ table: AUTH_TABLE, sql: upsertStatement(AUTH_TABLE, u) }));
   log(`auth users: export ${authFile.users.length}, to load ${auth.users.length}, invites ${auth.needInvite.length}`);
 
   const media = [];
@@ -362,18 +415,17 @@ export async function run({ dryRun, target, deps }) {
   }
 
   // (d) write: tables in key order, then the users, then the files
+  const files = [...packStatements(statements), ...packStatements(authStatements)];
   let n = 0;
-  const writeAll = (list) => {
-    for (const sql of packStatements(list)) {
-      const f = join(dir, `load-${++n}.sql`);
-      writeFileSync(f, sql);
-      const r = d1File(f);
-      rmSync(f, { force: true });
-      if (!r.ok) throw new CopyError(r.denied ? "refused: the token may not edit D1" : `the load failed (file ${n})`);
-    }
-  };
-  writeAll(statements);
-  writeAll(authStatements);
+  for (const file of files) {
+    const f = join(dir, `load-${++n}.sql`);
+    writeFileSync(f, file.sql);
+    const r = d1File(f);
+    rmSync(f, { force: true });
+    const where = `file ${n} of ${files.length}, tables: ${file.tables.join(", ")}`;
+    if (!r.ok) throw new CopyError(r.denied ? "refused: the token may not edit D1" : `the load failed (${where}): ${r.cause || "no cause given"}`);
+    log(`loaded file ${n} of ${files.length} (tables: ${file.tables.join(", ")})`);
+  }
   log(`loaded ${n} SQL file(s)`);
   for (const m of media) {
     const p = r2Put(m.key, m.file, m.type);
@@ -537,7 +589,8 @@ export function realDeps(dir, target, env = process.env, { wrangler = ["pnpm", "
     },
     d1File: (file) => {
       const r = wr([...d1Args, "--file", file, "--json"]);
-      return { ok: r.status === 0, denied: DENIED.test(`${r.stdout}\n${r.stderr}`) };
+      const out = `${r.stdout}\n${r.stderr}`;
+      return { ok: r.status === 0, denied: DENIED.test(out), cause: r.status === 0 ? "" : d1Cause(out, r.status ?? r.signal ?? "unknown") };
     },
     r2Put: (key, file, type) => {
       const r = wr(["r2", "object", "put", `${bucket}/${key}`, "--file", file, "--content-type", type, ...r2Args]);
