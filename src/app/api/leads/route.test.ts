@@ -9,6 +9,9 @@ const mocks = vi.hoisted(() => ({
   insert: vi.fn(),
   single: vi.fn(),
   audit: vi.fn(),
+  sendPointer: vi.fn(),
+  recordEvent: vi.fn(),
+  recordLastStored: vi.fn(),
 }));
 vi.mock("@/lib/supabase/server", () => ({
   isSupabaseConfigured: mocks.configured,
@@ -21,6 +24,16 @@ vi.mock("@/lib/turnstile", () => ({ verifyTurnstile: mocks.turnstile }));
 vi.mock("@/lib/env", () => ({ env: {} }));
 vi.mock("@/lib/email/resend", () => ({ sendEmail: vi.fn() }));
 vi.mock("@/lib/sms/twilio", () => ({ sendSms: vi.fn() }));
+vi.mock("@/lib/after-response", () => ({
+  runAfterResponse: (_label: string, task: () => Promise<unknown>) => {
+    void task();
+  },
+}));
+vi.mock("@/lib/leads/pointer", () => ({ sendPointer: mocks.sendPointer }));
+vi.mock("@/lib/leads/lead-events", () => ({
+  recordLeadEvent: mocks.recordEvent,
+  recordLastStored: mocks.recordLastStored,
+}));
 import { POST } from "./route";
 
 const fixture = {
@@ -54,6 +67,9 @@ describe("lead persistence acknowledgement (all transports mocked)", () => {
     mocks.from.mockImplementation((table: string) => ({
       insert: table === "leads" ? mocks.insert : mocks.audit,
     }));
+    mocks.sendPointer.mockResolvedValue("page");
+    mocks.recordEvent.mockResolvedValue(true);
+    mocks.recordLastStored.mockResolvedValue(true);
     vi.spyOn(console, "warn").mockImplementation(() => {});
     vi.spyOn(console, "info").mockImplementation(() => {});
   });
@@ -99,10 +115,30 @@ describe("lead persistence acknowledgement (all transports mocked)", () => {
     expect(response.status).toBe(429);
     expect(mocks.insert).not.toHaveBeenCalled();
   });
+  it("stores the real consent choice: unticked is accepted and stored as false", async () => {
+    const response = await POST(
+      request({ ...fixture, consent_contact: false }),
+    );
+    expect(response.status).toBe(200);
+    expect(mocks.insert).toHaveBeenCalledTimes(1);
+    expect(mocks.insert.mock.calls[0][0].consent_contact).toBe(false);
+    expect(mocks.insert.mock.calls[0][0].consent_ts).toBeTruthy();
+  });
+  it("stores consent true when the box is ticked", async () => {
+    expect((await POST(request())).status).toBe(200);
+    expect(mocks.insert.mock.calls[0][0].consent_contact).toBe(true);
+  });
+  it("stores consent false when the field is absent", async () => {
+    const { consent_contact: _omit, ...rest } = fixture;
+    void _omit;
+    expect((await POST(request(rest))).status).toBe(200);
+    expect(mocks.insert.mock.calls[0][0].consent_contact).toBe(false);
+  });
   it("preserves validation and CAPTCHA rejection", async () => {
     expect(
-      (await POST(request({ ...fixture, consent_contact: false }))).status,
+      (await POST(request({ ...fixture, phone: "not a phone" }))).status,
     ).toBe(400);
+    expect(mocks.insert).not.toHaveBeenCalled();
     mocks.turnstile.mockResolvedValue({
       ok: false,
       reason: "invalid-input-response",
@@ -115,5 +151,38 @@ describe("lead persistence acknowledgement (all transports mocked)", () => {
       await (await POST(request({ ...fixture, company: "honeypot" }))).json(),
     ).toEqual({ ok: true, persisted: true });
     expect(mocks.insert.mock.calls[0][0].status).toBe("spam");
+  });
+  it("sends one pointer for a stored enquiry, with the row id and no visitor data (OPS-372)", async () => {
+    await POST(request());
+    expect(mocks.sendPointer).toHaveBeenCalledTimes(1);
+    const arg = mocks.sendPointer.mock.calls[0][0];
+    expect(arg).toMatchObject({
+      subjectId: "private-stored-id",
+      source: "Form",
+      adminPath: "/admin/leads/private-stored-id",
+    });
+    expect(JSON.stringify(arg)).not.toMatch(/Test Fixture|202-555-0123/);
+    expect(mocks.recordLastStored).toHaveBeenCalledTimes(1);
+    expect(mocks.recordEvent).not.toHaveBeenCalled();
+  });
+  it("sends no pointer for spam, and counts a refused store as not stored", async () => {
+    await POST(request({ ...fixture, company: "honeypot" }));
+    expect(mocks.sendPointer).not.toHaveBeenCalled();
+    mocks.single.mockResolvedValue({
+      data: null,
+      error: { message: "fixture failure" },
+    });
+    const response = await POST(request());
+    expect(response.status).toBe(500);
+    expect(mocks.recordEvent).toHaveBeenCalledWith(
+      "not-stored",
+      expect.stringMatching(/^ns-/),
+    );
+    expect(mocks.sendPointer).not.toHaveBeenCalled();
+  });
+  it("still answers when the pointer send fails", async () => {
+    mocks.sendPointer.mockRejectedValue(new Error("binding down"));
+    const response = await POST(request());
+    expect(response.status).toBe(200);
   });
 });
