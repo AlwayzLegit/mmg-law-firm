@@ -13,7 +13,10 @@ import { checkRateLimit } from "@/lib/rate-limit";
 import { sendSms } from "@/lib/sms/twilio";
 import { siteUrl } from "@/lib/seo/canonical";
 import { getServiceSupabase } from "@/lib/supabase/admin";
-import { isSupabaseConfigured } from "@/lib/supabase/server";
+// MMG-9: this is the data store test (true in D1 mode with no Supabase variable), imported
+// under its old local name so the open pull requests that rewrite the store block below
+// still merge cleanly. Rename the local name once they have landed.
+import { isDataConfigured as isSupabaseConfigured } from "@/lib/db/configured";
 import { verifyTurnstile } from "@/lib/turnstile";
 import { LeadSchema } from "@/lib/validation/lead";
 
@@ -75,6 +78,20 @@ export async function POST(request: NextRequest) {
     return NextResponse.json(
       { ok: false, error: "turnstile-failed", reason: turnstile.reason },
       { status: 400 },
+    );
+  }
+
+  // MMG-9: with no data store this enquiry cannot be kept. Answer the same 500 as a failed
+  // insert so the front Worker holds it (src/lib/cloudflare/lead-hold.ts) and the visitor is
+  // never thanked for an enquiry that was dropped. It sits after validation and Turnstile
+  // because the front Worker reads this answer as "checked, not stored". Only a local
+  // `next dev` without a database keeps the old stub answer below.
+  if (!isSupabaseConfigured() && process.env.NODE_ENV !== "development") {
+    console.error("[leads] no data store configured, enquiry not stored");
+    await recordLeadEvent("not-stored", `ns-${crypto.randomUUID()}`);
+    return NextResponse.json(
+      { ok: false, error: "db-insert-failed" },
+      { status: 500 },
     );
   }
 

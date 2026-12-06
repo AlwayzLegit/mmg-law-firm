@@ -82,11 +82,14 @@ describe("lead persistence acknowledgement (all transports mocked)", () => {
     expect(mocks.insert).toHaveBeenCalledTimes(1);
     expect(mocks.turnstile).toHaveBeenCalledTimes(1);
   });
-  it("does not acknowledge the unconfigured stub", async () => {
+  it("answers 500, never a thank-you, when no data store is configured (MMG-9)", async () => {
     mocks.configured.mockReturnValue(false);
-    expect(await (await POST(request())).json()).toEqual({
-      ok: true,
-      persisted: false,
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const response = await POST(request());
+    expect(response.status).toBe(500);
+    expect(await response.json()).toEqual({
+      ok: false,
+      error: "db-insert-failed",
     });
     expect(mocks.from).not.toHaveBeenCalled();
   });

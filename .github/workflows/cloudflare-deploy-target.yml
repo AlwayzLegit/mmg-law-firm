@@ -526,7 +526,11 @@ jobs:
             [ "$code" = 400 ] && break
             echo "attempt $attempt: status ${code:-none}"; sleep 5
           done
-          if [ "$code" = 400 ] && jq -e '(.issues.consent_contact // null) == null' body.txt >/dev/null 2>&1; then
+          # MMG-9: a thank-you with persisted false while /api/health says the database is fine
+          # means the app (or the front Worker) acknowledged an enquiry that nothing stored.
+          if [ "$code" = 200 ] && jq -e '.persisted == false' body.txt >/dev/null 2>&1; then
+            echo "::error::POST /api/leads answered 200 with persisted false: an enquiry was acknowledged but not stored (is a data store configured for this target?)"; rm -f body.txt; exit 1
+          elif [ "$code" = 400 ] && jq -e '(.issues.consent_contact // null) == null' body.txt >/dev/null 2>&1; then
             echo "consent optional: status 400, error $(jq -r '.error // "none"' body.txt), consent issue absent"
           elif [ "$code" = 400 ]; then
             echo "::error::the app still answers a consent issue for an unticked box"; rm -f body.txt; exit 1
