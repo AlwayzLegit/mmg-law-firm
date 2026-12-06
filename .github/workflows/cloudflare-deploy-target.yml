@@ -124,6 +124,19 @@ jobs:
             echo "$host: Vercel records removed, attached to $FRONT"
           done
 
+      # Audit MMG-17: decides whether this deploy may hold the production data
+      # keys (scripts/deploy/staging-isolation.mjs). Production: always. Staging:
+      # withheld once the owner's variable STAGING_ISOLATED is 1 and wrangler.jsonc
+      # gives staging its own database and media bucket. Until then staging keeps
+      # them, and a branch other than main is refused. The output `withhold` is
+      # read by the build, the secrets step and the removal step below.
+      - name: Staging isolation
+        id: isolation
+        run: node scripts/deploy/staging-isolation.mjs
+        env:
+          TARGET: ${{ inputs.target }}
+          STAGING_ISOLATED: ${{ vars.STAGING_ISOLATED }}
+
       - name: Install
         run: pnpm install --frozen-lockfile
 
@@ -132,8 +145,8 @@ jobs:
         run: pnpm cf:build
         env:
           NEXT_PUBLIC_SITE_URL: ${{ env.SITE_URL }}
-          NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
-          NEXT_PUBLIC_SUPABASE_ANON_KEY: ${{ secrets.NEXT_PUBLIC_SUPABASE_ANON_KEY }}
+          NEXT_PUBLIC_SUPABASE_URL: ${{ steps.isolation.outputs.withhold != '1' && secrets.NEXT_PUBLIC_SUPABASE_URL || '' }}
+          NEXT_PUBLIC_SUPABASE_ANON_KEY: ${{ steps.isolation.outputs.withhold != '1' && secrets.NEXT_PUBLIC_SUPABASE_ANON_KEY || '' }}
           NEXT_PUBLIC_TURNSTILE_SITE_KEY: ${{ secrets.NEXT_PUBLIC_TURNSTILE_SITE_KEY }}
           NEXT_PUBLIC_SENTRY_DSN: ${{ secrets.NEXT_PUBLIC_SENTRY_DSN }}
           # Files staging errors under "staging" in Sentry, not "production".
@@ -218,9 +231,9 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          S_NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
-          S_NEXT_PUBLIC_SUPABASE_ANON_KEY: ${{ secrets.NEXT_PUBLIC_SUPABASE_ANON_KEY }}
-          S_SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          S_NEXT_PUBLIC_SUPABASE_URL: ${{ steps.isolation.outputs.withhold != '1' && secrets.NEXT_PUBLIC_SUPABASE_URL || '' }}
+          S_NEXT_PUBLIC_SUPABASE_ANON_KEY: ${{ steps.isolation.outputs.withhold != '1' && secrets.NEXT_PUBLIC_SUPABASE_ANON_KEY || '' }}
+          S_SUPABASE_SERVICE_ROLE_KEY: ${{ steps.isolation.outputs.withhold != '1' && secrets.SUPABASE_SERVICE_ROLE_KEY || '' }}
           S_RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
           S_RESEND_FROM_EMAIL: ${{ secrets.RESEND_FROM_EMAIL }}
           S_LEAD_NOTIFY_EMAIL: ${{ secrets.LEAD_NOTIFY_EMAIL }}
@@ -238,6 +251,39 @@ jobs:
           S_TWILIO_FROM_NUMBER: ${{ secrets.TWILIO_FROM_NUMBER }}
           S_RESEND_WEBHOOK_SECRET: ${{ secrets.RESEND_WEBHOOK_SECRET }}
           S_CONTENT_NOTIFY_EMAIL: ${{ secrets.CONTENT_NOTIFY_EMAIL }}
+
+      # Audit MMG-17: "Worker secrets" only adds, so keys pushed by earlier
+      # deploys stay on the staging Worker. Once staging is isolated they are
+      # removed here and the list is read back. Names only, never a value.
+      # From main a leftover is a warning (the production line must not stop
+      # for it); from a branch it fails, because unmerged code would hold it.
+      - name: Remove production data keys from staging
+        if: ${{ !inputs.front_only && inputs.target == 'staging' && steps.isolation.outputs.withhold == '1' }}
+        run: |
+          keys="NEXT_PUBLIC_SUPABASE_URL NEXT_PUBLIC_SUPABASE_ANON_KEY SUPABASE_SERVICE_ROLE_KEY"
+          names() { pnpm exec wrangler secret list --env staging 2>/dev/null | grep -o '"name": *"[^"]*"' | sed 's/.*"\([^"]*\)"$/\1/'; }
+          before=$(names)
+          if [ -z "$before" ]; then
+            # Staging always holds some secret (CRON_SECRET at least): an empty list means it could not be read.
+            msg="could not read the staging Worker's secret list, so the production data keys were not checked. Check by hand (wrangler secret list --env staging)."
+            if [ "$GITHUB_REF" = refs/heads/main ]; then echo "::warning::$msg"; exit 0; else echo "::error::$msg"; exit 1; fi
+          fi
+          for key in $keys; do
+            if echo "$before" | grep -qx "$key"; then
+              pnpm exec wrangler secret delete "$key" --env staging < /dev/null >/dev/null 2>&1 || true
+            fi
+          done
+          left=""
+          after=$(names)
+          for key in $keys; do
+            if echo "$after" | grep -qx "$key"; then left="$left $key"; fi
+          done
+          if [ -z "$left" ]; then echo "staging holds no production data key"; exit 0; fi
+          msg="the staging Worker still holds:$left. Delete them by hand (wrangler secret delete NAME --env staging)."
+          if [ "$GITHUB_REF" = refs/heads/main ]; then echo "::warning::$msg"; else echo "::error::$msg"; exit 1; fi
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
 
       - name: Smoke the deployed Worker
         if: ${{ !inputs.front_only }}
