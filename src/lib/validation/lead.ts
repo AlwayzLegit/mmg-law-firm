@@ -78,7 +78,15 @@ export const LeadSchema = z
     // field will. The server routes any non-empty value to status='spam'
     // without notifying. Kept lax here (optional) so a filled honeypot still
     // parses — we want to silently accept-and-flag, not 400 the bot.
+    // MMG-11: the field was named "company", which autofill fills for real
+    // people. The form now posts `hp_q7` (HONEYPOT_FIELD). `company` is still
+    // read so an enquiry held before the rename, or a bot that posts the old
+    // name, is flagged the same way; the form no longer has that field.
+    hp_q7: z.string().max(200).optional(),
     company: z.string().max(200).optional(),
+    // MMG-11: milliseconds from the form appearing to the submit, as the browser
+    // reports it. A second spam signal (detectSpam); absent on older clients.
+    elapsed_ms: z.number().nonnegative().optional(),
     turnstileToken: z.string().min(1, "Please complete the CAPTCHA"),
     // Tracking — captured client-side and forwarded.
     utm_source: z.string().max(120).optional(),

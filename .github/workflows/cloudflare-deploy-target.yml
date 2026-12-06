@@ -92,37 +92,18 @@ jobs:
           fi
           echo "deploying ${{ inputs.target }} -> $FRONT -> $WORKER ($SITE_URL) flag='$ENV_FLAG' CRON_ENABLED:$CRON_ENABLED"
 
-      # Cloudflare refuses to attach a Worker custom domain while an ordinary
-      # DNS record exists for the host ("externally managed DNS records",
-      # code 100117), and wrangler's override does not cover it. So for each
-      # production host still pointing at Vercel: delete that record and
-      # attach the host to the already-deployed Worker straight after, a
-      # gap of about a second. A no-op once the hosts are on the Worker.
-      # Rollback (migration plan §E) recreates the Vercel records.
-      - name: Move hosts off Vercel
-        if: inputs.target == 'production' && !inputs.front_only
+      # Audit MMG-17: decides whether this deploy may hold the production data
+      # keys (scripts/deploy/staging-isolation.mjs). Production: always. Staging:
+      # withheld once the owner's variable STAGING_ISOLATED is 1 and wrangler.jsonc
+      # gives staging its own database and media bucket. Until the variable is set
+      # nothing changes; once it is 1, a branch other than main is refused. The output `withhold` is
+      # read by the build, the secrets step and the removal step below.
+      - name: Staging isolation
+        id: isolation
+        run: node scripts/deploy/staging-isolation.mjs
         env:
-          CF_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CF_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          ZONE_ID: b3dea43809a3d1e1eeefb70df4e433af
-        run: |
-          api() { curl -sS -H "Authorization: Bearer $CF_API_TOKEN" -H "Content-Type: application/json" "$@"; }
-          zone="https://api.cloudflare.com/client/v4/zones/$ZONE_ID/dns_records"
-          for host in www.mmg-lawfirm.com mmg-lawfirm.com; do
-            recs=$(api "$zone?name=$host&per_page=50"               | jq -c '[.result[] | select((.type=="CNAME" and (.content|test("vercel-dns"))) or (.type=="A" and (.content|startswith("216.150."))))]')
-            if [ "$recs" = "[]" ]; then echo "$host: no Vercel records"; continue; fi
-            for id in $(echo "$recs" | jq -r '.[].id'); do api -X DELETE "$zone/$id" >/dev/null; done
-            res=$(api -X PUT "https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT_ID/workers/domains"               -d "{\"hostname\":\"$host\",\"service\":\"$FRONT\",\"zone_id\":\"$ZONE_ID\",\"environment\":\"production\"}")
-            if ! echo "$res" | jq -e '.success' >/dev/null; then
-              echo "$res" | jq -c '.errors'
-              # Put the Vercel records back so the site keeps answering.
-              echo "$recs" | jq -c '.[] | {type, name, content, ttl, proxied}' | while read -r rec; do
-                api -X POST "$zone" -d "$rec" | jq -c '{success, errors}'
-              done
-              echo "::error::attaching $host failed; its Vercel records were restored"; exit 1
-            fi
-            echo "$host: Vercel records removed, attached to $FRONT"
-          done
+          TARGET: ${{ inputs.target }}
+          STAGING_ISOLATED: ${{ vars.STAGING_ISOLATED }}
 
       - name: Install
         run: pnpm install --frozen-lockfile
@@ -132,8 +113,8 @@ jobs:
         run: pnpm cf:build
         env:
           NEXT_PUBLIC_SITE_URL: ${{ env.SITE_URL }}
-          NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
-          NEXT_PUBLIC_SUPABASE_ANON_KEY: ${{ secrets.NEXT_PUBLIC_SUPABASE_ANON_KEY }}
+          NEXT_PUBLIC_SUPABASE_URL: ${{ steps.isolation.outputs.withhold != '1' && secrets.NEXT_PUBLIC_SUPABASE_URL || '' }}
+          NEXT_PUBLIC_SUPABASE_ANON_KEY: ${{ steps.isolation.outputs.withhold != '1' && secrets.NEXT_PUBLIC_SUPABASE_ANON_KEY || '' }}
           NEXT_PUBLIC_TURNSTILE_SITE_KEY: ${{ secrets.NEXT_PUBLIC_TURNSTILE_SITE_KEY }}
           NEXT_PUBLIC_SENTRY_DSN: ${{ secrets.NEXT_PUBLIC_SENTRY_DSN }}
           # Files staging errors under "staging" in Sentry, not "production".
@@ -218,9 +199,9 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          S_NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
-          S_NEXT_PUBLIC_SUPABASE_ANON_KEY: ${{ secrets.NEXT_PUBLIC_SUPABASE_ANON_KEY }}
-          S_SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          S_NEXT_PUBLIC_SUPABASE_URL: ${{ steps.isolation.outputs.withhold != '1' && secrets.NEXT_PUBLIC_SUPABASE_URL || '' }}
+          S_NEXT_PUBLIC_SUPABASE_ANON_KEY: ${{ steps.isolation.outputs.withhold != '1' && secrets.NEXT_PUBLIC_SUPABASE_ANON_KEY || '' }}
+          S_SUPABASE_SERVICE_ROLE_KEY: ${{ steps.isolation.outputs.withhold != '1' && secrets.SUPABASE_SERVICE_ROLE_KEY || '' }}
           S_RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
           S_RESEND_FROM_EMAIL: ${{ secrets.RESEND_FROM_EMAIL }}
           S_LEAD_NOTIFY_EMAIL: ${{ secrets.LEAD_NOTIFY_EMAIL }}
@@ -238,6 +219,39 @@ jobs:
           S_TWILIO_FROM_NUMBER: ${{ secrets.TWILIO_FROM_NUMBER }}
           S_RESEND_WEBHOOK_SECRET: ${{ secrets.RESEND_WEBHOOK_SECRET }}
           S_CONTENT_NOTIFY_EMAIL: ${{ secrets.CONTENT_NOTIFY_EMAIL }}
+
+      # Audit MMG-17: "Worker secrets" only adds, so keys pushed by earlier
+      # deploys stay on the staging Worker. Once staging is isolated they are
+      # removed here and the list is read back. Names only, never a value.
+      # From main a leftover is a warning (the production line must not stop
+      # for it); from a branch it fails, because unmerged code would hold it.
+      - name: Remove production data keys from staging
+        if: ${{ !inputs.front_only && inputs.target == 'staging' && steps.isolation.outputs.withhold == '1' }}
+        run: |
+          keys="NEXT_PUBLIC_SUPABASE_URL NEXT_PUBLIC_SUPABASE_ANON_KEY SUPABASE_SERVICE_ROLE_KEY"
+          names() { pnpm exec wrangler secret list --env staging 2>/dev/null | grep -o '"name": *"[^"]*"' | sed 's/.*"\([^"]*\)"$/\1/'; }
+          before=$(names)
+          if [ -z "$before" ]; then
+            # Staging always holds some secret (CRON_SECRET at least): an empty list means it could not be read.
+            msg="could not read the staging Worker's secret list, so the production data keys were not checked. Check by hand (wrangler secret list --env staging)."
+            if [ "$GITHUB_REF" = refs/heads/main ]; then echo "::warning::$msg"; exit 0; else echo "::error::$msg"; exit 1; fi
+          fi
+          for key in $keys; do
+            if echo "$before" | grep -qx "$key"; then
+              pnpm exec wrangler secret delete "$key" --env staging < /dev/null >/dev/null 2>&1 || true
+            fi
+          done
+          left=""
+          after=$(names)
+          for key in $keys; do
+            if echo "$after" | grep -qx "$key"; then left="$left $key"; fi
+          done
+          if [ -z "$left" ]; then echo "staging holds no production data key"; exit 0; fi
+          msg="the staging Worker still holds:$left. Delete them by hand (wrangler secret delete NAME --env staging)."
+          if [ "$GITHUB_REF" = refs/heads/main ]; then echo "::warning::$msg"; else echo "::error::$msg"; exit 1; fi
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
 
       - name: Smoke the deployed Worker
         if: ${{ !inputs.front_only }}
@@ -544,7 +558,11 @@ jobs:
             [ "$code" = 400 ] && break
             echo "attempt $attempt: status ${code:-none}"; sleep 5
           done
-          if [ "$code" = 400 ] && jq -e '(.issues.consent_contact // null) == null' body.txt >/dev/null 2>&1; then
+          # MMG-9: a thank-you with persisted false while /api/health says the database is fine
+          # means the app (or the front Worker) acknowledged an enquiry that nothing stored.
+          if [ "$code" = 200 ] && jq -e '.persisted == false' body.txt >/dev/null 2>&1; then
+            echo "::error::POST /api/leads answered 200 with persisted false: an enquiry was acknowledged but not stored (is a data store configured for this target?)"; rm -f body.txt; exit 1
+          elif [ "$code" = 400 ] && jq -e '(.issues.consent_contact // null) == null' body.txt >/dev/null 2>&1; then
             echo "consent optional: status 400, error $(jq -r '.error // "none"' body.txt), consent issue absent"
           elif [ "$code" = 400 ]; then
             echo "::error::the app still answers a consent issue for an unticked box"; rm -f body.txt; exit 1

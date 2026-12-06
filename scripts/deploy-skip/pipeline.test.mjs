@@ -65,7 +65,7 @@ test("staging never gets cron_enabled true, and a rehearsal never reaches produc
   assert.match(noComments(job(caller, "production")), /rehearsal: \$\{\{ inputs\.target == 'rehearse-gate' \}\}/);
   assert.match(noComments(job(caller, "production")), /cron_enabled: true/);
   // The guard refuses both wrong pairs before anything is installed.
-  const guard = target.slice(target.indexOf("- name: Guard"), target.indexOf("- name: Move hosts off Vercel"));
+  const guard = target.slice(target.indexOf("- name: Guard"), target.indexOf("- name: Staging isolation"));
   assert.match(guard, /staging must not run scheduled jobs/);
   assert.match(guard, /a rehearsal never reaches production/);
   assert.match(guard, /unknown target/);
@@ -93,7 +93,18 @@ test("the workflow level and the job level concurrency groups differ", () => {
 test("the rehearsal option exists and the by-hand production job is only for a hand run", () => {
   assert.match(caller, /options: \[staging, production, rehearse-gate, front-staging, front-production\]/);
   assert.match(noComments(job(caller, "production-by-hand")), /if: github\.event_name == 'workflow_dispatch' && inputs\.target == 'production'/);
-  assert.match(noComments(job(caller, "staging")), /if: github\.event_name == 'push' \|\| inputs\.target == 'staging' \|\| inputs\.target == 'rehearse-gate'/);
+  // Audit MMG-17: once the owner's variable STAGING_ISOLATED is 1 a hand run reaches staging only from main; unset, nothing changes.
+  const gate = "(github.ref == 'refs/heads/main' || vars.STAGING_ISOLATED != '1')";
+  assert.ok(
+    noComments(job(caller, "staging")).includes(
+      `if: github.event_name == 'push' || ((inputs.target == 'staging' || inputs.target == 'rehearse-gate') && ${gate})`,
+    ),
+  );
+  assert.ok(noComments(job(caller, "front-staging")).includes(`inputs.target == 'front-staging' && ${gate}`));
+  const refused = noComments(job(caller, "staging-branch-refused"));
+  assert.ok(refused.includes("github.ref != 'refs/heads/main' && vars.STAGING_ISOLATED == '1'"));
+  assert.doesNotMatch(refused, /secrets|uses:/);
+  assert.match(refused, /exit 1/);
 });
 
 test("every called job passes the secrets on", () => {
@@ -120,5 +131,6 @@ test("front_only skips the app build, the app deploy, the secrets and the pre-lo
     assert.match(t, new RegExp(`- name: ${step}\\n\\s+if: \\$\\{\\{ !inputs\\.front_only \\}\\}`), step);
   }
   assert.match(t, /- name: Live build id\n\s+if: \$\{\{ inputs\.front_only \}\}/);
-  assert.match(t, /- name: Move hosts off Vercel\n\s+if: inputs\.target == 'production' && !inputs\.front_only/);
+  // Audit MMG-M15: the step that deleted and recreated DNS records is gone, and nothing else edits DNS.
+  assert.doesNotMatch(t, /Move hosts off Vercel|dns_records|vercel/i);
 });

@@ -27,7 +27,7 @@ jobs:
           node-version-file: .nvmrc
 
       - name: Tests
-        run: node --test scripts/deploy-skip/check.test.mjs scripts/deploy-skip/pipeline.test.mjs
+        run: node --test scripts/deploy-skip/check.test.mjs scripts/deploy-skip/pipeline.test.mjs scripts/deploy/staging-isolation.test.mjs
 
       - name: Check
         run: node scripts/deploy-skip/check.mjs

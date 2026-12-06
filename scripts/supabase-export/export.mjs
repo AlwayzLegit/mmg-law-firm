@@ -4,8 +4,11 @@
 //   MODE=export    node scripts/supabase-export/export.mjs   read everything, upload to R2, read each file back
 //
 // Started by .github/workflows/supabase-export.yml, from main only: every 2 hours on a schedule and by hand.
-// A scheduled run ends at once with "already complete" when a complete export is in the bucket, so the
-// schedule costs nothing after the first good run (a schedule cannot remove itself).
+// A scheduled run ends at once with "already complete" only when a complete export from the last 24 hours is
+// in the bucket (MMG-12). Before, any complete export stopped it for good, so one snapshot was the only copy
+// and it went stale. Now there is a fresh export about once a day, the 7 newest are kept (older ones are
+// deleted after a new one is complete), and a run that cannot export while the newest is over 48 hours old
+// FAILS, so a stale backup is seen in the run list.
 //
 // Order: (a) the R2 bucket mmg-law-supabase-export must exist and must not be public, before Supabase is
 // touched; (b) idle check; (c) probe the database twice; (d) every public table as JSON, paged, with an exact
@@ -14,7 +17,8 @@
 // latest-complete.json. A run that stops before (h) writes no manifest and no pointer.
 //
 // READ-ONLY BY CONSTRUCTION. The HTTP client only sends the requests on the allow list in allowedRequest().
-// Nothing here writes to Supabase.
+// Nothing here writes to Supabase. The only deletes are in the R2 bucket: the objects of an export that is
+// no longer among the 7 newest, named by that export's own manifest.
 //
 // The repo is public, so this log is public: it prints table and bucket names (already in the repo), counts,
 // sizes, the first 12 characters of a checksum, and yes or no. Never a row value, email, file path, host or key.
@@ -44,6 +48,14 @@ export const PART_BYTES = 250 * 1024 * 1024; // uncompressed bytes per tar part,
 export const PAGE = 500;
 export const AUTH_PAGE = 200;
 
+const HOUR_MS = 60 * 60 * 1000;
+/** A scheduled run skips the export while the newest complete one is younger than this. */
+export const FRESH_HOURS = 24;
+/** A run that cannot export fails when the newest complete export is older than this. */
+export const STALE_HOURS = 48;
+/** How many complete exports stay in the bucket. */
+export const KEEP_EXPORTS = 7;
+
 /** The 27 public tables the migrations leave (28 created, trusted_devices dropped in 0034). */
 export const EXPECTED_TABLES = [
   "admin_profiles", "agent_instructions", "agent_questions", "agent_runs", "api_idempotency", "api_keys",
@@ -64,6 +76,136 @@ const stampOf = (d) =>
     .replace(/[-:]/g, "")
     .replace(/\.\d+Z$/, "Z"); // 20261128T215900Z
 const STAMP = /^\d{8}T\d{6}Z$/;
+
+/** The time a stamp names (20261128T215900Z), in ms, or null when it is not a stamp. */
+export function stampMs(stamp) {
+  if (typeof stamp !== "string" || !STAMP.test(stamp)) return null;
+  const ms = Date.parse(
+    `${stamp.slice(0, 4)}-${stamp.slice(4, 6)}-${stamp.slice(6, 8)}T${stamp.slice(9, 11)}:${stamp.slice(11, 13)}:${stamp.slice(13, 15)}Z`,
+  );
+  return Number.isNaN(ms) ? null : ms;
+}
+
+/** Which stamps to keep (the `keep` newest) and which to drop, from any list of stamps. */
+export function splitKept(stamps, keep = KEEP_EXPORTS) {
+  const sorted = [...new Set(stamps.filter((s) => stampMs(s) !== null))].sort();
+  const cut = Math.max(sorted.length - keep, 0);
+  return { drop: sorted.slice(0, cut), kept: sorted.slice(cut) };
+}
+
+/** A manifest object name that is safe to put in a delete: relative, no "." or ".." segment. */
+function safeObjectName(name) {
+  return (
+    typeof name === "string" &&
+    name.length > 0 &&
+    !name.startsWith("/") &&
+    name.split("/").every((seg) => seg !== "" && seg !== "." && seg !== "..")
+  );
+}
+
+/**
+ * Did a failed `wrangler r2 object get` say that the object is not there? Anything else (a network error, a
+ * timeout, a refused token) is a read error, and the caller must not treat the object as absent.
+ */
+export function objectMissing(result) {
+  const text = `${result?.stderr ?? ""}\n${result?.stdout ?? ""}`;
+  return /does not exist|not found|no such key|nosuchkey|\b404\b/i.test(text);
+}
+
+/**
+ * Keep the KEEP_EXPORTS newest complete exports (MMG-12). Called only after the new export, its manifest and
+ * the pointer were read back. exports/index.json lists the complete exports; the first time it is built from
+ * the export the pointer named before this run. An old export is deleted object by object from the names in
+ * its own manifest, then its manifest; it leaves the index only when every delete worked, so a failed delete
+ * is tried again next run. Never throws: a prune that fails must not fail a good export.
+ *
+ * A read that fails is not the same as "not there". Only wrangler's own "does not exist" answer counts as
+ * absent. If the index cannot be read for any other reason, nothing is pruned and the index is not written,
+ * so the list of older exports is never replaced by a shorter one. If an old export's manifest cannot be
+ * read, that export stays in the index and the next run tries again.
+ */
+export function pruneExports({ wrangler, dir, log, stamp, previous }) {
+  try {
+    const pipe = (key) =>
+      wrangler(["r2", "object", "get", `${BUCKET}/${key}`, "--remote", "--pipe"]); // prettier-ignore
+    const del = (key) =>
+      wrangler(["r2", "object", "delete", `${BUCKET}/${key}`, "--remote"]);
+
+    let known = previous ? [previous] : [];
+    const idx = pipe("exports/index.json");
+    if (idx.status === 0) {
+      let listed;
+      try {
+        listed = JSON.parse(idx.stdout).stamps;
+      } catch {
+        listed = null;
+      }
+      if (!Array.isArray(listed)) {
+        log("prune: the index of exports could not be read, nothing pruned and the index left as it is");
+        return;
+      }
+      known = [...known, ...listed];
+    } else if (!objectMissing(idx)) {
+      log("prune: the index of exports could not be read, nothing pruned and the index left as it is");
+      return;
+    }
+    const { drop, kept } = splitKept([...known, stamp]);
+    const still = [];
+    let pruned = 0;
+    for (const old of drop) {
+      if (old === stamp) continue; // never the export this run just made
+      const man = pipe(`exports/${old}/manifest.json`);
+      if (man.status !== 0 && objectMissing(man)) {
+        // No manifest: it was pruned before, or it never was a complete export. Nothing to name, so nothing is deleted.
+        continue;
+      }
+      let names = null;
+      if (man.status === 0) {
+        try {
+          const objects = JSON.parse(man.stdout).objects;
+          if (Array.isArray(objects)) names = objects.map((o) => o?.name);
+        } catch {
+          names = null;
+        }
+      }
+      if (!names) {
+        // The read failed or the manifest is not readable: keep the stamp so a later run tries again.
+        log(`prune: the manifest of exports/${old}/ could not be read, the next run tries again`);
+        still.push(old);
+        continue;
+      }
+      if (!names.every(safeObjectName)) {
+        log(`prune: exports/${old}/ left in place, its manifest names an unexpected object`);
+        still.push(old);
+        continue;
+      }
+      let failed = 0;
+      for (const name of names) {
+        if (del(`exports/${old}/${name}`).status !== 0) failed++;
+      }
+      // The manifest goes last: while it is there, a later run can still name the objects.
+      if (failed === 0 && del(`exports/${old}/manifest.json`).status === 0) {
+        pruned++;
+        log(`prune: deleted exports/${old}/ (${names.length} objects)`);
+      } else {
+        log(`prune: exports/${old}/ not fully deleted, the next run tries again`);
+        still.push(old);
+      }
+    }
+    const indexFile = join(dir, "index.json");
+    writeFileSync(
+      indexFile,
+      JSON.stringify({ stamps: [...still, ...kept].sort() }),
+    );
+    const put = wrangler(["r2", "object", "put", `${BUCKET}/exports/index.json`, "--file", indexFile, "--content-type", "application/json", "--remote"]); // prettier-ignore
+    if (put.status !== 0) log("prune: the index of exports was not written");
+    log(
+      `exports kept: ${kept.length} (the ${KEEP_EXPORTS} newest are kept), deleted this run: ${pruned}`,
+    );
+  } catch {
+    log("prune: stopped early, the next run tries again");
+  }
+}
 
 // ---- the allow list -------------------------------------------------------------------------------------------
 
@@ -347,6 +489,7 @@ export function splitParts(files, limit = PART_BYTES) {
  * The whole run, with every outside call passed in so a test can fake them.
  * deps: request (the read-only client) wrangler(args) tar({ out, base, files }) dir now() sleep() log()
  * Returns { outcome: "complete" | "already complete" | "database not answering" | "preflight", prefix? }
+ * Throws ExportError (the run fails) when it cannot export and the newest complete export is over STALE_HOURS old.
  */
 export async function run({ mode, event, force, deps }) {
   const { request, wrangler, tar, dir, log, sleep } = deps;
@@ -361,8 +504,9 @@ export async function run({ mode, event, force, deps }) {
   if (refusal) throw new ExportError(refusal);
   log(`bucket ${BUCKET}: exists, not public`);
 
-  // (b) idle check: a scheduled export stops at once when a complete export is already in the bucket
-  if (mode === "export" && event === "schedule" && force !== "yes") {
+  // (b) the newest complete export, from the pointer, and how old it is (MMG-12)
+  let newest = null; // { stamp, hours }
+  if (mode === "export") {
     const ptr = wrangler([
       "r2",
       "object",
@@ -374,15 +518,33 @@ export async function run({ mode, event, force, deps }) {
     if (ptr.status === 0) {
       try {
         const stamp = JSON.parse(ptr.stdout).stamp;
-        if (STAMP.test(stamp)) {
-          log(`already complete: exports/${stamp}/`);
-          return { outcome: "already complete", prefix: `exports/${stamp}` };
-        }
+        const ms = stampMs(stamp);
+        if (ms !== null)
+          newest = {
+            stamp,
+            hours: Math.floor((deps.now().getTime() - ms) / HOUR_MS),
+          };
       } catch {
         /* an unreadable pointer is not a complete export: go on */
       }
     }
   }
+  // Idle check: a scheduled export stops at once only while the newest complete export is fresh.
+  if (
+    newest &&
+    event === "schedule" &&
+    force !== "yes" &&
+    newest.hours < FRESH_HOURS
+  ) {
+    log(
+      `already complete: exports/${newest.stamp}/ is ${Math.max(newest.hours, 0)} hours old, the next export is due at ${FRESH_HOURS}`,
+    );
+    return { outcome: "already complete", prefix: `exports/${newest.stamp}` };
+  }
+  if (newest)
+    log(
+      `newest complete export: exports/${newest.stamp}/, ${newest.hours} hours old`,
+    );
 
   // (c) probe the database twice, 30 seconds apart
   let answers = false;
@@ -399,6 +561,11 @@ export async function run({ mode, event, force, deps }) {
     }
   }
   if (!answers) {
+    // MMG-12: quiet only while a recent copy exists. A stale backup must be seen.
+    if (newest && newest.hours > STALE_HOURS)
+      throw new ExportError(
+        `database not answering and the newest complete export is ${newest.hours} hours old (limit ${STALE_HOURS}): the backup is stale`,
+      );
     log("database not answering, no export this run");
     return { outcome: "database not answering" };
   }
@@ -625,6 +792,9 @@ export async function run({ mode, event, force, deps }) {
     !verified("exports/latest-complete.json", pointerFile, "application/json")
   )
     throw new ExportError("the read-back failed for latest-complete.json");
+
+  // (i) keep the newest KEEP_EXPORTS complete exports; only now, with the new one complete and read back
+  pruneExports({ wrangler, dir, log, stamp, previous: newest?.stamp });
 
   log(
     `export complete: ${prefix}/ tables ${tables.length} of ${names.length}, rows ${rowTotal}, auth users ${users.length} (hashes no), files ${fileTotal} (${storage.map((s) => `${s.bucket} ${s.objects.length}`).join(", ") || "none"}), read back ok`,

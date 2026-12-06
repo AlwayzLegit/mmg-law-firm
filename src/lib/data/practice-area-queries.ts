@@ -16,10 +16,8 @@ import {
   type Subtopic,
 } from "@/lib/data/practice-area-content";
 import type { FaqItem } from "@/lib/data/faqs";
-import {
-  getStaticSupabase,
-  isSupabaseConfigured,
-} from "@/lib/supabase/server";
+import { isDataConfigured } from "@/lib/db/configured";
+import { getStaticSupabase } from "@/lib/supabase/server";
 
 export type PracticeAreaContentRow = {
   intro_md: string | null;
@@ -64,7 +62,7 @@ export async function getPracticeAreaContent(
   const staticContent = PRACTICE_AREA_CONTENT[slug];
 
   let dbRow: PracticeAreaContentRow | null = null;
-  if (isSupabaseConfigured()) {
+  if (isDataConfigured()) {
     const supabase = getStaticSupabase();
     const { data, error } = await supabase
       .from("practice_areas")

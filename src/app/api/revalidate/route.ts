@@ -1,30 +1,51 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { revalidatePath, revalidateTag } from "next/cache";
 
+import { safeEqual } from "@/lib/api/auth";
 import { env } from "@/lib/env";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 /**
- * On-demand revalidation hook. Authorize via REVALIDATE_SECRET (header or
- * query). Body shape:
+ * On-demand revalidation hook. Authorize with REVALIDATE_SECRET in the
+ * `x-revalidate-secret` header. Body shape:
  *   { paths?: string[], tags?: string[] }
+ *
+ * Audit MMG-M16: send the secret in the header. A `?secret=` query string is
+ * still accepted for now, because a caller outside this repository may use it,
+ * but it is deprecated: secrets in URLs land in access logs, browser history
+ * and analytics referrers (the cron routes dropped it for that reason,
+ * src/lib/cron/auth.ts). The header wins when both are sent, each use of the
+ * query string logs one line (never the value), and the compare is constant
+ * time. Remove the query string once that line stops appearing in the logs.
  *
  * Next.js 16 requires a cacheLife profile arg to revalidateTag. We use 'max'
  * since our content is infrequent and stale-while-revalidate is fine.
  */
 export async function POST(request: NextRequest) {
-  const secretHeader = request.headers.get("x-revalidate-secret");
-  const secretQuery = new URL(request.url).searchParams.get("secret");
-  const provided = secretHeader ?? secretQuery;
+  const fromHeader = request.headers.get("x-revalidate-secret") ?? "";
+  const fromQuery = fromHeader
+    ? ""
+    : (new URL(request.url).searchParams.get("secret") ?? "");
+  const provided = fromHeader || fromQuery;
 
-  if (!env.REVALIDATE_SECRET || provided !== env.REVALIDATE_SECRET) {
+  if (
+    !env.REVALIDATE_SECRET ||
+    !provided ||
+    !safeEqual(provided, env.REVALIDATE_SECRET)
+  ) {
     return NextResponse.json(
       { ok: false, error: "unauthorized" },
       {
         status: 401,
       },
+    );
+  }
+
+  if (fromQuery) {
+    console.warn(
+      "[revalidate] deprecated: the secret came in the query string; send it in the x-revalidate-secret header",
     );
   }
 

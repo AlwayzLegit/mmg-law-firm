@@ -277,26 +277,13 @@ other than `NEXT_PUBLIC_SITE_URL` gets `X-Robots-Tag: noindex` from
 `src/proxy.ts`, so staging and the workers.dev URL never compete with
 production in search.
 
-**Moving the production secrets from Vercel (one pass, no copying).**
-Vercel never reveals "sensitive" values, so they are exported from inside a
-production build instead: `pnpm build` first runs
-`scripts/vercel-secrets-to-github.mjs`, which does nothing unless
-`SYNC_SECRETS_GITHUB_TOKEN` is set. To run it once:
-
-1. GitHub → Settings → Developer settings → Fine-grained tokens → Generate:
-   repository `mmg-law-firm` only, permissions **Secrets: Read and write**
-   and **Environments: Read and write**, expiry 1 day.
-2. Vercel → Project → Settings → Environment Variables → add
-   `SYNC_SECRETS_GITHUB_TOKEN` = that token, Production only.
-3. Vercel → Deployments → latest production → Redeploy (without the build
-   cache). The build log shows `[secrets-sync] set N/N: <key names>`.
-4. Delete `SYNC_SECRETS_GITHUB_TOKEN` from Vercel and revoke the token.
-
-The values land in the GitHub environments `cloudflare-production` and
-`cloudflare-staging`, which the "Cloudflare deploy" workflow reads for the
+**Where the secrets live.** In the GitHub environments `cloudflare-production`
+and `cloudflare-staging`, which the "Cloudflare deploy" workflow reads for the
 build and forwards to the matching Worker (staging's build drops the
-analytics keys). Keys not set on Vercel are listed as skipped. The
-sync never fails the build.
+analytics keys). They were moved there from Vercel once, in October 2026, by a
+script that ran inside a Vercel production build. That script, its build step
+and its test were removed (audit MMG-M15): `pnpm build` is `next build` again,
+and no build can write GitHub secrets.
 
 ## 7. Smoke test the live site
 
@@ -773,12 +760,22 @@ after the move, so only a password is lost.
 **When it runs.** On a schedule every 2 hours (`17 */2 * * *`) and by hand
 (Actions, Supabase safety export, Run workflow; run it from main).
 
-- A scheduled run ends at once with `already complete: exports/[stamp]/` when
-  `latest-complete.json` is in the bucket. A schedule cannot remove itself, so this
-  idle rule is how it "stops": the run costs about a minute.
+- A scheduled run ends at once with `already complete: exports/[stamp]/ is N hours
+  old, ...` only while the newest complete export is under 24 hours old (MMG-12).
+  Before, any complete export stopped every later run, so the single snapshot of
+  Nov 29 was the only copy. Now the first scheduled run after 24 hours exports
+  again: about one fresh export a day.
+- The 7 newest complete exports are kept. After a new export, its manifest and
+  the pointer are read back, the oldest beyond 7 is deleted: its objects (named by
+  its own manifest) first, its manifest last. `exports/index.json` lists the
+  complete exports. A delete that fails is tried again by the next run and never
+  fails a good export. Folders left by a run that stopped early have no manifest
+  and are not touched.
 - If the database answers neither of two probes 30 seconds apart, the run prints
-  `database not answering, no export this run` and ends green. Expected while
-  Supabase is down; not a failure.
+  `database not answering, no export this run` and ends green while the newest
+  complete export is at most 48 hours old. Past 48 hours the run FAILS (red) with
+  `database not answering and the newest complete export is N hours old (limit
+  48): the backup is stale`, every 2 hours, until an export succeeds.
 - A database that goes down mid-export fails the run (red). Nothing is marked
   complete; the next scheduled run tries again.
 - Hand start inputs: `mode` preflight (default: reads and counts, uploads nothing,
@@ -829,8 +826,10 @@ only, has no pull request trigger, and holds only `CLOUDFLARE_API_TOKEN` and
 **How to run it.** Actions, Staging copy (MMG Law), Run workflow, from main.
 
 1. `dry_run` true (the default). Reads the export, checks every checksum and that
-   staging D1 has the tables, prints `dry run: would write N rows in 3 tables ...`
-   and `dry run: nothing written`. Nothing is written.
+   staging D1 has the tables, reads the staging keys back with SELECTs
+   (`dry run: read back staging keys, 27 tables in 6 queries, [K] keys`, OPS-554),
+   prints `dry run: would write N rows in 3 tables ...` and `dry run: nothing written`.
+   Nothing is written.
 2. `dry_run` false. Loads, then reads both sides back. It prints, for each table,
    `table [name]: export [n], d1 [n], match yes` (counts and a checksum of every
    row's primary key), then `auth users: export 6, d1 6, invites 6`,
@@ -847,7 +846,13 @@ scope changed, which is the owner's.
 
 **The log is public** (the repo is public): table names, counts, yes or no, never a
 row value, email or file name. A row above D1's 100 KB statement limit is refused
-by table name.
+by table name. A generated column is never written (`blog_posts.word_count`,
+computed by D1; the log says `1 generated column left to D1`). Verify reads the keys
+in groups of at most 5 tables, because D1 refuses a compound SELECT with more than 5
+terms. A failed load file keeps wrangler's raw text (token replaced) privately under
+`diagnostics/[run stamp]/load-file-N.txt` in the export bucket and prints only that
+key and its length, which Claude in chat reads through the Cloudflare connector
+(OPS-554).
 
 **Way back.** The tool changes nothing until a person runs it. A bad staging copy is
 undone by running it again (same values) or by re-applying the migrations to an
@@ -892,3 +897,62 @@ staging behave as before.
   sees only the live location page; an intake user's blog insert is refused with
   42501 while a staff user's passes).
 - Way back: revert the merge. Nothing live uses it yet.
+
+## Staging isolation (audit MMG-17)
+
+Staging used the production Supabase project and its service-role key, and unmerged
+branches were deployed to it by hand runs. One repository variable,
+`STAGING_ISOLATED`, turns the fix on. **Until it is set to `1`, nothing changes:**
+branches can still be deployed to staging by hand (the D1 proof runs of OPS-467 and
+the copy rehearsals need that) and staging keeps the keys it has today.
+
+**What the repository does once `STAGING_ISOLATED` is `1`.**
+
+- `.github/workflows/cloudflare-deploy.yml`: a hand run with target `staging`,
+  `rehearse-gate` or `front-staging` runs only from `main`. From any other branch the
+  job `staging-branch-refused` fails with one line that says why. A push to `main` is
+  unchanged.
+- `.github/workflows/cloudflare-deploy-target.yml`, step "Staging isolation"
+  (`scripts/deploy/staging-isolation.mjs`): for a staging deploy it also reads
+  `wrangler.jsonc`. When `env.staging` names its own D1 database (binding `DB`, a real
+  id), its own media bucket (binding `MEDIA`) and all three provider switches
+  (`DATA_PROVIDER=d1`, `AUTH_PROVIDER=better-auth`, `STORAGE_PROVIDER=r2`), the three
+  production data keys (`NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`,
+  `SUPABASE_SERVICE_ROLE_KEY`) are withheld from the staging build and Worker, and the
+  step "Remove production data keys from staging" deletes them from the staging Worker
+  and reads the list back (names only).
+- If the variable is `1` while `wrangler.jsonc` still has a placeholder or no staging
+  database, a deploy from `main` prints a warning and hands the keys over as before, so
+  the build does not break.
+- Production is never touched by any of this.
+
+**What the owner does, in this order.**
+
+1. Finish the proof runs from branches first: they stop working at step 3.
+2. Merge OPS-467 (pull request 273): it gives `env.staging` its D1 database, media
+   bucket and the three switches. Run the staging copy and one staging deploy from
+   `main`, and check `/api/health` on staging says `"db":"d1"`.
+3. In GitHub, Settings, Secrets and variables, Actions, Variables: add the repository
+   variable `STAGING_ISOLATED` with the value `1`. It must be a repository variable:
+   the caller workflow reads it before any environment is chosen. From here on only
+   `main` is deployed to staging.
+4. Run "Cloudflare deploy" with target `staging` from `main`. The log must print
+   `staging isolation: on` and `staging holds no production data key`.
+5. In the GitHub environment `cloudflare-staging`, delete the three secrets named
+   above if they are set there (they fall back to the repository secrets otherwise,
+   which the workflow now withholds from staging).
+6. In the same environment, set "Deployment branches" to `main` only. This is the only
+   hard stop: a branch can change its own copy of a workflow file, so the checks in the
+   repository stop the routine case, not a deliberate one.
+
+**Still shared after this.** The staging Worker keeps the firm's Resend key and
+notify address, so a staging enquiry can still send an email, and the `LEADS` binding
+(marked as a rehearsal on the board). The 5xx counter and the admin redirects read
+Supabase REST directly and simply stop on staging once the keys are gone.
+
+**Way back.** Delete the variable `STAGING_ISOLATED` (or set it to anything but `1`)
+and deploy staging from `main`: the keys are pushed to the staging Worker again, and
+branches can be deployed to staging by hand again.
+
+**Tests.** `node --test scripts/deploy/staging-isolation.test.mjs` (also a step of
+"Deploy skip check").
