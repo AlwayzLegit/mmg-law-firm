@@ -9,11 +9,15 @@ import { test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import {
   CopyError,
+  D1_MAX_COMPOUND,
+  EXPECTED_TABLES,
+  GENERATED_COLUMNS,
   STAGING_BUCKET,
   STAGING_DB,
   contentTypeOf,
   d1Cause,
   encodeValue,
+  generatedColumnsOf,
   loadOrder,
   packStatements,
   getWithRetry,
@@ -24,6 +28,7 @@ import {
   scrubTail,
   sqlLiteral,
   upsertStatement,
+  withoutSecrets,
 } from "./copy.mjs";
 import { buildFixtureExport } from "./fixture.mjs";
 
@@ -60,6 +65,8 @@ function makeDeps({ root, db, r2 = new Map(), dir = mkdtempSync(join(tmpdir(), "
       },
       d1Query: (sql) => {
         try {
+          // D1 refuses a compound SELECT with more than 5 terms (measured on mmg-law-staging, 2026-12-06); node:sqlite does not.
+          if ((sql.match(/ UNION ALL /g)?.length ?? 0) + 1 > D1_MAX_COMPOUND) throw new Error("too many terms in compound SELECT: SQLITE_ERROR");
           return { ok: true, rows: db.prepare(sql).all() };
         } catch {
           return { ok: false };
@@ -165,6 +172,16 @@ test("a dry run reads and checks everything and writes nothing", async () => {
   assert.equal(count(db, "counties"), 0);
   assert.ok(t.log.includes("dry run: nothing written"));
   assert.ok(t.log.some((l) => /would write 4 rows in 3 tables, 2 users and 2 files/.test(l)));
+  // OPS-554: the dry run reads the staging keys back (a SELECT) and says how many tables, queries and keys
+  assert.ok(t.log.includes("dry run: read back staging keys, 3 tables in 1 queries, 0 keys"));
+});
+
+test("a dry run that cannot read the staging keys back says which query failed (OPS-554)", async () => {
+  const { root } = buildFixtureExport();
+  const t = makeDeps({ root, db: memoryD1() });
+  const q = t.deps.d1Query;
+  t.deps.d1Query = (sql) => (/UNION ALL/.test(sql) || /AS k FROM/.test(sql) ? { ok: false } : q(sql));
+  await assert.rejects(run({ dryRun: true, target: "local-fixture", deps: t.deps }), /dry run: the staging tables could not be read back \(query 1 of 1\)/);
 });
 
 test("a write run loads tables, users and files, and verifies both sides", async () => {
@@ -300,9 +317,184 @@ test("a denied token is said plainly", async () => {
   await assert.rejects(run({ dryRun: false, target: "local-fixture", deps: t2.deps }), /refused: the token may not write R2/);
 });
 
-test("pkQuery builds one SELECT for every table with the key as text", () => {
+test("pkQuery gives statements of at most 5 SELECT terms, every table once (OPS-554)", () => {
   const q = pkQuery(["counties", "cities"]);
-  assert.match(q, /SELECT 'counties' AS t, CAST\("id" AS TEXT\) AS k FROM "counties" UNION ALL SELECT 'cities'/);
+  assert.equal(q.length, 1);
+  assert.match(q[0], /SELECT 'counties' AS t, CAST\("id" AS TEXT\) AS k FROM "counties" UNION ALL SELECT 'cities'/);
+  const all = pkQuery(EXPECTED_TABLES);
+  assert.equal(D1_MAX_COMPOUND, 5);
+  assert.equal(all.length, 6, "27 tables in groups of 5 are 6 statements");
+  for (const sql of all) assert.ok(sql.split(" UNION ALL ").length <= 5, "no statement above 5 terms");
+  const named = all.flatMap((sql) => [...sql.matchAll(/SELECT '(\w+)' AS t/g)].map((m) => m[1]));
+  assert.deepEqual([...named].sort(), [...EXPECTED_TABLES].sort());
+});
+
+test("a composite key is still one string per row in the grouped read (OPS-554)", () => {
+  const [q] = pkQuery(["error_counts"]);
+  assert.match(q, /CAST\("env" AS TEXT\) \|\| char\(31\) \|\| CAST\("route" AS TEXT\) \|\| char\(31\) \|\| CAST\("hour" AS TEXT\)/);
+});
+
+// ---- generated columns (OPS-554) ----------------------------------------------------------------------------
+
+test("the generated columns are read from the real migrations: only blog_posts.word_count today (OPS-554)", () => {
+  assert.deepEqual(GENERATED_COLUMNS, { blog_posts: ["word_count"] });
+  const sample = `CREATE TABLE IF NOT EXISTS t (\n  -- a GENERATED ALWAYS AS comment\n  a TEXT,\n  b INTEGER GENERATED ALWAYS AS (a || 'x') STORED\n);\nCREATE TABLE u (\n  c INTEGER\n);`;
+  assert.deepEqual(generatedColumnsOf(sample), { t: ["b"] });
+});
+
+test("a blog_posts row that carries word_count gives a statement without it, and D1 computes it (OPS-554)", () => {
+  const row = { id: "b-1", slug: "s", title: "T", body_md: "one two three four", word_count: 99 };
+  const sql = upsertStatement("blog_posts", row);
+  assert.doesNotMatch(sql, /word_count/);
+  assert.match(sql, /"body_md"/);
+  const db = memoryD1();
+  db.exec(sql);
+  assert.equal(db.prepare("SELECT word_count AS n FROM blog_posts WHERE id = 'b-1'").get().n, 4, "computed from the body, not the exported 99");
+  db.exec(sql); // the upsert path on a second load
+  assert.equal(count(db, "blog_posts"), 1);
+  // a column the schema does not know is still refused, and the generated one stays known
+  assert.throws(() => upsertStatement("blog_posts", { ...row, nope: 1 }), /column\(s\) the D1 schema does not know/);
+});
+
+test("the same statement before the fix fails on D1's own rule: writing word_count is refused (OPS-554)", () => {
+  const db = memoryD1();
+  assert.throws(() => db.exec(`INSERT INTO blog_posts (id, slug, title, body_md, word_count) VALUES ('b', 's', 't', 'x', 5)`), /generated column/);
+});
+
+test("a write run over 8 tables reads the keys back in 2 queries, and word_count is left to D1 (OPS-554)", async () => {
+  const extra = {
+    testimonials: [{ id: "q-1", client_initials: "A.B.", quote: "invented" }],
+    rate_limits: [{ key: "k-1" }],
+    error_counts: [{ env: "e", route: "r", hour: "h" }],
+    firm_settings: [{ id: 1 }],
+    blog_posts: [{ id: "b-1", slug: "s-1", title: "T", body_md: "one two three", word_count: 99 }],
+  };
+  const { root } = buildFixtureExport(undefined, extra);
+  const db = memoryD1();
+  const t = makeDeps({ root, db });
+  const res = await run({ dryRun: false, target: "local-fixture", deps: t.deps });
+  assert.equal(res.outcome, "complete");
+  assert.ok(t.log.includes("table blog_posts: 1 generated column left to D1 (word_count)"));
+  assert.equal(db.prepare("SELECT word_count AS n FROM blog_posts").get().n, 3);
+  assert.ok(t.log.includes("table error_counts: export 1, d1 1, match yes"));
+  assert.ok(t.log.includes("table blog_posts: export 1, d1 1, match yes"));
+  assert.ok(t.log.includes("copy fixture: 8 tables match, 2 users, 2 files"));
+  // the dry run on the same export: 8 tables in 2 queries
+  const dry = makeDeps({ root, db: memoryD1() });
+  await run({ dryRun: true, target: "local-fixture", deps: dry.deps });
+  assert.ok(dry.log.includes("dry run: read back staging keys, 8 tables in 2 queries, 0 keys"));
+});
+
+test("a failed grouped read says which query failed (OPS-554)", async () => {
+  const { root } = buildFixtureExport(undefined, {
+    testimonials: [{ id: "q-1", client_initials: "A.B.", quote: "invented" }],
+    rate_limits: [{ key: "k-1" }],
+    error_counts: [{ env: "e", route: "r", hour: "h" }],
+    firm_settings: [{ id: 1 }],
+    blog_posts: [{ id: "b-1", slug: "s-1", title: "T", body_md: "x" }],
+  });
+  const t = makeDeps({ root, db: memoryD1() });
+  const q = t.deps.d1Query;
+  let reads = 0;
+  t.deps.d1Query = (sql) => (/ AS k FROM /.test(sql) && ++reads === 2 ? { ok: false } : q(sql));
+  await assert.rejects(run({ dryRun: false, target: "local-fixture", deps: t.deps }), /verify failed: the staging tables could not be read back \(query 2 of 2\)/);
+});
+
+// ---- the cause kept privately (OPS-554) ---------------------------------------------------------------------
+
+test("d1Cause knows the generated column, compound, size and syntax shapes and prints fixed words only (OPS-554)", () => {
+  assert.equal(d1Cause(`cannot INSERT into generated column "word_count"`, 1), "cannot INSERT into generated column word_count");
+  assert.equal(d1Cause(`cannot UPDATE generated column "word_count"`, 1), "cannot UPDATE generated column word_count");
+  assert.equal(d1Cause(`cannot INSERT into generated column "bad name"`, 1), "cannot INSERT into generated column");
+  assert.equal(d1Cause("too many terms in compound SELECT: SQLITE_ERROR", 1), "too many terms in compound SELECT");
+  assert.equal(d1Cause("string or blob too big: SQLITE_TOOBIG", 1), "string or blob too big");
+  assert.equal(d1Cause(`near 'Secret Value': syntax error`, 1), "syntax error");
+  assert.equal(d1Cause("syntax error near 'Secret Value'", 1), "syntax error");
+  assert.equal(d1Cause(`unrecognized token: "'Secret Value"`, 1), "unrecognized token");
+  // what the real run met before this change: the message is now a known shape
+  assert.equal(d1Cause(`X [ERROR] cannot INSERT into generated column "word_count": SQLITE_ERROR`, 1), "cannot INSERT into generated column word_count");
+});
+
+test("a failed load keeps wrangler's raw text privately and prints only the key and the length (OPS-554)", async () => {
+  const { root } = buildFixtureExport();
+  const t = makeDeps({ root, db: memoryD1() });
+  const raw = `X [ERROR] weird failure near 'Secret Value' for who@example.test at https://x.test/p`;
+  const kept = [];
+  const d1File = t.deps.d1File;
+  let seen = 0;
+  t.deps.d1File = (f) => (++seen === 2 ? { ok: false, cause: d1Cause(raw, 1), raw } : d1File(f));
+  t.deps.keepRaw = (key, text) => {
+    kept.push({ key, text });
+    return { ok: true };
+  };
+  await assert.rejects(run({ dryRun: false, target: "local-fixture", deps: t.deps }), /the load failed \(file 2 of 2, tables: auth_users\): unrecognized error/);
+  assert.deepEqual(kept, [{ key: "diagnostics/20261129T120000Z/load-file-2.txt", text: raw }]);
+  assert.ok(t.log.includes(`raw output of file 2 kept privately: diagnostics/20261129T120000Z/load-file-2.txt (${raw.length} characters)`));
+  assert.ok(t.log.some((l) => /^file 2: 2 statements, largest \d+ bytes \(table auth_users\)$/.test(l)));
+  const all = t.log.join("\n");
+  for (const secret of ["Secret", "who@", "example", "https", "weird"]) assert.ok(!all.includes(secret), `the log must not hold ${secret}`);
+});
+
+test("a raw text that cannot be kept, and the local fixture, are said in one line (OPS-554)", async () => {
+  const { root } = buildFixtureExport();
+  const fail = (deps) => {
+    const d1File = deps.d1File;
+    let seen = 0;
+    deps.d1File = (f) => (++seen === 2 ? { ok: false, cause: "x", raw: "raw" } : d1File(f));
+  };
+  const a = makeDeps({ root, db: memoryD1() });
+  fail(a.deps);
+  a.deps.keepRaw = () => ({ ok: false, status: 7 });
+  await assert.rejects(run({ dryRun: false, target: "local-fixture", deps: a.deps }), /the load failed/);
+  assert.ok(a.log.includes("raw output of file 2 could not be kept (exit 7)"));
+  const b = makeDeps({ root, db: memoryD1() });
+  fail(b.deps);
+  b.deps.keepRaw = () => ({ ok: false, local: true });
+  await assert.rejects(run({ dryRun: false, target: "local-fixture", deps: b.deps }), /the load failed/);
+  assert.ok(b.log.includes("raw output not kept: local fixture"));
+});
+
+test("a denied token keeps nothing: no raw text goes anywhere (OPS-554)", async () => {
+  const { root } = buildFixtureExport();
+  const t = makeDeps({ root, db: memoryD1() });
+  let puts = 0;
+  t.deps.keepRaw = () => (puts++, { ok: true });
+  t.deps.d1File = () => ({ ok: false, denied: true, raw: "403 not authorized" });
+  await assert.rejects(run({ dryRun: false, target: "local-fixture", deps: t.deps }), /refused: the token may not edit D1/);
+  assert.equal(puts, 0);
+});
+
+test("the real keepRaw puts the text under the key in the export bucket; the local target puts nothing (OPS-554)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "copy-keep-"));
+  const log = join(dir, "args.json");
+  const fake = join(dir, "fake-wrangler.cjs");
+  writeFileSync(fake, `const fs = require("node:fs"); const a = process.argv.slice(2); const f = a[a.indexOf("--file") + 1];
+fs.writeFileSync(${JSON.stringify(log)}, JSON.stringify({ args: a, body: fs.readFileSync(f, "utf8") }));`);
+  const real = realDeps(dir, "staging", { CLOUDFLARE_API_TOKEN: "tok-0123456789" }, { wrangler: [process.execPath, fake] });
+  assert.deepEqual(real.keepRaw("diagnostics/20261206T000000Z/load-file-7.txt", "the raw text"), { ok: true, status: 0 });
+  const { args, body } = JSON.parse(readFileSync(log, "utf8"));
+  assert.equal(body, "the raw text");
+  assert.deepEqual(args.slice(0, 4), ["r2", "object", "put", "mmg-law-supabase-export/diagnostics/20261206T000000Z/load-file-7.txt"]);
+  assert.ok(args.includes("--remote") && args.includes("text/plain"));
+  assert.equal(existsSync(join(dir, "raw-output.txt")), false, "the temp file is removed");
+  assert.deepEqual(realDeps(dir, "local-fixture", {}).keepRaw("k", "t"), { ok: false, local: true });
+});
+
+test("the raw text has the token and account id replaced, and a failed real file carries it (OPS-554)", () => {
+  assert.equal(withoutSecrets("a tok-0123456789 b acct-9876543210 c", { CLOUDFLARE_API_TOKEN: "tok-0123456789", CLOUDFLARE_ACCOUNT_ID: "acct-9876543210" }), "a [x] b [x] c");
+  assert.equal(withoutSecrets("short ab", { CLOUDFLARE_API_TOKEN: "ab" }), "short ab", "a value under 8 characters is not replaced");
+  const dir = mkdtempSync(join(tmpdir(), "copy-fail-"));
+  const fake = join(dir, "fake-wrangler.cjs");
+  writeFileSync(fake, `process.stderr.write("X [ERROR] cannot INSERT into generated column \\"word_count\\" token tok-0123456789"); process.exit(1);`);
+  const real = realDeps(dir, "staging", { CLOUDFLARE_API_TOKEN: "tok-0123456789" }, { wrangler: [process.execPath, fake] });
+  const r = real.d1File(join(dir, "x.sql"));
+  assert.equal(r.ok, false);
+  assert.equal(r.cause, "cannot INSERT into generated column word_count");
+  assert.match(r.raw, /token \[x\]/);
+  assert.doesNotMatch(r.raw, /tok-0123456789/);
+  const ok = realDeps(dir, "staging", {}, { wrangler: [process.execPath, "-e", "0"] }).d1File(join(dir, "x.sql"));
+  assert.equal(ok.ok, true);
+  assert.equal(ok.raw, undefined);
 });
 
 // ---- reads from R2 with a time limit and tries (OPS-541) ----------------------------------------------------
