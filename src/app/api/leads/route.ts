@@ -98,7 +98,9 @@ export async function POST(request: NextRequest) {
   const isSpam = detectSpam({
     fullName: parsed.data.full_name,
     description: parsed.data.description,
+    honeypot: parsed.data.hp_q7,
     company: parsed.data.company,
+    elapsedMs: parsed.data.elapsed_ms,
   });
 
   const consentAt = new Date().toISOString();

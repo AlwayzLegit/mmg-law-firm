@@ -14,8 +14,9 @@ export const maxDuration = 60;
 /**
  * Daily agenda email. Authorized by CRON_SECRET as
  * "Authorization: Bearer <CRON_SECRET>" (see src/lib/cron/auth.ts). Emails
- * leads waiting for a first call, the day's overdue/due tasks, due follow-ups
- * and near statute deadlines to LEAD_NOTIFY_EMAIL. Skips sending on an empty
+ * leads waiting for a first call, the day's overdue/due tasks, due follow-ups,
+ * near statute deadlines and the last 24 hours of spam-flagged enquiries
+ * (MMG-11) to LEAD_NOTIFY_EMAIL. Skips sending on an empty
  * day so it never becomes noise. PII-light by construction (see
  * getDailyAgenda).
  */
@@ -59,6 +60,7 @@ async function handle(request: NextRequest) {
     waiting: agenda.waiting.length,
     breaches: agenda.breaches,
     deadlines: agenda.deadlines.length,
+    spamFlagged: agenda.spamFlagged.length,
   });
 }
 

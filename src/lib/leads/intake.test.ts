@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 
-import { detectSpam, escapeHtml, parseClientIp } from "./intake";
+import {
+  detectSpam,
+  escapeHtml,
+  MIN_SUBMIT_MS,
+  parseClientIp,
+  submittedTooFast,
+} from "./intake";
 
 describe("parseClientIp", () => {
   it("takes the first hop of x-forwarded-for", () => {
@@ -58,6 +64,23 @@ describe("detectSpam", () => {
 
   it("ignores an empty / whitespace-only honeypot", () => {
     expect(detectSpam({ fullName: "Jane Doe", company: "   " })).toBe(false);
+  });
+
+  // MMG-11: the form's field is hp_q7 now; "company" is the old name, still read.
+  it("flags the renamed honeypot field", () => {
+    expect(detectSpam({ fullName: "Jane Doe", honeypot: "buy-now" })).toBe(true);
+    expect(detectSpam({ fullName: "Jane Doe", honeypot: "   " })).toBe(false);
+  });
+
+  it("flags a form sent faster than a person can, and nothing else about timing", () => {
+    expect(detectSpam({ fullName: "Jane Doe", elapsedMs: 0 })).toBe(true);
+    expect(detectSpam({ fullName: "Jane Doe", elapsedMs: MIN_SUBMIT_MS - 1 })).toBe(true);
+    expect(detectSpam({ fullName: "Jane Doe", elapsedMs: MIN_SUBMIT_MS })).toBe(false);
+    expect(detectSpam({ fullName: "Jane Doe", elapsedMs: 45_000 })).toBe(false);
+    // Absent (an older client, a held enquiry) is never "too fast".
+    expect(detectSpam({ fullName: "Jane Doe" })).toBe(false);
+    expect(detectSpam({ fullName: "Jane Doe", elapsedMs: null })).toBe(false);
+    expect(submittedTooFast(Number.NaN)).toBe(false);
   });
 
   it("flags a URL in the name field", () => {

@@ -56,6 +56,7 @@ export function agendaSubject(agenda: DailyAgenda): string {
   if (agenda.todayTasks.length) parts.push(`${agenda.todayTasks.length} due`);
   if (agenda.followUps.length) parts.push(`${agenda.followUps.length} follow-ups`);
   if (agenda.deadlines.length) parts.push(`${agenda.deadlines.length} deadlines`);
+  if (agenda.spamFlagged.length) parts.push(`${agenda.spamFlagged.length} flagged as spam`);
   return `${FIRM.legalName} — today: ${parts.length ? parts.join(", ") : "clear"}`;
 }
 
@@ -133,6 +134,20 @@ export function renderDailyAgendaEmail(
     "Estimates from the incident date. The attorney confirms the operative deadline.",
   );
 
+  // MMG-11: the spam checks store and flag without any notification, so a real
+  // client caught by mistake would never be seen. First names and links only.
+  const spamHtml = section(
+    "Flagged as spam in the last 24 hours",
+    agenda.spamFlagged
+      .map(
+        (l) =>
+          `<tr><td style="${cell()}">${leadLink(l.id, l.firstName)}</td><td style="${right()}">${esc(time(l.at))}</td></tr>`,
+      )
+      .join(""),
+    agenda.spamFlagged.length,
+    "Stored but not notified. Open each one: if it is a real person, change the status to New and call.",
+  );
+
   const today = new Date(now).toLocaleDateString("en-US", {
     weekday: "long",
     month: "long",
@@ -149,7 +164,7 @@ export function renderDailyAgendaEmail(
       ${
         agenda.empty
           ? `<p style="font-size:14px;color:${INK}">Nothing waiting, nothing due. Have a clear day.</p>`
-          : waitingHtml + overdueHtml + todayHtml + followUpHtml + deadlineHtml
+          : waitingHtml + overdueHtml + todayHtml + followUpHtml + deadlineHtml + spamHtml
       }
       <div style="margin-top:28px;text-align:center">
         <a href="${todayUrl}" style="display:inline-block;background:${INK};color:#e8c384;text-decoration:none;font-size:14px;font-weight:600;padding:11px 22px;border-radius:9px">Open Today in the admin</a>

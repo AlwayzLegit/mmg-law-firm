@@ -321,7 +321,9 @@ export async function replayHeld(opts: {
       detectSpam({
         fullName: data.full_name,
         description: data.description,
+        honeypot: data.hp_q7,
         company: data.company,
+        elapsedMs: data.elapsed_ms,
       }) || rateSpam;
 
     // Claim the object before anything is read or written for it. Dry and
