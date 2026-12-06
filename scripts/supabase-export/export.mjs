@@ -104,11 +104,25 @@ function safeObjectName(name) {
 }
 
 /**
+ * Did a failed `wrangler r2 object get` say that the object is not there? Anything else (a network error, a
+ * timeout, a refused token) is a read error, and the caller must not treat the object as absent.
+ */
+export function objectMissing(result) {
+  const text = `${result?.stderr ?? ""}\n${result?.stdout ?? ""}`;
+  return /does not exist|not found|no such key|nosuchkey|\b404\b/i.test(text);
+}
+
+/**
  * Keep the KEEP_EXPORTS newest complete exports (MMG-12). Called only after the new export, its manifest and
  * the pointer were read back. exports/index.json lists the complete exports; the first time it is built from
  * the export the pointer named before this run. An old export is deleted object by object from the names in
  * its own manifest, then its manifest; it leaves the index only when every delete worked, so a failed delete
  * is tried again next run. Never throws: a prune that fails must not fail a good export.
+ *
+ * A read that fails is not the same as "not there". Only wrangler's own "does not exist" answer counts as
+ * absent. If the index cannot be read for any other reason, nothing is pruned and the index is not written,
+ * so the list of older exports is never replaced by a shorter one. If an old export's manifest cannot be
+ * read, that export stays in the index and the next run tries again.
  */
 export function pruneExports({ wrangler, dir, log, stamp, previous }) {
   try {
@@ -120,12 +134,20 @@ export function pruneExports({ wrangler, dir, log, stamp, previous }) {
     let known = previous ? [previous] : [];
     const idx = pipe("exports/index.json");
     if (idx.status === 0) {
+      let listed;
       try {
-        const listed = JSON.parse(idx.stdout).stamps;
-        if (Array.isArray(listed)) known = [...known, ...listed];
+        listed = JSON.parse(idx.stdout).stamps;
       } catch {
-        /* an unreadable index is rebuilt from what this run knows */
+        listed = null;
       }
+      if (!Array.isArray(listed)) {
+        log("prune: the index of exports could not be read, nothing pruned and the index left as it is");
+        return;
+      }
+      known = [...known, ...listed];
+    } else if (!objectMissing(idx)) {
+      log("prune: the index of exports could not be read, nothing pruned and the index left as it is");
+      return;
     }
     const { drop, kept } = splitKept([...known, stamp]);
     const still = [];
@@ -133,6 +155,10 @@ export function pruneExports({ wrangler, dir, log, stamp, previous }) {
     for (const old of drop) {
       if (old === stamp) continue; // never the export this run just made
       const man = pipe(`exports/${old}/manifest.json`);
+      if (man.status !== 0 && objectMissing(man)) {
+        // No manifest: it was pruned before, or it never was a complete export. Nothing to name, so nothing is deleted.
+        continue;
+      }
       let names = null;
       if (man.status === 0) {
         try {
@@ -143,7 +169,9 @@ export function pruneExports({ wrangler, dir, log, stamp, previous }) {
         }
       }
       if (!names) {
-        // No manifest: it was pruned before, or it never was a complete export. Nothing to name, so nothing is deleted.
+        // The read failed or the manifest is not readable: keep the stamp so a later run tries again.
+        log(`prune: the manifest of exports/${old}/ could not be read, the next run tries again`);
+        still.push(old);
         continue;
       }
       if (!names.every(safeObjectName)) {

@@ -26,6 +26,7 @@ import {
   bucketRefusal,
   countOf,
   makeClient,
+  objectMissing,
   pruneExports,
   run,
   safeSegment,
@@ -167,6 +168,7 @@ function fakeRun({
   store = new Map(),
   now = "2026-11-28T21:59:00Z",
   failDelete,
+  failGet,
 } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "export-test-"));
   const logs = [];
@@ -203,6 +205,9 @@ function fakeRun({
         return ok();
       }
       if (what === "object" && verb === "get") {
+        // A read error that is not "not found": the object is there, the call failed.
+        if (failGet && target.endsWith(failGet))
+          return { status: 1, stdout: "", stderr: "fetch failed" };
         if (!store.has(target))
           return { status: 1, stdout: "", stderr: "not found" };
         if (args.includes("--pipe"))
@@ -1007,4 +1012,72 @@ test("pruneExports never deletes outside an old export's folder, and never the e
     f.logs.includes(`prune: exports/${old[0]}/ left in place, its manifest names an unexpected object`),
   );
   f.done();
+});
+
+// Codex review on MMG-12: a read that fails is not "not there".
+test("objectMissing is true only for wrangler's not found answers", () => {
+  for (const stderr of ["The specified key does not exist.", "not found", "NoSuchKey", "HTTP 404"])
+    assert.equal(objectMissing({ status: 1, stdout: "", stderr }), true, stderr);
+  for (const stderr of ["fetch failed", "timeout", "Authentication error [code: 10000]", ""])
+    assert.equal(objectMissing({ status: 1, stdout: "", stderr }), false, stderr);
+});
+
+test("an index that cannot be read is left untouched: nothing pruned, nothing overwritten, the export still good", async () => {
+  const store = new Map();
+  const old = Array.from({ length: 7 }, (_, i) => `2026112${i + 1}T000000Z`);
+  for (const s of old) seedExport(store, s);
+  const index = Buffer.from(JSON.stringify({ stamps: old }));
+  store.set(`${BUCKET}/exports/index.json`, index);
+  store.set(`${BUCKET}/exports/latest-complete.json`, pointerFor(old.at(-1)));
+
+  const f = fakeRun({ store, failGet: "exports/index.json" });
+  const res = await run({ mode: "export", event: "schedule", deps: f.deps });
+  assert.equal(res.outcome, "complete");
+  // The index still lists all seven older exports, byte for byte.
+  assert.equal(store.get(`${BUCKET}/exports/index.json`), index);
+  assert.equal(f.wranglerCalls.filter((c) => c[2] === "delete").length, 0);
+  assert.equal(
+    f.wranglerCalls.filter((c) => c[2] === "put" && c[3].endsWith("exports/index.json")).length,
+    0,
+  );
+  for (const s of old) assert.ok(store.has(`${BUCKET}/exports/${s}/manifest.json`), s);
+  assert.ok(
+    f.logs.includes("prune: the index of exports could not be read, nothing pruned and the index left as it is"),
+  );
+  f.done();
+
+  // An index that is there but is not JSON is left alone the same way.
+  const g = fakeRun({ store: new Map([[`${BUCKET}/exports/index.json`, Buffer.from("{")]]) });
+  pruneExports({ wrangler: g.deps.wrangler, dir: g.dir, log: g.deps.log, stamp: "20261128T215900Z" });
+  assert.equal(g.store.get(`${BUCKET}/exports/index.json`).toString(), "{");
+  g.done();
+});
+
+test("an old export whose manifest cannot be read stays in the index for the next run", async () => {
+  const store = new Map();
+  const old = Array.from({ length: 7 }, (_, i) => `2026112${i + 1}T000000Z`);
+  for (const s of old) seedExport(store, s);
+  store.set(`${BUCKET}/exports/index.json`, Buffer.from(JSON.stringify({ stamps: old })));
+
+  const f = fakeRun({ store, failGet: `${old[0]}/manifest.json` });
+  const res = await run({ mode: "export", event: "workflow_dispatch", force: "yes", deps: f.deps });
+  assert.equal(res.outcome, "complete");
+  assert.equal(f.wranglerCalls.filter((c) => c[2] === "delete").length, 0);
+  assert.ok(store.has(`${BUCKET}/exports/${old[0]}/tables/leads.json`));
+  assert.deepEqual(JSON.parse(store.get(`${BUCKET}/exports/index.json`)).stamps, [
+    ...old,
+    "20261128T215900Z",
+  ]);
+  assert.ok(
+    f.logs.includes(`prune: the manifest of exports/${old[0]}/ could not be read, the next run tries again`),
+  );
+  f.done();
+
+  // A manifest that really is gone (pruned before) drops out of the index, as before.
+  const gone = new Map(store);
+  for (const k of [...gone.keys()]) if (k.includes(`exports/${old[0]}/`)) gone.delete(k);
+  const g = fakeRun({ store: gone, now: "2026-11-29T22:00:00Z" });
+  await run({ mode: "export", event: "workflow_dispatch", force: "yes", deps: g.deps });
+  assert.ok(!JSON.parse(gone.get(`${BUCKET}/exports/index.json`)).stamps.includes(old[0]));
+  g.done();
 });
