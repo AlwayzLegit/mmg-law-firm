@@ -18,14 +18,21 @@ import {
   BUCKET,
   EXPECTED_TABLES,
   ExportError,
+  FRESH_HOURS,
+  KEEP_EXPORTS,
   PAGE,
+  STALE_HOURS,
   allowedRequest,
   bucketRefusal,
   countOf,
   makeClient,
+  objectMissing,
+  pruneExports,
   run,
   safeSegment,
+  splitKept,
   splitParts,
+  stampMs,
 } from "./export.mjs";
 
 const KEY = "service-role-key-SECRET-123";
@@ -159,6 +166,9 @@ function fakeRun({
   corruptKey,
   supabase = fakeSupabase(),
   store = new Map(),
+  now = "2026-11-28T21:59:00Z",
+  failDelete,
+  failGet,
 } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "export-test-"));
   const logs = [];
@@ -167,7 +177,7 @@ function fakeRun({
   const deps = {
     dir,
     log: (l) => logs.push(l),
-    now: () => new Date("2026-11-28T21:59:00Z"),
+    now: () => new Date(now),
     sleep: async (ms) => void sleeps.push(ms),
     request: makeClient({
       baseUrl: HOST,
@@ -195,6 +205,9 @@ function fakeRun({
         return ok();
       }
       if (what === "object" && verb === "get") {
+        // A read error that is not "not found": the object is there, the call failed.
+        if (failGet && target.endsWith(failGet))
+          return { status: 1, stdout: "", stderr: "fetch failed" };
         if (!store.has(target))
           return { status: 1, stdout: "", stderr: "not found" };
         if (args.includes("--pipe"))
@@ -205,6 +218,12 @@ function fakeRun({
             ? Buffer.from("corrupt")
             : store.get(target),
         );
+        return ok();
+      }
+      if (what === "object" && verb === "delete") {
+        if (failDelete && target.endsWith(failDelete))
+          return { status: 1, stdout: "", stderr: "delete failed" };
+        store.delete(target);
         return ok();
       }
       return { status: 1, stdout: "", stderr: "unexpected" };
@@ -446,8 +465,10 @@ test("a full fixture export ends with the success line, 27 of 27 tables, and wri
     assert.ok(keys.includes(`${PFX}/${k}`), k);
   // the pointer is the very last write, the manifest the one before it
   const puts = f.wranglerCalls.filter((c) => c[2] === "put").map((c) => c[3]);
-  assert.equal(puts.at(-1), `${BUCKET}/exports/latest-complete.json`);
-  assert.equal(puts.at(-2), `${PFX}/manifest.json`);
+  // The manifest, then the pointer; the index of kept exports (MMG-12) only after both.
+  assert.equal(puts.at(-1), `${BUCKET}/exports/index.json`);
+  assert.equal(puts.at(-2), `${BUCKET}/exports/latest-complete.json`);
+  assert.equal(puts.at(-3), `${PFX}/manifest.json`);
   assert.ok(
     f.wranglerCalls
       .filter((c) => c[2] === "put")
@@ -582,7 +603,11 @@ test("a scheduled run prints 'already complete' and reads nothing from Supabase;
   const f = fakeRun({ store });
   const res = await run({ mode: "export", event: "schedule", deps: f.deps });
   assert.equal(res.outcome, "already complete");
-  assert.equal(f.logs.at(-1), "already complete: exports/20261128T180000Z/");
+  // The fake clock is 2026-11-28 21:59 UTC: this export is under 4 hours old.
+  assert.equal(
+    f.logs.at(-1),
+    "already complete: exports/20261128T180000Z/ is 3 hours old, the next export is due at 24",
+  );
   assert.equal(calledSupabase(f), false);
   assert.equal(f.wranglerCalls.filter((c) => c[2] === "put").length, 0);
   f.done();
@@ -780,4 +805,279 @@ test("the command line refuses missing variables and a non-https address before 
     `${a.stdout}${a.stderr}${b.stdout}${b.stderr}`,
     new RegExp(KEY),
   );
+});
+
+// ---- MMG-12: a time based idle check, the 7 newest kept, a stale backup fails ----------------------------------
+
+const pointerFor = (stamp) =>
+  Buffer.from(
+    JSON.stringify({ stamp, manifest: `exports/${stamp}/manifest.json` }),
+  );
+
+/** A complete export as the bucket holds it: two objects and a manifest that names them. */
+function seedExport(store, stamp, names = ["tables/leads.json", "auth-users.json"]) {
+  for (const n of names)
+    store.set(`${BUCKET}/exports/${stamp}/${n}`, Buffer.from(`data ${stamp} ${n}`));
+  store.set(
+    `${BUCKET}/exports/${stamp}/manifest.json`,
+    Buffer.from(JSON.stringify({ stamp, objects: names.map((name) => ({ name })) })),
+  );
+}
+
+test("stampMs reads a stamp as UTC and refuses anything else", () => {
+  assert.equal(stampMs("20261128T215900Z"), Date.parse("2026-11-28T21:59:00Z"));
+  for (const bad of ["", "2026-11-28", "20261128T2159Z", null, 7, "../x"])
+    assert.equal(stampMs(bad), null);
+});
+
+test("a scheduled run exports again once the newest complete export is 24 hours old", async () => {
+  assert.equal(FRESH_HOURS, 24);
+  const stamp = "20261128T180000Z";
+  // 23 hours 59 minutes old: still fresh, nothing is read from Supabase.
+  const young = fakeRun({
+    store: new Map([[`${BUCKET}/exports/latest-complete.json`, pointerFor(stamp)]]),
+    now: "2026-11-29T17:59:00Z",
+  });
+  const idle = await run({ mode: "export", event: "schedule", deps: young.deps });
+  assert.equal(idle.outcome, "already complete");
+  assert.equal(calledSupabase(young), false);
+  young.done();
+
+  // 24 hours old: the idle rule no longer stops it (this is the Nov 29 snapshot that stopped every run).
+  const due = fakeRun({
+    store: new Map([[`${BUCKET}/exports/latest-complete.json`, pointerFor(stamp)]]),
+    now: "2026-11-29T18:00:00Z",
+  });
+  const res = await run({ mode: "export", event: "schedule", deps: due.deps });
+  assert.equal(res.outcome, "complete");
+  assert.equal(res.stamp, "20261129T180000Z");
+  assert.equal(
+    JSON.parse(due.store.get(`${BUCKET}/exports/latest-complete.json`)).stamp,
+    "20261129T180000Z",
+  );
+  assert.ok(
+    due.logs.includes(`newest complete export: exports/${stamp}/, 24 hours old`),
+  );
+  due.done();
+});
+
+test("a run that cannot export fails loudly when the newest complete export is over 48 hours old", async () => {
+  assert.equal(STALE_HOURS, 48);
+  const stamp = "20261129T191322Z";
+  const store = () =>
+    new Map([[`${BUCKET}/exports/latest-complete.json`, pointerFor(stamp)]]);
+
+  // A week old and the database is down: red, with the age in the message.
+  const stale = fakeRun({
+    store: store(),
+    supabase: fakeSupabase({ down: true }),
+    now: "2026-12-06T10:22:00Z",
+  });
+  await assert.rejects(
+    run({ mode: "export", event: "schedule", deps: stale.deps }),
+    (err) =>
+      err instanceof ExportError &&
+      /database not answering and the newest complete export is 159 hours old \(limit 48\): the backup is stale/.test(
+        err.message,
+      ),
+  );
+  assert.equal(stale.wranglerCalls.filter((c) => c[2] === "put").length, 0);
+  stale.done();
+
+  // 30 hours old and the database is down: due, but not stale yet. Quiet, as before.
+  const recent = fakeRun({
+    store: store(),
+    supabase: fakeSupabase({ down: true }),
+    now: "2026-12-01T01:30:00Z",
+  });
+  const res = await run({ mode: "export", event: "schedule", deps: recent.deps });
+  assert.equal(res.outcome, "database not answering");
+  assert.equal(recent.logs.at(-1), "database not answering, no export this run");
+  recent.done();
+
+  // No export at all yet and the database is down: nothing to call stale, as before.
+  const none = fakeRun({
+    supabase: fakeSupabase({ down: true }),
+    now: "2026-12-06T10:22:00Z",
+  });
+  assert.equal(
+    (await run({ mode: "export", event: "schedule", deps: none.deps })).outcome,
+    "database not answering",
+  );
+  none.done();
+});
+
+test("splitKept keeps the 7 newest stamps and ignores what is not a stamp", () => {
+  assert.equal(KEEP_EXPORTS, 7);
+  const stamps = Array.from({ length: 9 }, (_, i) => `2026120${i + 1}T000000Z`);
+  const { drop, kept } = splitKept([...stamps].reverse().concat("nonsense", stamps[3]));
+  assert.deepEqual(drop, stamps.slice(0, 2));
+  assert.deepEqual(kept, stamps.slice(2));
+  assert.deepEqual(splitKept(stamps.slice(0, 7)).drop, []);
+});
+
+test("a complete export keeps the 7 newest and deletes the oldest, objects first and its manifest last", async () => {
+  const store = new Map();
+  const old = Array.from({ length: 7 }, (_, i) => `2026112${i + 1}T000000Z`); // Nov 21 to Nov 27
+  for (const s of old) seedExport(store, s);
+  store.set(`${BUCKET}/exports/index.json`, Buffer.from(JSON.stringify({ stamps: old })));
+  store.set(`${BUCKET}/exports/latest-complete.json`, pointerFor(old.at(-1)));
+
+  const f = fakeRun({ store, now: "2026-11-28T21:59:00Z" });
+  const res = await run({ mode: "export", event: "schedule", deps: f.deps });
+  assert.equal(res.outcome, "complete");
+
+  // The oldest is gone, every object and the manifest; the other six and the new one are whole.
+  assert.deepEqual(
+    [...store.keys()].filter((k) => k.includes(`exports/${old[0]}/`)),
+    [],
+  );
+  for (const s of old.slice(1)) {
+    assert.ok(store.has(`${BUCKET}/exports/${s}/manifest.json`), s);
+    assert.ok(store.has(`${BUCKET}/exports/${s}/tables/leads.json`), s);
+  }
+  assert.ok(store.has(`${BUCKET}/exports/20261128T215900Z/manifest.json`));
+  assert.deepEqual(JSON.parse(store.get(`${BUCKET}/exports/index.json`)).stamps, [
+    ...old.slice(1),
+    "20261128T215900Z",
+  ]);
+  const deletes = f.wranglerCalls.filter((c) => c[2] === "delete").map((c) => c[3]);
+  assert.equal(deletes.at(-1), `${BUCKET}/exports/${old[0]}/manifest.json`);
+  assert.equal(deletes.length, 3);
+  // Nothing is deleted before the new export's pointer is written.
+  const firstDelete = f.wranglerCalls.findIndex((c) => c[2] === "delete");
+  const pointerPut = f.wranglerCalls.findIndex(
+    (c) => c[2] === "put" && c[3] === `${BUCKET}/exports/latest-complete.json`,
+  );
+  assert.ok(pointerPut >= 0 && firstDelete > pointerPut);
+  assert.ok(f.logs.includes(`prune: deleted exports/${old[0]}/ (2 objects)`));
+  assert.match(f.logs.at(-1), /^export complete: /);
+  f.done();
+});
+
+test("the first run with no index starts it from the export the pointer named, and deletes nothing", async () => {
+  const store = new Map();
+  seedExport(store, "20261128T180000Z");
+  store.set(`${BUCKET}/exports/latest-complete.json`, pointerFor("20261128T180000Z"));
+  const f = fakeRun({ store, now: "2026-11-30T09:00:00Z" });
+  await run({ mode: "export", event: "schedule", deps: f.deps });
+  assert.deepEqual(JSON.parse(store.get(`${BUCKET}/exports/index.json`)).stamps, [
+    "20261128T180000Z",
+    "20261130T090000Z",
+  ]);
+  assert.equal(f.wranglerCalls.filter((c) => c[2] === "delete").length, 0);
+  assert.ok(store.has(`${BUCKET}/exports/20261128T180000Z/manifest.json`));
+  f.done();
+});
+
+test("a delete that fails keeps the old export in the index and never fails the good export", async () => {
+  const store = new Map();
+  const old = Array.from({ length: 7 }, (_, i) => `2026112${i + 1}T000000Z`);
+  for (const s of old) seedExport(store, s);
+  store.set(`${BUCKET}/exports/index.json`, Buffer.from(JSON.stringify({ stamps: old })));
+  const f = fakeRun({ store, failDelete: `${old[0]}/auth-users.json` });
+  const res = await run({ mode: "export", event: "workflow_dispatch", force: "yes", deps: f.deps });
+  assert.equal(res.outcome, "complete");
+  // The manifest stays, so the next run can still name what is left.
+  assert.ok(store.has(`${BUCKET}/exports/${old[0]}/manifest.json`));
+  assert.ok(store.has(`${BUCKET}/exports/${old[0]}/auth-users.json`));
+  assert.ok(JSON.parse(store.get(`${BUCKET}/exports/index.json`)).stamps.includes(old[0]));
+  assert.ok(f.logs.includes(`prune: exports/${old[0]}/ not fully deleted, the next run tries again`));
+  f.done();
+});
+
+test("pruneExports never deletes outside an old export's folder, and never the export just made", () => {
+  const store = new Map();
+  const old = Array.from({ length: 7 }, (_, i) => `2026112${i + 1}T000000Z`);
+  for (const s of old) seedExport(store, s);
+  // A manifest that names a path outside its folder: that export is left alone.
+  store.set(
+    `${BUCKET}/exports/${old[0]}/manifest.json`,
+    Buffer.from(JSON.stringify({ objects: [{ name: "../20261127T000000Z/manifest.json" }] })),
+  );
+  store.set(`${BUCKET}/exports/index.json`, Buffer.from(JSON.stringify({ stamps: old })));
+  const f = fakeRun({ store });
+  seedExport(store, "20261128T215900Z");
+  pruneExports({
+    wrangler: f.deps.wrangler,
+    dir: f.dir,
+    log: f.deps.log,
+    stamp: "20261128T215900Z",
+    previous: old.at(-1),
+  });
+  assert.equal(f.wranglerCalls.filter((c) => c[2] === "delete").length, 0);
+  for (const s of [...old, "20261128T215900Z"])
+    assert.ok(store.has(`${BUCKET}/exports/${s}/manifest.json`), s);
+  assert.ok(
+    f.logs.includes(`prune: exports/${old[0]}/ left in place, its manifest names an unexpected object`),
+  );
+  f.done();
+});
+
+// Codex review on MMG-12: a read that fails is not "not there".
+test("objectMissing is true only for wrangler's not found answers", () => {
+  for (const stderr of ["The specified key does not exist.", "not found", "NoSuchKey", "HTTP 404"])
+    assert.equal(objectMissing({ status: 1, stdout: "", stderr }), true, stderr);
+  for (const stderr of ["fetch failed", "timeout", "Authentication error [code: 10000]", ""])
+    assert.equal(objectMissing({ status: 1, stdout: "", stderr }), false, stderr);
+});
+
+test("an index that cannot be read is left untouched: nothing pruned, nothing overwritten, the export still good", async () => {
+  const store = new Map();
+  const old = Array.from({ length: 7 }, (_, i) => `2026112${i + 1}T000000Z`);
+  for (const s of old) seedExport(store, s);
+  const index = Buffer.from(JSON.stringify({ stamps: old }));
+  store.set(`${BUCKET}/exports/index.json`, index);
+  store.set(`${BUCKET}/exports/latest-complete.json`, pointerFor(old.at(-1)));
+
+  const f = fakeRun({ store, failGet: "exports/index.json" });
+  const res = await run({ mode: "export", event: "schedule", deps: f.deps });
+  assert.equal(res.outcome, "complete");
+  // The index still lists all seven older exports, byte for byte.
+  assert.equal(store.get(`${BUCKET}/exports/index.json`), index);
+  assert.equal(f.wranglerCalls.filter((c) => c[2] === "delete").length, 0);
+  assert.equal(
+    f.wranglerCalls.filter((c) => c[2] === "put" && c[3].endsWith("exports/index.json")).length,
+    0,
+  );
+  for (const s of old) assert.ok(store.has(`${BUCKET}/exports/${s}/manifest.json`), s);
+  assert.ok(
+    f.logs.includes("prune: the index of exports could not be read, nothing pruned and the index left as it is"),
+  );
+  f.done();
+
+  // An index that is there but is not JSON is left alone the same way.
+  const g = fakeRun({ store: new Map([[`${BUCKET}/exports/index.json`, Buffer.from("{")]]) });
+  pruneExports({ wrangler: g.deps.wrangler, dir: g.dir, log: g.deps.log, stamp: "20261128T215900Z" });
+  assert.equal(g.store.get(`${BUCKET}/exports/index.json`).toString(), "{");
+  g.done();
+});
+
+test("an old export whose manifest cannot be read stays in the index for the next run", async () => {
+  const store = new Map();
+  const old = Array.from({ length: 7 }, (_, i) => `2026112${i + 1}T000000Z`);
+  for (const s of old) seedExport(store, s);
+  store.set(`${BUCKET}/exports/index.json`, Buffer.from(JSON.stringify({ stamps: old })));
+
+  const f = fakeRun({ store, failGet: `${old[0]}/manifest.json` });
+  const res = await run({ mode: "export", event: "workflow_dispatch", force: "yes", deps: f.deps });
+  assert.equal(res.outcome, "complete");
+  assert.equal(f.wranglerCalls.filter((c) => c[2] === "delete").length, 0);
+  assert.ok(store.has(`${BUCKET}/exports/${old[0]}/tables/leads.json`));
+  assert.deepEqual(JSON.parse(store.get(`${BUCKET}/exports/index.json`)).stamps, [
+    ...old,
+    "20261128T215900Z",
+  ]);
+  assert.ok(
+    f.logs.includes(`prune: the manifest of exports/${old[0]}/ could not be read, the next run tries again`),
+  );
+  f.done();
+
+  // A manifest that really is gone (pruned before) drops out of the index, as before.
+  const gone = new Map(store);
+  for (const k of [...gone.keys()]) if (k.includes(`exports/${old[0]}/`)) gone.delete(k);
+  const g = fakeRun({ store: gone, now: "2026-11-29T22:00:00Z" });
+  await run({ mode: "export", event: "workflow_dispatch", force: "yes", deps: g.deps });
+  assert.ok(!JSON.parse(gone.get(`${BUCKET}/exports/index.json`)).stamps.includes(old[0]));
+  g.done();
 });

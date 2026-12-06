@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { shapeDeadlines, shapeWaiting } from "./daily-agenda";
+import { shapeDeadlines, shapeSpamFlagged, shapeWaiting } from "./daily-agenda";
 
 const now = Date.parse("2026-10-24T15:00:00Z");
 
@@ -83,5 +83,24 @@ describe("shapeDeadlines", () => {
       ruleLabel: "Government claim (public entity defendant)",
     });
     expect(rows[0].tone).toBe("passed");
+  });
+});
+
+describe("shapeSpamFlagged (MMG-11)", () => {
+  it("keeps the last 24 hours, newest first, first names only", () => {
+    const rows = shapeSpamFlagged(
+      [
+        { id: "old", full_name: "Old Entry", created_at: "2026-10-23T14:00:00Z" },
+        { id: "a", full_name: "Sona Petrosyan", created_at: "2026-10-23T16:00:00Z" },
+        { id: "b", full_name: null, created_at: "2026-10-24T14:00:00Z" },
+        { id: "bad", full_name: "No Date", created_at: "not a date" },
+      ],
+      now,
+    );
+    expect(rows).toEqual([
+      { id: "b", firstName: "Lead", at: "2026-10-24T14:00:00Z" },
+      { id: "a", firstName: "Sona", at: "2026-10-23T16:00:00Z" },
+    ]);
+    expect(JSON.stringify(rows)).not.toContain("Petrosyan");
   });
 });

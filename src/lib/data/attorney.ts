@@ -12,10 +12,10 @@ import { cache } from "react";
 
 import { FIRM } from "@/lib/constants";
 import { resolveMediaUrl } from "@/lib/media";
+import { isDataConfigured } from "@/lib/db/configured";
 import {
   getStaticSupabase,
   getServerSupabase,
-  isSupabaseConfigured,
 } from "@/lib/supabase/server";
 
 export type AttorneyProfile = {
@@ -105,7 +105,7 @@ const SEED_PROFILES: AttorneyProfile[] = [
 export const getAttorneyProfile = cache(async function getAttorneyProfile(
   slug: string,
 ): Promise<AttorneyProfile | null> {
-  if (!isSupabaseConfigured()) {
+  if (!isDataConfigured()) {
     return SEED_PROFILES.find((p) => p.slug === slug) ?? null;
   }
   const supabase = getStaticSupabase();
@@ -131,7 +131,7 @@ export const getAttorneyProfile = cache(async function getAttorneyProfile(
 export async function getAttorneyProfileForPreview(
   slug: string,
 ): Promise<AttorneyProfile | null> {
-  if (!isSupabaseConfigured()) {
+  if (!isDataConfigured()) {
     return SEED_PROFILES.find((p) => p.slug === slug) ?? null;
   }
   const supabase = await getServerSupabase();
@@ -145,7 +145,7 @@ export async function getAttorneyProfileForPreview(
 }
 
 export async function listAttorneyProfiles(): Promise<AttorneyProfile[]> {
-  if (!isSupabaseConfigured()) return SEED_PROFILES;
+  if (!isDataConfigured()) return SEED_PROFILES;
   const supabase = getStaticSupabase();
   const { data, error } = await supabase
     .from("attorney_profiles")

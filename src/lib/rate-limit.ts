@@ -1,10 +1,16 @@
 import "server-only";
 
+import { withDeadline } from "@/lib/deadline";
 import { env } from "@/lib/env";
 import { getServiceSupabase } from "@/lib/supabase/admin";
-import { isSupabaseConfigured } from "@/lib/supabase/server";
+import { isDataConfigured } from "@/lib/db/configured";
+import { dataProvider } from "@/lib/db/provider";
 
 const WINDOW_SECONDS = 60 * 60; // 1 hour
+
+// A database that does not answer must not hold the form (OPS-347): after this
+// long the RPC counts as failed and the in-memory bucket decides.
+const RPC_DEADLINE_MS = 3000;
 
 /**
  * The part of a rate limit key that is safe to log: the text before the first
@@ -24,10 +30,11 @@ export type RateLimitResult =
   | { allowed: false; retryAfterSeconds: number };
 
 /**
- * Async rate-limit check. Backed by the Postgres `rate_limits` table +
- * `bump_rate_limit` RPC so multiple serverless instances coordinate.
+ * Async rate-limit check. Backed by the `rate_limits` table +
+ * `bump_rate_limit` RPC (Postgres, or D1 when DATA_PROVIDER=d1) so multiple
+ * instances coordinate.
  *
- * Falls back to a per-instance in-memory bucket when Supabase isn't
+ * Falls back to a per-instance in-memory bucket when no data store is
  * configured (local dev without `.env.local`) or if the RPC errors —
  * better to allow a borderline request than to lock the form on a
  * transient DB hiccup.
@@ -36,18 +43,34 @@ export async function checkRateLimit(
   key: string,
   limit = 5,
 ): Promise<RateLimitResult> {
-  if (!isSupabaseConfigured() || !env.SUPABASE_SERVICE_ROLE_KEY) {
+  // MMG-9: true in D1 mode too, so the shared counter is used after the move off Supabase.
+  // Supabase mode also needs the service role key; D1 mode needs only the binding.
+  if (
+    !isDataConfigured() ||
+    (dataProvider() !== "d1" && !env.SUPABASE_SERVICE_ROLE_KEY)
+  ) {
     return checkInMemory(key, limit);
   }
 
   try {
     const supabase = getServiceSupabase();
-    const { data, error } = await supabase
-      .rpc("bump_rate_limit", {
-        p_key: key,
-        p_window_seconds: WINDOW_SECONDS,
-      })
-      .maybeSingle();
+    const answer = await withDeadline(
+      supabase
+        .rpc("bump_rate_limit", {
+          p_key: key,
+          p_window_seconds: WINDOW_SECONDS,
+        })
+        .maybeSingle(),
+      RPC_DEADLINE_MS,
+    );
+
+    if (!answer) {
+      console.warn(
+        `[rate-limit] RPC timed out for scope=${rateLimitScope(key)}`,
+      );
+      return checkInMemory(key, limit);
+    }
+    const { data, error } = answer;
 
     if (error || !data) {
       console.warn(

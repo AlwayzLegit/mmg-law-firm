@@ -1,5 +1,6 @@
 import { requireAdmin } from "@/lib/auth/require-admin";
 import { logAudit } from "@/lib/audit";
+import { csvCell } from "@/lib/csv";
 import { sanitizeSearchTerm as sanitize } from "@/lib/search";
 import { getServerSupabase } from "@/lib/supabase/server";
 
@@ -35,12 +36,6 @@ const COLUMNS = [
   "referrer",
   "description",
 ] as const;
-
-function csvCell(value: unknown): string {
-  if (value == null) return "";
-  const s = String(value);
-  return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-}
 
 /** GET /admin/leads/export?status=&q=&due= — CSV of the filtered leads. */
 export async function GET(req: Request): Promise<Response> {

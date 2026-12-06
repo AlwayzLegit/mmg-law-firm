@@ -9,10 +9,8 @@ import {
   type LegalPageFallback,
   type LegalPageSlug,
 } from "@/lib/data/legal-pages";
-import {
-  getStaticSupabase,
-  isSupabaseConfigured,
-} from "@/lib/supabase/server";
+import { isDataConfigured } from "@/lib/db/configured";
+import { getStaticSupabase } from "@/lib/supabase/server";
 
 export type ResolvedLegalPage = {
   slug: LegalPageSlug;
@@ -35,7 +33,7 @@ export async function getLegalPage(
 ): Promise<ResolvedLegalPage> {
   const fallback = LEGAL_PAGE_FALLBACKS[slug];
 
-  if (!isSupabaseConfigured()) return fromFallback(fallback);
+  if (!isDataConfigured()) return fromFallback(fallback);
 
   const supabase = getStaticSupabase();
   const { data, error } = await supabase

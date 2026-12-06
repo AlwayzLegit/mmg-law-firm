@@ -14,7 +14,8 @@ import {
   findPracticeArea,
   type PracticeArea,
 } from "@/lib/data/practice-areas";
-import { getStaticSupabase, isSupabaseConfigured } from "@/lib/supabase/server";
+import { isDataConfigured } from "@/lib/db/configured";
+import { getStaticSupabase } from "@/lib/supabase/server";
 
 export type CountyRow = {
   slug: string;
@@ -62,7 +63,7 @@ export type LocationPageRow = {
 export async function getPublishedCounties(
   strict = false,
 ): Promise<CountyRow[]> {
-  if (!isSupabaseConfigured()) {
+  if (!isDataConfigured()) {
     if (strict)
       throw new Error("Sitemap requires the published content database");
     return ALL_COUNTIES.filter((c) => c.isPublished).map(toCountyRow);
@@ -83,7 +84,7 @@ export async function getPublishedCounties(
 }
 
 export async function getCountyBySlug(slug: string): Promise<CountyRow | null> {
-  if (!isSupabaseConfigured()) {
+  if (!isDataConfigured()) {
     const c = ALL_COUNTIES.find((x) => x.slug === slug && x.isPublished);
     return c ? toCountyRow(c) : null;
   }
@@ -126,7 +127,7 @@ function toCountyRow(c: CountySeed): CountyRow {
 export async function getCitiesInCounty(
   countySlug: string,
 ): Promise<CityRow[]> {
-  if (!isSupabaseConfigured()) {
+  if (!isDataConfigured()) {
     return TIER_1_LOCATIONS.filter((l) => l.countySlug === countySlug).map(
       toCityRow,
     );
@@ -152,7 +153,7 @@ export async function getCityBySlug(
   countySlug: string,
   citySlug: string,
 ): Promise<CityRow | null> {
-  if (!isSupabaseConfigured()) {
+  if (!isDataConfigured()) {
     const found = TIER_1_LOCATIONS.find(
       (l) => l.countySlug === countySlug && l.citySlug === citySlug,
     );
@@ -181,7 +182,7 @@ export async function getCityBySlug(
 export async function getAllPublishedCities(
   strict = false,
 ): Promise<CityRow[]> {
-  if (!isSupabaseConfigured()) {
+  if (!isDataConfigured()) {
     if (strict)
       throw new Error("Sitemap requires the published content database");
     return TIER_1_LOCATIONS.map(toCityRow);
@@ -261,7 +262,7 @@ export async function getPracticeAreaBySlug(
 export async function getPublishedLocationPages(
   strict = false,
 ): Promise<LocationPageRow[]> {
-  if (!isSupabaseConfigured()) {
+  if (!isDataConfigured()) {
     if (strict)
       throw new Error("Sitemap requires the published content database");
     return [];
@@ -300,7 +301,7 @@ export async function getPublishedPracticeSlugsForCity(
   countySlug: string,
   citySlug: string,
 ): Promise<Set<string>> {
-  if (!isSupabaseConfigured()) return new Set();
+  if (!isDataConfigured()) return new Set();
   const supabase = getStaticSupabase();
   const { data, error } = await supabase
     .from("location_pages")
@@ -329,7 +330,7 @@ export async function getLocationPage(
   citySlug: string,
   practiceSlug: string,
 ): Promise<LocationPageRow | null> {
-  if (!isSupabaseConfigured()) return null;
+  if (!isDataConfigured()) return null;
   const supabase = getStaticSupabase();
   const { data, error } = await supabase
     .from("location_pages")

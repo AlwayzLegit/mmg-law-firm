@@ -141,7 +141,7 @@ export const es: Dictionary = {
     successTitle: "Gracias, {name}.",
     successBody:
       "Recibimos su solicitud. Le devolvemos la llamada en horario de oficina. Si necesita ayuda inmediata, llame al",
-    honeypot: "Empresa (dejar en blanco)",
+    honeypot: "Deje este campo en blanco",
     fieldErrors: {
       full_name: "Escriba su nombre completo.",
       phone: "Escriba un número de teléfono válido de EE. UU.",

@@ -18,6 +18,7 @@
  */
 // Relative, not "@/": cloudflare/worker.ts is bundled by wrangler, not Next.
 import { isPrivateAnalyticsPath } from "../analytics/private-routes";
+import { hasAdminSessionCookie } from "../auth/session-cookies";
 
 export const FRESH_SECONDS = 60;
 export const STORE_SECONDS = 86_400;
@@ -25,13 +26,11 @@ export const STORE_SECONDS = 86_400;
 const STORED_AT = "x-edge-stored-at";
 const ORIGINAL_CC = "x-edge-cache-control";
 
-/** Marketing query parameters that never change the rendered page. */
-const TRACKING_PARAMS = /^(utm_[a-z]+|gclid|gbraid|wbraid|fbclid|msclkid|ttclid|li_fat_id|mc_[a-z]+|_ga|_gl)$/i;
-
 /**
  * A top-level public page load: not an RSC/prefetch fetch (those vary on
  * router headers the Cache API ignores), not a private route, and not a
- * signed-in admin (whose session cookie the proxy refreshes).
+ * signed-in admin (whose session cookie the proxy refreshes; either sign-in,
+ * Supabase or Better Auth, see ../auth/session-cookies.ts).
  *
  * Crawlers count: Semrush, and likely Googlebot, send an any-type Accept
  * header and no fetch metadata, and Next serves them the same HTML. Requiring
@@ -49,24 +48,29 @@ export function isCacheableDocumentRequest(request: Request): boolean {
   if (h.has("rsc") || h.has("next-router-prefetch") || h.has("next-router-state-tree")) return false;
   const dest = h.get("sec-fetch-dest");
   if (dest && dest !== "document") return false;
-  if (/(?:^|;\s*)sb-[^=]*=/.test(h.get("cookie") ?? "")) return false;
+  if (hasAdminSessionCookie(h.get("cookie"))) return false;
   return true;
 }
 
 /**
- * Cache key: the URL without tracking parameters, so ad clicks share a copy,
- * plus the deployed Worker version. A page from an earlier deploy references
- * that build's /_next/static chunks, which the next deploy removes; serving
- * it (even stale, while it refreshes) would load a page whose scripts 404 and
- * whose lead form never hydrates.
+ * Cache key: the URL without its query string, plus the deployed Worker
+ * version. A page from an earlier deploy references that build's /_next/static
+ * chunks, which the next deploy removes; serving it (even stale, while it
+ * refreshes) would load a page whose scripts 404 and whose lead form never
+ * hydrates.
+ *
+ * Audit MMG-M11: every parameter is dropped, not only the known ad-click ones.
+ * Only a response Next marks shareable (s-maxage) is ever stored, and Next
+ * marks a page that way only when it does not read the query string, so
+ * /?x=1 and /?x=2 are the same document as /. Keeping unknown parameters in
+ * the key let anyone force a full render, with its database reads, and a new
+ * stored object per made-up parameter. A page that does read its query is sent
+ * private and passes through unstored, rendered from the real request.
  */
 export function pageCacheKey(request: Request, version = ""): string {
   const url = new URL(request.url);
-  for (const name of [...url.searchParams.keys()]) {
-    if (TRACKING_PARAMS.test(name)) url.searchParams.delete(name);
-  }
+  url.search = "";
   if (version) url.searchParams.set("__deploy", version);
-  url.searchParams.sort();
   url.hash = "";
   return url.toString();
 }

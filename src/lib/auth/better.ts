@@ -4,8 +4,10 @@ import { setSessionCookie } from "better-auth/cookies";
 import { nextCookies } from "better-auth/next-js";
 import { z } from "zod";
 
+import { clientIpFromHeaders } from "@/lib/client-ip";
 import type { D1Like } from "@/lib/db/d1Client";
 import { LINK_TYPES, consumeLink } from "@/lib/auth/links";
+import { BETTER_AUTH_COOKIE_PREFIX } from "@/lib/auth/session-cookies";
 
 /**
  * Better Auth on Cloudflare D1 (OPS-365, part 3 of OPS-353). Only used when
@@ -45,11 +47,9 @@ export function assertSecret(secret: string | undefined): string {
   return secret;
 }
 
+/** The shared rule (src/lib/client-ip.ts, MMG-21): Cloudflare's header, then the last forwarded hop. */
 export function clientIp(headers: Headers | null | undefined): string {
-  const cf = headers?.get("cf-connecting-ip");
-  if (cf) return cf.trim();
-  const xff = headers?.get("x-forwarded-for");
-  return xff?.split(",")[0]?.trim() || "unknown";
+  return clientIpFromHeaders(headers) ?? "unknown";
 }
 
 /** A user may open a session only if they have an admin_profiles row and are not banned. */
@@ -197,7 +197,7 @@ export function buildBetterAuth(deps: BetterAuthDeps) {
       fields: { expiresAt: "expires_at", createdAt: "created_at", updatedAt: "updated_at" },
     },
     advanced: {
-      cookiePrefix: "mmg",
+      cookiePrefix: BETTER_AUTH_COOKIE_PREFIX,
       useSecureCookies: deps.secure,
       database: { generateId: "uuid" },
     },

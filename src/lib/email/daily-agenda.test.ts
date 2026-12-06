@@ -11,6 +11,7 @@ const empty: DailyAgenda = {
   todayTasks: [],
   followUps: [],
   deadlines: [],
+  spamFlagged: [],
   empty: true,
 };
 
@@ -61,6 +62,31 @@ describe("renderDailyAgendaEmail", () => {
     expect(html).toContain("in 52 days");
     expect(html).not.toContain("Petrosyan");
     expect(html).not.toContain("@");
+  });
+
+  it("lists the enquiries flagged as spam in the last 24 hours, by first name and link (MMG-11)", () => {
+    const flagged: DailyAgenda = {
+      ...empty,
+      empty: false,
+      spamFlagged: [
+        { id: "lead-9", firstName: "Sona", at: "2026-10-24T03:00:00Z" },
+      ],
+    };
+    const { subject, html } = renderDailyAgendaEmail(
+      flagged,
+      Date.parse("2026-10-24T15:00:00Z"),
+    );
+    expect(subject).toMatch(/today: 1 flagged as spam$/);
+    expect(html).toContain("Flagged as spam in the last 24 hours (1)");
+    expect(html).toContain("/admin/leads/lead-9");
+    expect(html).toContain("Sona");
+    expect(html).not.toContain("Have a clear day");
+    expect(html).not.toContain("@");
+  });
+
+  it("leaves the spam section out when nothing was flagged", () => {
+    const { html } = renderDailyAgendaEmail(busy);
+    expect(html).not.toContain("Flagged as spam");
   });
 
   it("renders the clear-day message when nothing is pending", () => {

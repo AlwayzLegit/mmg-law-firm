@@ -137,7 +137,7 @@ export const en = {
     successTitle: "Thank you, {name}.",
     successBody:
       "Your request has been received. We follow up during office hours. For immediate help, call",
-    honeypot: "Company (leave blank)",
+    honeypot: "Leave this field blank",
     /** Per-field validation text for localized pages. English pages show the
      *  schema's own (more specific) messages instead. */
     fieldErrors: {

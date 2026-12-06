@@ -7,10 +7,8 @@
 
 import { FIRM } from "@/lib/constants";
 import { HOMEPAGE_FAQS, type FaqItem } from "@/lib/data/faqs";
-import {
-  getStaticSupabase,
-  isSupabaseConfigured,
-} from "@/lib/supabase/server";
+import { isDataConfigured } from "@/lib/db/configured";
+import { getStaticSupabase } from "@/lib/supabase/server";
 
 export type FirmSettings = {
   founded_year: number | null;
@@ -31,7 +29,7 @@ const SEED: FirmSettings = {
 const SELECT_COLS = `founded_year, yelp_url, super_lawyers_url, homepage_faqs_json` as const;
 
 export async function getFirmSettings(): Promise<FirmSettings> {
-  if (!isSupabaseConfigured()) return SEED;
+  if (!isDataConfigured()) return SEED;
   const supabase = getStaticSupabase();
   const { data, error } = await supabase
     .from("firm_settings")
@@ -100,7 +98,7 @@ const EMPTY_STATS: FirmStats = {
 const STATS_COLS = `years_practicing, settlements_total_display, cases_handled_display, consultations_display` as const;
 
 export async function getFirmStats(): Promise<FirmStats> {
-  if (!isSupabaseConfigured()) return EMPTY_STATS;
+  if (!isDataConfigured()) return EMPTY_STATS;
   const supabase = getStaticSupabase();
   const { data, error } = await supabase
     .from("firm_settings")

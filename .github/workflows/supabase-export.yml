@@ -5,10 +5,11 @@ name: Supabase safety export
 # it finds open: every public table as JSON, the Auth users, and every Storage file, into the private R2 bucket
 # mmg-law-supabase-export under exports/[UTC stamp]/, read back before a manifest is written.
 #
-# Schedule: a scheduled run ends at once with "already complete: exports/[stamp]/" when a complete export is already
-# in the bucket (a schedule cannot remove itself, so the idle check stops the work). Hand start: mode preflight
-# (the default) reads and counts and uploads nothing; mode export exports; force yes exports again even when a
-# complete export exists.
+# Schedule: a scheduled run ends at once with "already complete: exports/[stamp]/ ..." only while the newest complete
+# export is under 24 hours old (MMG-12), so there is about one fresh export a day. The 7 newest complete exports are
+# kept. A run that cannot export while the newest is over 48 hours old fails, so a stale backup shows red here.
+# Hand start: mode preflight (the default) reads and counts and uploads nothing; mode export exports; force yes
+# exports again even when a fresh complete export exists.
 #
 # Read-only on Supabase by construction (scripts/supabase-export/export.mjs allows GET and one Storage list POST).
 # Password hashes are not in it: the Admin API never returns them. The bucket holds client personal data and stays
@@ -29,7 +30,7 @@ on:
         options: [preflight, export]
         default: preflight
       force:
-        description: "Export again even when a complete export is already in the bucket"
+        description: "Export again even when a complete export from the last 24 hours is in the bucket"
         type: choice
         options: ["no", "yes"]
         default: "no"
