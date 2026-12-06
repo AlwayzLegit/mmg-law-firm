@@ -1,5 +1,6 @@
 import { resolveMediaUrl, resolveMediaUrlsInText } from "@/lib/media";
-import { getStaticSupabase, isSupabaseConfigured } from "@/lib/supabase/server";
+import { isDataConfigured } from "@/lib/db/configured";
+import { getStaticSupabase } from "@/lib/supabase/server";
 
 export type BlogPostSummary = {
   slug: string;
@@ -20,7 +21,7 @@ export type BlogPostRow = BlogPostSummary & {
 export async function getPublishedPosts(
   strict = false,
 ): Promise<BlogPostSummary[]> {
-  if (!isSupabaseConfigured()) {
+  if (!isDataConfigured()) {
     if (strict)
       throw new Error("Sitemap requires the published content database");
     return [];
@@ -46,7 +47,7 @@ export async function getPublishedPosts(
 }
 
 export async function getPostBySlug(slug: string): Promise<BlogPostRow | null> {
-  if (!isSupabaseConfigured()) return null;
+  if (!isDataConfigured()) return null;
   const supabase = getStaticSupabase();
   const { data, error } = await supabase
     .from("blog_posts")
@@ -72,7 +73,7 @@ export async function getPostBySlug(slug: string): Promise<BlogPostRow | null> {
 
 /** source_path → destination from the admin `redirects` table (public read). */
 export async function getRedirectMap(): Promise<Map<string, string>> {
-  if (!isSupabaseConfigured()) return new Map();
+  if (!isDataConfigured()) return new Map();
   const supabase = getStaticSupabase();
   const { data, error } = await supabase.from("redirects").select("source_path, destination");
   if (error) {

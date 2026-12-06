@@ -8,7 +8,8 @@ import { cache } from "react";
 
 import type { CaseResult } from "@/components/marketing/case-result-card";
 import type { Testimonial } from "@/components/marketing/testimonial-card";
-import { getStaticSupabase, isSupabaseConfigured } from "@/lib/supabase/server";
+import { isDataConfigured } from "@/lib/db/configured";
+import { getStaticSupabase } from "@/lib/supabase/server";
 
 export type PublicContentFlags = {
   hasCaseResults: boolean;
@@ -26,7 +27,7 @@ export type PublicContentFlags = {
  */
 export const getPublicContentFlags = cache(
   async (): Promise<PublicContentFlags> => {
-    if (!isSupabaseConfigured()) {
+    if (!isDataConfigured()) {
       return {
         hasCaseResults: false,
         hasTestimonials: false,
@@ -85,7 +86,7 @@ type DbTestimonial = {
 export async function getPublishedCaseResults(
   limit = 24,
 ): Promise<CaseResult[]> {
-  if (!isSupabaseConfigured()) return [];
+  if (!isDataConfigured()) return [];
   const supabase = getStaticSupabase();
   const { data, error } = await supabase
     .from("case_results")
@@ -118,7 +119,7 @@ export async function getCaseResultsForPracticeArea(
   slug: string,
   limit = 3,
 ): Promise<CaseResult[]> {
-  if (!isSupabaseConfigured()) return [];
+  if (!isDataConfigured()) return [];
   const supabase = getStaticSupabase();
   // Join practice_areas, filter by slug, take recent published rows.
   const { data, error } = await supabase
@@ -159,7 +160,7 @@ export async function getCaseResultsForPracticeArea(
 export async function getApprovedTestimonials(
   limit = 24,
 ): Promise<Testimonial[]> {
-  if (!isSupabaseConfigured()) return [];
+  if (!isDataConfigured()) return [];
   const supabase = getStaticSupabase();
   const { data, error } = await supabase
     .from("testimonials")

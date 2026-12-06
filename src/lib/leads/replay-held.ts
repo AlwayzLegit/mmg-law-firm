@@ -2,7 +2,11 @@ import { createHash } from "node:crypto";
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 
-import { HOLD_PREFIX, type HeldLead } from "@/lib/cloudflare/lead-hold";
+import {
+  HOLD_PREFIX,
+  isUnverifiedHold,
+  type HeldLead,
+} from "@/lib/cloudflare/lead-hold";
 import { consentTextFor } from "@/lib/i18n";
 import { LOCALE_LEAD_TAG } from "@/lib/i18n/config";
 import { detectSpam, parseClientIp } from "@/lib/leads/intake";
@@ -115,8 +119,13 @@ function parseRecord(key: string, text: string): Parsed | null {
   const receivedMs = Date.parse(raw.receivedAt);
   if (Number.isNaN(receivedMs)) return null;
   if (!isPlainObject(raw.lead)) return null;
-  const reason =
-    raw.reason === "app-timeout" ? "app-timeout" : "db-insert-failed";
+  // MMG-10: the three unverified reasons are kept as they are; anything else
+  // reads as the app's own "checked, not stored" answer, as before.
+  const why: unknown = raw.reason;
+  const reason: HeldLead["reason"] =
+    why === "app-timeout" || why === "app-error" || why === "app-unreachable"
+      ? why
+      : "db-insert-failed";
   const consent = isPlainObject(raw.consent) ? raw.consent : {};
   const record: HeldLead = {
     v: 1,
@@ -312,7 +321,9 @@ export async function replayHeld(opts: {
       detectSpam({
         fullName: data.full_name,
         description: data.description,
+        honeypot: data.hp_q7,
         company: data.company,
+        elapsedMs: data.elapsed_ms,
       }) || rateSpam;
 
     // Claim the object before anything is read or written for it. Dry and
@@ -398,7 +409,7 @@ export async function replayHeld(opts: {
       const tags = [
         ...(localeTag ? [localeTag] : []),
         "held-replay",
-        ...(record.reason === "app-timeout" ? ["captcha-unchecked"] : []),
+        ...(isUnverifiedHold(record.reason) ? ["captcha-unchecked"] : []),
       ];
       const insert = await db
         .from("leads")

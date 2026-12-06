@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { APP_DEADLINE_MS, handleLeadPost, LATE_WAIT_MS, MAX_BODY_BYTES, type HoldEnv } from "./lead-hold";
+import { APP_DEADLINE_MS, handleLeadPost, isUnverifiedHold, LATE_WAIT_MS, MAX_BODY_BYTES, type HoldEnv } from "./lead-hold";
 
 const WWW = "https://www.mmg-lawfirm.com/api/leads";
 const STAGING = "https://staging.mmg-lawfirm.com/api/leads";
@@ -103,13 +103,72 @@ describe("handleLeadPost", () => {
     ["4. validation", 400, { ok: false, error: "validation-failed" }],
     ["5. turnstile", 400, { ok: false, error: "turnstile-failed", reason: "invalid" }],
     ["6. rate limit", 429, { ok: false, error: "rate-limited", retryAfterSeconds: 60 }],
-    ["7. another 500", 500, { ok: false, error: "something-else" }],
   ])("%s: unchanged, nothing held", async (_name, status, body) => {
     const e = env(async () => answer(status, body));
     const res = await handleLeadPost(post(), e.env, ctx());
     expect(res.status).toBe(status);
     expect(await res.json()).toEqual(body);
     expect(e.bucket.put).not.toHaveBeenCalled();
+  });
+
+  // MMG-10: before, only the exact 500 db-insert-failed body and a timeout were held.
+  it.each([
+    ["7. another 500 body", () => answer(500, { ok: false, error: "something-else" })],
+    ["7b. an HTML 500 page", () => new Response("<html>Internal Server Error</html>", { status: 500, headers: { "content-type": "text/html" } })],
+    ["7c. a 502", () => new Response("bad gateway", { status: 502 })],
+    ["7d. a 503", () => new Response(null, { status: 503 })],
+  ])("%s is held as app-error (unverified), then the visitor is thanked", async (_name, make) => {
+    const e = env(async () => make());
+    const res = await handleLeadPost(post(), e.env, ctx(), () => Date.UTC(2026, 11, 6, 20, 0, 0));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true, persisted: false });
+    expect(e.bucket.put).toHaveBeenCalledTimes(1);
+    const [key, raw] = e.bucket.put.mock.calls[0]!;
+    expect(key).toMatch(/^held-leads\/2026-12-06\/[0-9a-f-]{36}\.json$/);
+    const held = JSON.parse(raw as string);
+    expect(held.reason).toBe("app-error");
+    expect(isUnverifiedHold(held.reason)).toBe(true);
+    expect(held.lead.full_name).toBe("Test Person");
+    expect(held.lead.turnstileToken).toBeUndefined();
+    expect(held.consent).toEqual({ ip: "203.0.113.9", userAgent: "vitest-agent" });
+  });
+
+  it("7e. a 5xx that cannot be held comes back unchanged, never a thank-you", async () => {
+    const e = env(async () => new Response("bad gateway", { status: 502 }), bucket({ failPut: true }));
+    const res = await handleLeadPost(post(), e.env, ctx());
+    expect(res.status).toBe(502);
+    expect(await res.text()).toBe("bad gateway");
+  });
+
+  it("7f. a rejected binding call is held as app-unreachable (unverified), then the visitor is thanked", async () => {
+    const e = env(async () => {
+      throw new Error("Worker threw exception");
+    });
+    const res = await handleLeadPost(post(), e.env, ctx(), () => Date.UTC(2026, 11, 6, 20, 0, 0));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true, persisted: false });
+    expect(e.bucket.put).toHaveBeenCalledTimes(1);
+    const held = JSON.parse(e.bucket.put.mock.calls[0]![1] as string);
+    expect(held.reason).toBe("app-unreachable");
+    expect(isUnverifiedHold(held.reason)).toBe(true);
+    expect(held.receivedAt).toBe("2026-12-06T20:00:00.000Z");
+    expect(held.lead.phone).toBe("+15555550123");
+  });
+
+  it("7g. a rejected binding call and a failing put: 503, never a thank-you and never a throw", async () => {
+    const e = env(async () => {
+      throw new Error("Worker threw exception");
+    }, bucket({ failPut: true }));
+    const res = await handleLeadPost(post(), e.env, ctx());
+    expect(res.status).toBe(503);
+    expect(await res.json()).toEqual({ ok: false, error: "db-insert-failed" });
+  });
+
+  it("7h. only the app's own db-insert-failed answer counts as verified", () => {
+    expect(isUnverifiedHold("db-insert-failed")).toBe(false);
+    for (const reason of ["app-timeout", "app-error", "app-unreachable"] as const) {
+      expect(isUnverifiedHold(reason)).toBe(true);
+    }
   });
 
   it("8. holds when the app is slower than 15 s, answers by then, and drops the copy once the app says 400", async () => {

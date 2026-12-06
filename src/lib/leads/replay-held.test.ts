@@ -225,6 +225,21 @@ describe("replayHeld", () => {
     ]);
   });
 
+  it.each(["app-error", "app-unreachable"] as const)(
+    "tags a %s record captcha-unchecked and keeps its reason (MMG-10)",
+    async (reason) => {
+      const { bucket } = fakeBucket({ [K("a")]: held({ reason }) });
+      const { db, inserts } = fakeDb();
+      const r = await replayHeld({ bucket, db, mode: "live" });
+      expect(inserts[0]!.tags).toEqual([
+        "armenian",
+        "held-replay",
+        "captcha-unchecked",
+      ]);
+      expect(r.inserted[0]!.reason).toBe(reason);
+    },
+  );
+
   it("is idempotent: the object put back after a replay finds the duplicate and inserts nothing", async () => {
     const f = fakeBucket({ [K("a")]: held() });
     const { db, inserts } = fakeDb();

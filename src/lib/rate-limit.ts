@@ -3,7 +3,8 @@ import "server-only";
 import { withDeadline } from "@/lib/deadline";
 import { env } from "@/lib/env";
 import { getServiceSupabase } from "@/lib/supabase/admin";
-import { isSupabaseConfigured } from "@/lib/supabase/server";
+import { isDataConfigured } from "@/lib/db/configured";
+import { dataProvider } from "@/lib/db/provider";
 
 const WINDOW_SECONDS = 60 * 60; // 1 hour
 
@@ -29,10 +30,11 @@ export type RateLimitResult =
   | { allowed: false; retryAfterSeconds: number };
 
 /**
- * Async rate-limit check. Backed by the Postgres `rate_limits` table +
- * `bump_rate_limit` RPC so multiple serverless instances coordinate.
+ * Async rate-limit check. Backed by the `rate_limits` table +
+ * `bump_rate_limit` RPC (Postgres, or D1 when DATA_PROVIDER=d1) so multiple
+ * instances coordinate.
  *
- * Falls back to a per-instance in-memory bucket when Supabase isn't
+ * Falls back to a per-instance in-memory bucket when no data store is
  * configured (local dev without `.env.local`) or if the RPC errors —
  * better to allow a borderline request than to lock the form on a
  * transient DB hiccup.
@@ -41,7 +43,12 @@ export async function checkRateLimit(
   key: string,
   limit = 5,
 ): Promise<RateLimitResult> {
-  if (!isSupabaseConfigured() || !env.SUPABASE_SERVICE_ROLE_KEY) {
+  // MMG-9: true in D1 mode too, so the shared counter is used after the move off Supabase.
+  // Supabase mode also needs the service role key; D1 mode needs only the binding.
+  if (
+    !isDataConfigured() ||
+    (dataProvider() !== "d1" && !env.SUPABASE_SERVICE_ROLE_KEY)
+  ) {
     return checkInMemory(key, limit);
   }
 

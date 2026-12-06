@@ -1,12 +1,24 @@
 import { describe, expect, it } from "vitest";
 
-import { detectSpam, escapeHtml, parseClientIp } from "./intake";
+import {
+  detectSpam,
+  escapeHtml,
+  MIN_SUBMIT_MS,
+  parseClientIp,
+  submittedTooFast,
+} from "./intake";
 
 describe("parseClientIp", () => {
-  it("takes the first hop of x-forwarded-for", () => {
+  it("takes the last hop of x-forwarded-for, never the first, which the client controls (MMG-21)", () => {
     expect(
       parseClientIp("203.0.113.5, 70.41.3.18, 150.172.238.178", null),
-    ).toBe("203.0.113.5");
+    ).toBe("150.172.238.178");
+  });
+
+  it("prefers cf-connecting-ip over a spoofed x-forwarded-for", () => {
+    expect(parseClientIp("1.1.1.1", "2.2.2.2", "198.51.100.7")).toBe(
+      "198.51.100.7",
+    );
   });
 
   it("falls back to x-real-ip when forwarded is absent", () => {
@@ -25,8 +37,8 @@ describe("parseClientIp", () => {
     expect(parseClientIp(null, null)).toBe("unknown");
   });
 
-  it("returns 'unknown' for an empty forwarded hop", () => {
-    expect(parseClientIp(" , 1.2.3.4", null)).toBe("unknown");
+  it("returns 'unknown' for an empty last forwarded hop", () => {
+    expect(parseClientIp("1.2.3.4, ", null)).toBe("unknown");
   });
 
   it("caps the length so an over-long header can't poison the key", () => {
@@ -58,6 +70,23 @@ describe("detectSpam", () => {
 
   it("ignores an empty / whitespace-only honeypot", () => {
     expect(detectSpam({ fullName: "Jane Doe", company: "   " })).toBe(false);
+  });
+
+  // MMG-11: the form's field is hp_q7 now; "company" is the old name, still read.
+  it("flags the renamed honeypot field", () => {
+    expect(detectSpam({ fullName: "Jane Doe", honeypot: "buy-now" })).toBe(true);
+    expect(detectSpam({ fullName: "Jane Doe", honeypot: "   " })).toBe(false);
+  });
+
+  it("flags a form sent faster than a person can, and nothing else about timing", () => {
+    expect(detectSpam({ fullName: "Jane Doe", elapsedMs: 0 })).toBe(true);
+    expect(detectSpam({ fullName: "Jane Doe", elapsedMs: MIN_SUBMIT_MS - 1 })).toBe(true);
+    expect(detectSpam({ fullName: "Jane Doe", elapsedMs: MIN_SUBMIT_MS })).toBe(false);
+    expect(detectSpam({ fullName: "Jane Doe", elapsedMs: 45_000 })).toBe(false);
+    // Absent (an older client, a held enquiry) is never "too fast".
+    expect(detectSpam({ fullName: "Jane Doe" })).toBe(false);
+    expect(detectSpam({ fullName: "Jane Doe", elapsedMs: null })).toBe(false);
+    expect(submittedTooFast(Number.NaN)).toBe(false);
   });
 
   it("flags a URL in the name field", () => {

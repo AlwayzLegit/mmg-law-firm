@@ -41,6 +41,12 @@ export type DailyAgenda = {
   followUps: AgendaLead[];
   /** Statute deadlines within `DEADLINE_WINDOW_DAYS`, soonest first. */
   deadlines: AgendaDeadline[];
+  /**
+   * Enquiries stored as spam in the last 24 hours, newest first (MMG-11). The
+   * honeypot and the time-to-submit check flag silently, with no email or text,
+   * so this list is how a real client caught by mistake is seen within a day.
+   */
+  spamFlagged: AgendaLead[];
   /** True when every bucket is empty — caller can skip sending. */
   empty: boolean;
 };
@@ -82,6 +88,35 @@ export function shapeWaiting(rows: WaitingRow[], now = Date.now()): WaitingLead[
       };
     })
     .sort((a, b) => b.minutes - a.minutes);
+}
+
+/** How far back the agenda lists spam-flagged enquiries. */
+export const SPAM_WINDOW_HOURS = 24;
+
+export type SpamRow = {
+  id: string;
+  full_name: string | null;
+  created_at: string;
+};
+
+/** Pure shaping of spam-flagged rows: first names only, newest first, inside the window. */
+export function shapeSpamFlagged(
+  rows: SpamRow[],
+  now = Date.now(),
+  windowHours = SPAM_WINDOW_HOURS,
+): AgendaLead[] {
+  const since = now - windowHours * 60 * 60 * 1000;
+  return rows
+    .filter((l) => {
+      const ms = Date.parse(l.created_at);
+      return !Number.isNaN(ms) && ms >= since;
+    })
+    .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))
+    .map((l) => ({
+      id: l.id,
+      firstName: firstName(l.full_name),
+      at: l.created_at,
+    }));
 }
 
 export type DeadlineRow = {
@@ -138,12 +173,16 @@ export async function getDailyAgenda(
   const startToday = new Date(now);
   startToday.setHours(0, 0, 0, 0);
   const nowIso = new Date(now).toISOString();
+  const spamSinceIso = new Date(
+    now - SPAM_WINDOW_HOURS * 60 * 60 * 1000,
+  ).toISOString();
 
   const [
     { data: taskRows },
     { data: dueRows },
     { data: waitingRows },
     { data: solRows },
+    { data: spamRows },
   ] = await Promise.all([
     supabase
       .from("tasks")
@@ -175,6 +214,14 @@ export async function getDailyAgenda(
       .not("status", "in", `(${CLOSED.join(",")})`)
       .is("merged_into", null)
       .limit(500),
+    // MMG-11: what the spam checks flagged in the last 24 hours.
+    supabase
+      .from("leads")
+      .select("id, full_name, created_at")
+      .eq("status", "spam")
+      .gte("created_at", spamSinceIso)
+      .order("created_at", { ascending: false })
+      .limit(25),
   ]);
 
   const startMs = startToday.getTime();
@@ -204,7 +251,10 @@ export async function getDailyAgenda(
     20,
   );
 
+  const spamFlagged = shapeSpamFlagged((spamRows ?? []) as SpamRow[], now);
+
   const empty =
+    spamFlagged.length === 0 &&
     waiting.length === 0 &&
     overdueTasks.length === 0 &&
     todayTasks.length === 0 &&
@@ -218,6 +268,7 @@ export async function getDailyAgenda(
     todayTasks,
     followUps,
     deadlines,
+    spamFlagged,
     empty,
   };
 }

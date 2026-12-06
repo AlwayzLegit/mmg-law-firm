@@ -1,5 +1,6 @@
 import "server-only";
 
+import { isUnverifiedHold } from "@/lib/cloudflare/lead-hold";
 import { FIRM, FIRM_FULL_ADDRESS } from "@/lib/constants";
 import { sendEmail } from "@/lib/email/resend";
 import { env } from "@/lib/env";
@@ -33,7 +34,7 @@ export function renderReplayEmail(lead: InsertedLead): {
   const adminUrl = `${siteUrl()}/admin/leads/${lead.id}`;
   const subject = `New lead (held, received ${when}): ${d.full_name}`;
   const captcha =
-    lead.reason === "app-timeout"
+    isUnverifiedHold(lead.reason)
       ? `<p style="font-family: ui-sans-serif, sans-serif; font-size: 13px; color:#a00;">The CAPTCHA could not be checked for this enquiry.</p>`
       : "";
   const html = `

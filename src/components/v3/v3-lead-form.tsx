@@ -21,7 +21,12 @@ import {
   lazyLeadResolver,
   preloadLeadValidation,
 } from "@/lib/validation/lazy-lead-resolver";
-import { leadFormDefaults, type LeadFormValues } from "@/lib/validation/lead-form-values";
+import {
+  HONEYPOT_FIELD,
+  HONEYPOT_INPUT_PROPS,
+  leadFormDefaults,
+  type LeadFormValues,
+} from "@/lib/validation/lead-form-values";
 
 type Field = {
   name: string;
@@ -113,6 +118,12 @@ export function V3LeadForm({
     capture("lead_form_viewed", { variant: "v3", practice_area: practiceArea ?? null });
   }, [form, practiceArea]);
 
+  // MMG-11: when the form appeared in the browser, for the time-to-submit signal.
+  const shownAt = React.useRef(0);
+  React.useEffect(() => {
+    shownAt.current = Date.now();
+  }, []);
+
   const onToken = React.useCallback(
     (t: string) => form.setValue("turnstileToken", t, { shouldValidate: false }),
     [form],
@@ -126,7 +137,11 @@ export function V3LeadForm({
       const res = await fetch("/api/leads", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify(values),
+        // MMG-11: time from the form appearing to this submit, a spam signal.
+        body: JSON.stringify({
+          ...values,
+          elapsed_ms: shownAt.current ? Date.now() - shownAt.current : undefined,
+        }),
         signal: controller.signal,
       });
       if (res.status === 429) {
@@ -279,8 +294,8 @@ export function V3LeadForm({
       }}
     >
       <div aria-hidden style={{ position: "absolute", left: -9999, width: 0, height: 0, overflow: "hidden" }}>
-        <label htmlFor={`${uid}-company`}>{copy.honeypot}</label>
-        <input id={`${uid}-company`} type="text" tabIndex={-1} autoComplete="off" {...form.register("company")} />
+        <label htmlFor={`${uid}-hp-q7`}>{copy.honeypot}</label>
+        <input id={`${uid}-hp-q7`} {...HONEYPOT_INPUT_PROPS} {...form.register(HONEYPOT_FIELD)} />
       </div>
       {rowFields.length ? <div style={rowStyle}>{rowFields.map(renderField)}</div> : null}
       {rest.map(renderField)}

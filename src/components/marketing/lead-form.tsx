@@ -11,7 +11,12 @@ import {
   lazyLeadResolver,
   preloadLeadValidation,
 } from "@/lib/validation/lazy-lead-resolver";
-import { leadFormDefaults, type LeadFormValues } from "@/lib/validation/lead-form-values";
+import {
+  HONEYPOT_FIELD,
+  HONEYPOT_INPUT_PROPS,
+  leadFormDefaults,
+  type LeadFormValues,
+} from "@/lib/validation/lead-form-values";
 import {
   ArrowRight,
   CheckCircle2,
@@ -128,6 +133,12 @@ export function LeadForm({
     });
   }, [variant, defaultPracticeArea, defaultCitySlug, defaultCountySlug]);
 
+  // MMG-11: when the form appeared in the browser, for the time-to-submit signal.
+  const shownAt = React.useRef(0);
+  React.useEffect(() => {
+    shownAt.current = Date.now();
+  }, []);
+
   async function onSubmit(values: LeadFormValues) {
     // Abort a hung request rather than leaving the user spinning indefinitely.
     const controller = new AbortController();
@@ -136,7 +147,11 @@ export function LeadForm({
       const res = await fetch("/api/leads", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify(values),
+        // MMG-11: time from the form appearing to this submit, a spam signal.
+        body: JSON.stringify({
+          ...values,
+          elapsed_ms: shownAt.current ? Date.now() - shownAt.current : undefined,
+        }),
         signal: controller.signal,
       });
 
@@ -298,21 +313,19 @@ export function LeadForm({
           noValidate
           className="relative grid gap-6"
         >
-          {/* Honeypot — hidden from users, catches naive bots. Real visitors
+          {/* Honeypot: hidden from users, catches naive bots. Real visitors
               never focus or fill this; a non-empty value is flagged as spam
-              server-side. aria-hidden + tabIndex -1 keep it out of the AT and
-              tab order. */}
+              server-side. Its name maps to no autofill profile (MMG-11), and
+              aria-hidden + tabIndex -1 keep it out of the AT and tab order. */}
           <div
             aria-hidden
             className="absolute -left-[9999px] h-0 w-0 overflow-hidden"
           >
-            <label htmlFor="lead-company">Company (leave blank)</label>
+            <label htmlFor="lead-hp-q7">Leave this field blank</label>
             <input
-              id="lead-company"
-              type="text"
-              tabIndex={-1}
-              autoComplete="off"
-              {...form.register("company")}
+              id="lead-hp-q7"
+              {...HONEYPOT_INPUT_PROPS}
+              {...form.register(HONEYPOT_FIELD)}
             />
           </div>
 

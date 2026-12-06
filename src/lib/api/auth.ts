@@ -3,10 +3,10 @@ import "server-only";
 import { timingSafeEqual } from "node:crypto";
 
 import { runAfterResponse } from "@/lib/after-response";
+import { isServiceDataConfigured } from "@/lib/db/configured";
 import { env } from "@/lib/env";
 import { checkRateLimit } from "@/lib/rate-limit";
 import { getServiceSupabase } from "@/lib/supabase/admin";
-import { isSupabaseConfigured } from "@/lib/supabase/server";
 
 import { hashToken, parseToken } from "./api-keys";
 import { hasScope, type Scope } from "./scopes";
@@ -50,8 +50,7 @@ export async function authenticateApi(
 ): Promise<ApiAuth> {
   const presented = bearerToken(req);
   const envKey = env.ADMIN_API_KEY;
-  const tableLookupPossible =
-    isSupabaseConfigured() && Boolean(env.SUPABASE_SERVICE_ROLE_KEY);
+  const tableLookupPossible = isServiceDataConfigured();
 
   if (!envKey && !tableLookupPossible) {
     return deny(503, {

@@ -89,11 +89,14 @@ describe("lead persistence acknowledgement (all transports mocked)", () => {
     expect(mocks.insert).toHaveBeenCalledTimes(1);
     expect(mocks.turnstile).toHaveBeenCalledTimes(1);
   });
-  it("does not acknowledge the unconfigured stub", async () => {
+  it("answers 500, never a thank-you, when no data store is configured (MMG-9)", async () => {
     mocks.configured.mockReturnValue(false);
-    expect(await (await POST(request())).json()).toEqual({
-      ok: true,
-      persisted: false,
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const response = await POST(request());
+    expect(response.status).toBe(500);
+    expect(await response.json()).toEqual({
+      ok: false,
+      error: "db-insert-failed",
     });
     expect(mocks.from).not.toHaveBeenCalled();
   });
@@ -158,6 +161,22 @@ describe("lead persistence acknowledgement (all transports mocked)", () => {
       await (await POST(request({ ...fixture, company: "honeypot" }))).json(),
     ).toEqual({ ok: true, persisted: true });
     expect(mocks.insert.mock.calls[0][0].status).toBe("spam");
+  });
+  it("flags the renamed honeypot field and a too-fast submit as spam, stored not discarded (MMG-11)", async () => {
+    expect(
+      await (await POST(request({ ...fixture, hp_q7: "filled" }))).json(),
+    ).toEqual({ ok: true, persisted: true });
+    expect(mocks.insert.mock.calls[0][0].status).toBe("spam");
+    expect(
+      await (await POST(request({ ...fixture, elapsed_ms: 300 }))).json(),
+    ).toEqual({ ok: true, persisted: true });
+    expect(mocks.insert.mock.calls[1][0].status).toBe("spam");
+    // A person's pace, and an older client that sends no time, are not flagged.
+    await POST(request({ ...fixture, elapsed_ms: 42_000 }));
+    expect(mocks.insert.mock.calls[2][0].status).toBe("new");
+    await POST(request());
+    expect(mocks.insert.mock.calls[3][0].status).toBe("new");
+    expect(mocks.insert).toHaveBeenCalledTimes(4);
   });
   it("sends one pointer for a stored enquiry, with the row id and no visitor data (OPS-372)", async () => {
     await POST(request());
