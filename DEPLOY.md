@@ -760,12 +760,22 @@ after the move, so only a password is lost.
 **When it runs.** On a schedule every 2 hours (`17 */2 * * *`) and by hand
 (Actions, Supabase safety export, Run workflow; run it from main).
 
-- A scheduled run ends at once with `already complete: exports/[stamp]/` when
-  `latest-complete.json` is in the bucket. A schedule cannot remove itself, so this
-  idle rule is how it "stops": the run costs about a minute.
+- A scheduled run ends at once with `already complete: exports/[stamp]/ is N hours
+  old, ...` only while the newest complete export is under 24 hours old (MMG-12).
+  Before, any complete export stopped every later run, so the single snapshot of
+  Nov 29 was the only copy. Now the first scheduled run after 24 hours exports
+  again: about one fresh export a day.
+- The 7 newest complete exports are kept. After a new export, its manifest and
+  the pointer are read back, the oldest beyond 7 is deleted: its objects (named by
+  its own manifest) first, its manifest last. `exports/index.json` lists the
+  complete exports. A delete that fails is tried again by the next run and never
+  fails a good export. Folders left by a run that stopped early have no manifest
+  and are not touched.
 - If the database answers neither of two probes 30 seconds apart, the run prints
-  `database not answering, no export this run` and ends green. Expected while
-  Supabase is down; not a failure.
+  `database not answering, no export this run` and ends green while the newest
+  complete export is at most 48 hours old. Past 48 hours the run FAILS (red) with
+  `database not answering and the newest complete export is N hours old (limit
+  48): the backup is stale`, every 2 hours, until an export succeeds.
 - A database that goes down mid-export fails the run (red). Nothing is marked
   complete; the next scheduled run tries again.
 - Hand start inputs: `mode` preflight (default: reads and counts, uploads nothing,
