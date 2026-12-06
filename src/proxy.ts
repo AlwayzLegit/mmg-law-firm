@@ -198,9 +198,13 @@ export async function proxy(request: NextRequest) {
 
   // Admin-managed redirects run first (cheapest path, cached). Skip the
   // admin app and login so an errant rule can't lock anyone out.
+  // Audit MMG-M4: on D1 the reader needs no Supabase keys (isolated staging
+  // has none), so only the Supabase path waits for them.
+  const canReadRedirects =
+    process.env.DATA_PROVIDER === "d1" ||
+    Boolean(env.NEXT_PUBLIC_SUPABASE_URL && env.NEXT_PUBLIC_SUPABASE_ANON_KEY);
   if (
-    env.NEXT_PUBLIC_SUPABASE_URL &&
-    env.NEXT_PUBLIC_SUPABASE_ANON_KEY &&
+    canReadRedirects &&
     !pathname.startsWith("/admin") &&
     !pathname.startsWith("/login")
   ) {
