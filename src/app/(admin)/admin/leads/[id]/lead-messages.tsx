@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import { toast } from "sonner";
-import { Mail, MessageSquare, Send } from "lucide-react";
+import { Mail, MessageSquare, Send, Sparkles } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
@@ -14,6 +14,7 @@ import {
 } from "@/lib/data/message-templates";
 import { FIRM } from "@/lib/constants";
 
+import { dismissDraft, applyDraft } from "./draft-actions";
 import { sendLeadMessage } from "./message-actions";
 
 export type LeadMessage = {
@@ -35,6 +36,8 @@ type Props = {
   hasEmail: boolean;
   messages: LeadMessage[];
   templates: MessageTemplate[];
+  /** The unused reply draft written by the intake assistant (OPS-379), or null. */
+  draft?: { body: string; createdAt: string } | null;
 };
 
 export default function LeadMessages({
@@ -44,6 +47,7 @@ export default function LeadMessages({
   hasEmail,
   messages,
   templates: allTemplates,
+  draft = null,
 }: Props) {
   // Default to whichever channel the lead can actually receive.
   const [channel, setChannel] = React.useState<"sms" | "email">(
@@ -52,6 +56,7 @@ export default function LeadMessages({
   const [subject, setSubject] = React.useState("");
   const [body, setBody] = React.useState("");
   const [pending, startTransition] = React.useTransition();
+  const [draftOpen, setDraftOpen] = React.useState(Boolean(draft));
 
   const templates = allTemplates.filter((t) => t.channel === channel);
   const channelDisabled = channel === "sms" ? !hasPhone : !hasEmail;
@@ -63,6 +68,21 @@ export default function LeadMessages({
     if (t.channel === "email" && t.subject) {
       setSubject(fillTemplate(t.subject, fullName));
     }
+  }
+
+  // OPS-379: "Use draft" fills the compose box like a template does. The attorney edits it and
+  // presses the existing Send; nothing is sent from here. Dismiss only retires the stored draft.
+  function onDraft(kind: "use" | "dismiss") {
+    if (!draft) return;
+    const fd = new FormData();
+    fd.set("leadId", leadId);
+    if (kind === "use") setBody(draft.body);
+    setDraftOpen(false);
+    startTransition(async () => {
+      const res =
+        kind === "use" ? await applyDraft(fd) : await dismissDraft(fd);
+      if (!res.ok) toast.error(res.error);
+    });
   }
 
   function onSend(e: React.FormEvent<HTMLFormElement>) {
@@ -107,6 +127,41 @@ export default function LeadMessages({
           );
         })}
       </div>
+
+      {draft && draftOpen ? (
+        <section
+          aria-label="Draft reply"
+          className="border-border bg-secondary/50 space-y-2 rounded-lg border p-3"
+        >
+          <p className="flex items-center gap-1.5 text-xs font-semibold">
+            <Sparkles className="h-3.5 w-3.5" aria-hidden />
+            Draft reply (written by the intake assistant, read before sending)
+          </p>
+          <p className="text-sm whitespace-pre-line">{draft.body}</p>
+          <div className="flex gap-2">
+            <Button
+              type="button"
+              size="sm"
+              onClick={() => onDraft("use")}
+              disabled={pending}
+            >
+              Use draft
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => onDraft("dismiss")}
+              disabled={pending}
+            >
+              Dismiss
+            </Button>
+          </div>
+          <p className="text-muted-foreground text-xs">
+            Nothing is sent until you press Send below.
+          </p>
+        </section>
+      ) : null}
 
       <form onSubmit={onSend} className="space-y-3">
         <input type="hidden" name="leadId" value={leadId} />

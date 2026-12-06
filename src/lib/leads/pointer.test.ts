@@ -9,6 +9,7 @@ vi.mock("@opennextjs/cloudflare", () => ({
 import {
   buildLeadInput,
   cleanKind,
+  markDraftReadyWith,
   markFirstReplyWith,
   sendPointerWith,
   type LeadsBinding,
@@ -180,5 +181,39 @@ describe("markFirstReplyWith", () => {
       },
     };
     expect(await markFirstReplyWith(bad, "x", AT)).toBe(false);
+  });
+});
+
+describe("markDraftReadyWith (OPS-379)", () => {
+  it("moves the row to Draft ready by site ref and sends nothing else", async () => {
+    const d = deps();
+    expect(await markDraftReadyWith(d, ARGS.subjectId)).toBe(true);
+    expect((d.binding as LeadsBinding).updateLead).toHaveBeenCalledWith({
+      siteRef: ARGS.subjectId,
+      status: "Draft ready",
+    });
+  });
+
+  it("returns false, never throws, with no binding, a refusal or a failing call", async () => {
+    expect(await markDraftReadyWith({ binding: null }, "x")).toBe(false);
+    const refused = {
+      binding: {
+        createLead: vi.fn(),
+        updateLead: vi.fn(async () => ({
+          ok: false as const,
+          reason: "no row",
+        })),
+      },
+    };
+    expect(await markDraftReadyWith(refused, "x")).toBe(false);
+    const bad = {
+      binding: {
+        createLead: vi.fn(),
+        updateLead: vi.fn(async () => {
+          throw new Error("x");
+        }),
+      },
+    };
+    expect(await markDraftReadyWith(bad, "x")).toBe(false);
   });
 });

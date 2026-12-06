@@ -658,6 +658,19 @@ After an enquiry is stored, the site sends ONE pointer to the Crew's Leads board
 - **Staging proof.** `LEADS_REHEARSAL=1` is set on staging only: every pointer is marked a rehearsal on the board, and `POST /api/cron/lead-pointer-selftest` sends one (3 an hour) and answers `{ ok, pageId }`. It answers 404 where `LEADS_REHEARSAL` is not 1. The staging deploy calls it after its deploy steps (`continue-on-error`, so a board outage cannot fail a deploy) and prints `lead pointer selftest: ok page [id]`.
 - **Before it works on production**, `crew-intake` must be deployed with the `MmgLawIntake` entrypoint (AlwayzLegit-Crew OPS-373 and the follow-up). Until then the binding is missing at deploy time; check the receiver first. This change adds no secret and no Supabase migration.
 
+## Reply drafts (OPS-379)
+
+For each new stored, non-spam enquiry the site asks the Crew's shared AI Worker (`crew-ai`, entrypoint `MmgLawDrafts`, its own 50 cent day, OPS-378) for ONE draft reply and keeps it in the private bucket the app already binds (`NEXT_INC_CACHE_R2_BUCKET`) as `lead-drafts/[leadId].json`: `{ body, createdAt, usedAt }`. No table, no migration. The admin lead page shows an unused draft above the compose box with **Use draft** (fills the box; the attorney edits it and presses the existing Send) and **Dismiss**. **Nothing is ever sent to a visitor by this code.**
+
+- **Binding.** `CREW_AI_DRAFTS` (service `crew-ai`, entrypoint `MmgLawDrafts`) in `wrangler.jsonc`, production and staging. The site holds no AI key and no budget: past the day's 50 cents `crew-ai` answers `{ ok: false, reason: "budget" }` before any API call, and then no draft is made and the lead is unchanged.
+- **When.** In the same after-response task as the OPS-372 pointer, after it, and only when the pointer reached the board (the board row is then moved to Draft ready with `updateLead`). Spam gets none, a lead that was not stored gets none, a text from an unknown number gets none. The draft is built from the values the form route already holds, so it does not read the database that fails part of the day.
+- **What goes to the model.** One user message of at most 1,000 characters: first name, matter, city, incident date and what the person wrote, with any email address or phone number taken out. `src/lib/leads/draft-rules.ts` holds the system text (no legal advice, no outcome, no fee beyond "No recovery, no attorney fees or case expenses", thanks, confirms receipt, asks for a good time, gives `FIRM.phone`).
+- **A fixed check in code** refuses a stored draft that holds a dollar figure, a percentage, "guarantee", a promised outcome, a case value, a deadline, an email address or a phone number other than the firm's. Then no draft is shown.
+- **Fail soft.** No binding, no bucket, budget, an error line, a timeout (20 s) or a broken rule: nothing is stored, `updateLead` is not called and only a reason word is logged.
+- **Staging proof.** `POST /api/cron/lead-pointer-selftest` with the body `{"case":"reply-draft"}` (staging only, 3 an hour of its own) sends one rehearsal pointer, drafts for a made-up enquiry into `lead-drafts/selftest-[8 hex].json` and moves that board row to Draft ready. The staging deploy prints `reply draft selftest: ok page [id], [n] characters` (`continue-on-error`).
+- **Before it works anywhere**, `crew-ai` must be deployed with the `MmgLawDrafts` entrypoint (AlwayzLegit-Crew OPS-378, Done). Until then the binding is missing and no draft is made.
+- **Way back.** Revert the commit and deploy. Objects under `lead-drafts/` can stay or be removed.
+
 ## Admin sign-in on Better Auth and D1 (OPS-365, part 3 of OPS-353)
 
 The admin sign-in can run on Better Auth with the sessions, users and one-time links in D1, as The Look's does. It changes nothing that runs: `AUTH_PROVIDER` is unset, so production and staging keep Supabase Auth, and `/api/auth/ba/*` answers 404.
