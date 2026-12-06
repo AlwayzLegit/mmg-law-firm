@@ -24,7 +24,7 @@ The scaffold landed on Next.js 16, which the spec did not anticipate. Important 
 
 | Layer | Version |
 |---|---|
-| Next.js | 16.2.6 (App Router, Turbopack) |
+| Next.js | 16.4.6 (App Router, Turbopack) |
 | React | 19.2.4 |
 | TypeScript | 5.9 (strict) |
 | Tailwind | 4.3 (`@theme` syntax in `globals.css`) |
