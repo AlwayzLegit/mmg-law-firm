@@ -1,25 +1,33 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { revalidatePath, revalidateTag } from "next/cache";
 
+import { safeEqual } from "@/lib/api/auth";
 import { env } from "@/lib/env";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 /**
- * On-demand revalidation hook. Authorize via REVALIDATE_SECRET (header or
- * query). Body shape:
+ * On-demand revalidation hook. Authorize with REVALIDATE_SECRET in the
+ * `x-revalidate-secret` header. Body shape:
  *   { paths?: string[], tags?: string[] }
+ *
+ * Audit MMG-M16: the secret is accepted in the header only. A `?secret=` query
+ * string used to work too, but secrets in URLs land in access logs, browser
+ * history and analytics referrers (the cron routes dropped it for the same
+ * reason, src/lib/cron/auth.ts). The compare is constant time.
  *
  * Next.js 16 requires a cacheLife profile arg to revalidateTag. We use 'max'
  * since our content is infrequent and stale-while-revalidate is fine.
  */
 export async function POST(request: NextRequest) {
-  const secretHeader = request.headers.get("x-revalidate-secret");
-  const secretQuery = new URL(request.url).searchParams.get("secret");
-  const provided = secretHeader ?? secretQuery;
+  const provided = request.headers.get("x-revalidate-secret") ?? "";
 
-  if (!env.REVALIDATE_SECRET || provided !== env.REVALIDATE_SECRET) {
+  if (
+    !env.REVALIDATE_SECRET ||
+    !provided ||
+    !safeEqual(provided, env.REVALIDATE_SECRET)
+  ) {
     return NextResponse.json(
       { ok: false, error: "unauthorized" },
       {
