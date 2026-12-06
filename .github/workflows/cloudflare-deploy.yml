@@ -28,8 +28,9 @@ name: Cloudflare deploy
 #                        analytics keys. Shares the production database
 #                        until the owner sets the variable STAGING_ISOLATED
 #                        to 1 (audit MMG-17; DEPLOY.md, "Staging isolation").
-#                        Until then a hand run may deploy only main to it:
-#                        unmerged code must not run with production data.
+#                        Until then nothing changes: branches may still be
+#                        deployed to it by hand (the D1 proof runs need
+#                        that). Once the variable is 1, only main may be.
 #   target=production  → Worker `mmg-law-firm` behind `mmg-law-firm-front`
 #                        on www + apex (Cloudflare since the 2026-10-25
 #                        cutover, front Worker since Nov 2026). Pushes to main deploy this
@@ -124,24 +125,24 @@ permissions:
   contents: read
 
 jobs:
-  # Audit MMG-17: staging shares the production database until it is isolated,
-  # so a hand run from an unmerged branch is refused, loudly, instead of
-  # ending as a run in which every job was skipped. No secret, no checkout.
+  # Audit MMG-17: once STAGING_ISOLATED is 1, a hand run for staging from a
+  # branch other than main is refused, loudly, instead of ending as a run in
+  # which every job was skipped. Unset (today): never runs. No secret, no checkout.
   staging-branch-refused:
-    if: github.event_name == 'workflow_dispatch' && (inputs.target == 'staging' || inputs.target == 'rehearse-gate' || inputs.target == 'front-staging') && github.ref != 'refs/heads/main' && vars.STAGING_ISOLATED != '1'
+    if: github.event_name == 'workflow_dispatch' && (inputs.target == 'staging' || inputs.target == 'rehearse-gate' || inputs.target == 'front-staging') && github.ref != 'refs/heads/main' && vars.STAGING_ISOLATED == '1'
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
       - name: Refuse
         run: |
-          echo "::error::staging still shares production data, so only main may be deployed to it. Merge first, or isolate staging and set the variable STAGING_ISOLATED to 1 (DEPLOY.md, Staging isolation)."
+          echo "::error::STAGING_ISOLATED is 1, so only main may be deployed to staging by hand. Merge first (DEPLOY.md, Staging isolation)."
           exit 1
 
   # A push to main deploys staging first and reads it from outside.
   staging:
-    # Audit MMG-17: a hand run reaches staging only from main, or from any
-    # branch once the owner's variable says staging has its own data.
-    if: github.event_name == 'push' || ((inputs.target == 'staging' || inputs.target == 'rehearse-gate') && (github.ref == 'refs/heads/main' || vars.STAGING_ISOLATED == '1'))
+    # Audit MMG-17: once the owner's variable STAGING_ISOLATED is 1, a hand run
+    # reaches staging only from main. Until it is set, nothing changes.
+    if: github.event_name == 'push' || ((inputs.target == 'staging' || inputs.target == 'rehearse-gate') && (github.ref == 'refs/heads/main' || vars.STAGING_ISOLATED != '1'))
     uses: ./.github/workflows/cloudflare-deploy-target.yml
     with:
       target: staging
@@ -176,7 +177,7 @@ jobs:
   # loss: the live build id is kept. Staging first by hand; production only
   # from main, and its environment still waits for the owner's approval click.
   front-staging:
-    if: github.event_name == 'workflow_dispatch' && inputs.target == 'front-staging' && (github.ref == 'refs/heads/main' || vars.STAGING_ISOLATED == '1')
+    if: github.event_name == 'workflow_dispatch' && inputs.target == 'front-staging' && (github.ref == 'refs/heads/main' || vars.STAGING_ISOLATED != '1')
     uses: ./.github/workflows/cloudflare-deploy-target.yml
     with:
       target: staging

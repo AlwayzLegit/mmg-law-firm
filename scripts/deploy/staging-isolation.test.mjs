@@ -46,40 +46,38 @@ test("an unknown target is refused", () => {
   assert.match(decide({ target: "prod", isolatedVar: "1", ref: MAIN_REF, config: isolated }).error, /unknown target/);
 });
 
-test("shared staging from main deploys as before, with a warning", () => {
-  const r = decide({ target: "staging", isolatedVar: "", ref: MAIN_REF, config: shared });
-  assert.equal(r.withhold, false);
-  assert.equal(r.error, null);
-  assert.match(r.lines.join("\n"), /::warning::staging isolation: off/);
+test("with the variable unset nothing changes: main and branches deploy, keys handed over, a warning", () => {
+  for (const config of [shared, isolated]) {
+    for (const ref of [MAIN_REF, BRANCH]) {
+      for (const isolatedVar of ["", "0", "true"]) {
+        const r = decide({ target: "staging", isolatedVar, ref, config });
+        assert.equal(r.withhold, false);
+        assert.equal(r.error, null);
+        assert.match(r.lines.join("\n"), /::warning::staging isolation: off/);
+      }
+    }
+  }
 });
 
-test("shared staging refuses a branch that is not main", () => {
-  const r = decide({ target: "staging", isolatedVar: "", ref: BRANCH, config: shared });
-  assert.equal(r.withhold, false);
-  assert.match(r.error, /only main may be deployed/);
+test("once the variable is 1 a branch other than main is refused", () => {
+  for (const config of [shared, isolated]) {
+    const r = decide({ target: "staging", isolatedVar: "1", ref: BRANCH, config });
+    assert.equal(r.withhold, false);
+    assert.match(r.error, /only main may be deployed/);
+  }
 });
 
 test("the variable alone is not believed: the config must name staging's own data", () => {
-  const main = decide({ target: "staging", isolatedVar: "1", ref: MAIN_REF, config: shared });
-  assert.equal(main.withhold, false, "keys are still handed over, so a main deploy does not break");
-  assert.equal(main.error, null);
-  assert.match(main.lines.join("\n"), /STAGING_ISOLATED is 1 but wrangler\.jsonc does not give staging its own data/);
-  const branch = decide({ target: "staging", isolatedVar: "1", ref: BRANCH, config: shared });
-  assert.match(branch.error, /only main may be deployed/);
+  const r = decide({ target: "staging", isolatedVar: "1", ref: MAIN_REF, config: shared });
+  assert.equal(r.withhold, false, "keys are still handed over, so a main deploy does not break");
+  assert.equal(r.error, null);
+  assert.match(r.lines.join("\n"), /STAGING_ISOLATED is 1 but wrangler\.jsonc does not give staging its own data/);
 });
 
-test("the config alone is not enough either: the owner's variable turns it on", () => {
-  const r = decide({ target: "staging", isolatedVar: "", ref: MAIN_REF, config: isolated });
-  assert.equal(r.withhold, false);
-  assert.equal(decide({ target: "staging", isolatedVar: "true", ref: MAIN_REF, config: isolated }).withhold, false);
-});
-
-test("isolated staging withholds the keys, from main and from a branch", () => {
-  for (const ref of [MAIN_REF, BRANCH]) {
-    const r = decide({ target: "staging", isolatedVar: "1", ref, config: isolated });
-    assert.equal(r.withhold, true, ref);
-    assert.equal(r.error, null, ref);
-  }
+test("variable 1, main and an isolated config: the keys are withheld", () => {
+  const r = decide({ target: "staging", isolatedVar: "1", ref: MAIN_REF, config: isolated });
+  assert.equal(r.withhold, true);
+  assert.equal(r.error, null);
 });
 
 test("each missing piece is named", () => {
@@ -136,14 +134,14 @@ test("the deploy workflow withholds exactly the listed keys", () => {
   }
 });
 
-test("a hand run for staging from a branch needs the owner's variable", () => {
+test("a hand run for staging from a branch is blocked only once the owner's variable is 1", () => {
   const caller = readFileSync(".github/workflows/cloudflare-deploy.yml", "utf8");
-  const gate = "(github.ref == 'refs/heads/main' || vars.STAGING_ISOLATED == '1')";
+  const gate = "(github.ref == 'refs/heads/main' || vars.STAGING_ISOLATED != '1')";
   const ifs = caller.split("\n").filter((l) => /^ {4}if:/.test(l));
   // Every job condition that names a staging target by hand carries the gate, or is the refusal itself.
   const staging = ifs.filter((l) => /inputs\.target == '(staging|front-staging)'/.test(l));
   assert.equal(staging.length, 3);
   for (const line of staging) {
-    assert.ok(line.includes(gate) || line.includes("github.ref != 'refs/heads/main' && vars.STAGING_ISOLATED != '1'"), line.trim());
+    assert.ok(line.includes(gate) || line.includes("github.ref != 'refs/heads/main' && vars.STAGING_ISOLATED == '1'"), line.trim());
   }
 });

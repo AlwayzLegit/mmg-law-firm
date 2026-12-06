@@ -95,8 +95,8 @@ jobs:
       # Audit MMG-17: decides whether this deploy may hold the production data
       # keys (scripts/deploy/staging-isolation.mjs). Production: always. Staging:
       # withheld once the owner's variable STAGING_ISOLATED is 1 and wrangler.jsonc
-      # gives staging its own database and media bucket. Until then staging keeps
-      # them, and a branch other than main is refused. The output `withhold` is
+      # gives staging its own database and media bucket. Until the variable is set
+      # nothing changes; once it is 1, a branch other than main is refused. The output `withhold` is
       # read by the build, the secrets step and the removal step below.
       - name: Staging isolation
         id: isolation

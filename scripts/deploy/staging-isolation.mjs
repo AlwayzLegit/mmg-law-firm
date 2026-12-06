@@ -19,11 +19,14 @@
 // Outcomes:
 //
 //   production                          keys handed over, nothing changes.
-//   staging, isolated (both true)       keys withheld from the build and the
-//                                       Worker, and removed from the Worker.
-//   staging, not isolated, from main    keys handed over (as before), a warning.
-//   staging, not isolated, from a       refused: unmerged code must not run
-//   branch other than main              with the production service-role key.
+//   staging, STAGING_ISOLATED not 1     keys handed over, from main or from a
+//                                       branch, exactly as before (a warning).
+//   staging, STAGING_ISOLATED 1, from   refused: once the owner says staging is
+//   a branch other than main            isolated, only main is deployed to it.
+//   staging, STAGING_ISOLATED 1, main,  keys withheld from the build and the
+//   config isolated                     Worker, and removed from the Worker.
+//   staging, STAGING_ISOLATED 1, main,  keys handed over (the build must not
+//   config not isolated                 break), a warning that says what is missing.
 //
 // Node built-ins only, no install. Prints no secret and reads none.
 import { appendFileSync, readFileSync } from "node:fs";
@@ -85,33 +88,36 @@ export function decide({ target, isolatedVar, ref, config }) {
   if (target !== "staging") {
     return { withhold: false, error: `unknown target '${target}'`, lines: [] };
   }
-  const fromMain = ref === MAIN_REF;
   const wanted = isolatedVar === "1";
+  if (!wanted) {
+    return {
+      withhold: false,
+      error: null,
+      lines: [
+        '::warning::staging isolation: off (STAGING_ISOLATED is not 1). Staging still holds the production data keys; see DEPLOY.md, "Staging isolation".',
+      ],
+    };
+  }
+  if (ref !== MAIN_REF) {
+    return {
+      withhold: false,
+      error: 'STAGING_ISOLATED is 1, so only main may be deployed to staging. Merge first (DEPLOY.md, "Staging isolation").',
+      lines: [],
+    };
+  }
   const reasons = stagingSharesProduction(config);
-
-  if (wanted && reasons.length === 0) {
+  if (reasons.length === 0) {
     return {
       withhold: true,
       error: null,
       lines: ["staging isolation: on. The production data keys are withheld from this build and Worker."],
     };
   }
-
-  const why = wanted
-    ? `STAGING_ISOLATED is 1 but wrangler.jsonc does not give staging its own data (${reasons.join("; ")})`
-    : "STAGING_ISOLATED is not 1";
-  if (!fromMain) {
-    return {
-      withhold: false,
-      error: `staging still shares production data (${why}), so only main may be deployed to it. Merge first, or isolate staging (DEPLOY.md, "Staging isolation").`,
-      lines: [],
-    };
-  }
   return {
     withhold: false,
     error: null,
     lines: [
-      `::warning::staging isolation: off (${why}). Staging still holds the production data keys; see DEPLOY.md, "Staging isolation".`,
+      `::warning::staging isolation: off. STAGING_ISOLATED is 1 but wrangler.jsonc does not give staging its own data (${reasons.join("; ")}). Staging still holds the production data keys; see DEPLOY.md, "Staging isolation".`,
     ],
   };
 }

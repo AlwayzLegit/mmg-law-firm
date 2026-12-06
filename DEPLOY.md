@@ -888,47 +888,49 @@ staging behave as before.
 ## Staging isolation (audit MMG-17)
 
 Staging used the production Supabase project and its service-role key, and unmerged
-branches were deployed to it by hand runs. Two things in the repository now stand in
-the way, and one variable turns the isolation on.
+branches were deployed to it by hand runs. One repository variable,
+`STAGING_ISOLATED`, turns the fix on. **Until it is set to `1`, nothing changes:**
+branches can still be deployed to staging by hand (the D1 proof runs of OPS-467 and
+the copy rehearsals need that) and staging keeps the keys it has today.
 
-**What the repository does.**
+**What the repository does once `STAGING_ISOLATED` is `1`.**
 
 - `.github/workflows/cloudflare-deploy.yml`: a hand run with target `staging`,
   `rehearse-gate` or `front-staging` runs only from `main`. From any other branch the
   job `staging-branch-refused` fails with one line that says why. A push to `main` is
   unchanged.
 - `.github/workflows/cloudflare-deploy-target.yml`, step "Staging isolation"
-  (`scripts/deploy/staging-isolation.mjs`): for a staging deploy it reads the variable
-  `STAGING_ISOLATED` and `wrangler.jsonc`. Only when the variable is `1` and
-  `env.staging` names its own D1 database (binding `DB`, a real id), its own media
-  bucket (binding `MEDIA`) and all three provider switches (`DATA_PROVIDER=d1`,
-  `AUTH_PROVIDER=better-auth`, `STORAGE_PROVIDER=r2`), the three production data keys
-  (`NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`,
+  (`scripts/deploy/staging-isolation.mjs`): for a staging deploy it also reads
+  `wrangler.jsonc`. When `env.staging` names its own D1 database (binding `DB`, a real
+  id), its own media bucket (binding `MEDIA`) and all three provider switches
+  (`DATA_PROVIDER=d1`, `AUTH_PROVIDER=better-auth`, `STORAGE_PROVIDER=r2`), the three
+  production data keys (`NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`,
   `SUPABASE_SERVICE_ROLE_KEY`) are withheld from the staging build and Worker, and the
   step "Remove production data keys from staging" deletes them from the staging Worker
   and reads the list back (names only).
-- With the variable unset, or set while `wrangler.jsonc` still has a placeholder or no
-  staging database, nothing changes for a deploy from `main` (a warning is printed, the
-  keys are handed over as before, the build does not break). A branch is refused.
+- If the variable is `1` while `wrangler.jsonc` still has a placeholder or no staging
+  database, a deploy from `main` prints a warning and hands the keys over as before, so
+  the build does not break.
 - Production is never touched by any of this.
 
 **What the owner does, in this order.**
 
-1. Merge OPS-467 (pull request 273): it gives `env.staging` its D1 database, media
-   bucket and the three switches. Run the staging copy and one staging deploy, and
-   check `/api/health` on staging says `"db":"d1"`.
-2. In GitHub, Settings, Secrets and variables, Actions, Variables: add the repository
+1. Finish the proof runs from branches first: they stop working at step 3.
+2. Merge OPS-467 (pull request 273): it gives `env.staging` its D1 database, media
+   bucket and the three switches. Run the staging copy and one staging deploy from
+   `main`, and check `/api/health` on staging says `"db":"d1"`.
+3. In GitHub, Settings, Secrets and variables, Actions, Variables: add the repository
    variable `STAGING_ISOLATED` with the value `1`. It must be a repository variable:
-   the caller workflow reads it before any environment is chosen.
-3. Run "Cloudflare deploy" with target `staging` from `main`. The log must print
+   the caller workflow reads it before any environment is chosen. From here on only
+   `main` is deployed to staging.
+4. Run "Cloudflare deploy" with target `staging` from `main`. The log must print
    `staging isolation: on` and `staging holds no production data key`.
-4. In the GitHub environment `cloudflare-staging`, delete the three secrets named
+5. In the GitHub environment `cloudflare-staging`, delete the three secrets named
    above if they are set there (they fall back to the repository secrets otherwise,
    which the workflow now withholds from staging).
-5. In the same environment, set "Deployment branches" to `main` only if unmerged
-   branches should never reach staging at all. This is the only hard stop: a branch
-   can change its own copy of a workflow file, so the checks in the repository stop
-   the routine case, not a deliberate one.
+6. In the same environment, set "Deployment branches" to `main` only. This is the only
+   hard stop: a branch can change its own copy of a workflow file, so the checks in the
+   repository stop the routine case, not a deliberate one.
 
 **Still shared after this.** The staging Worker keeps the firm's Resend key and
 notify address, so a staging enquiry can still send an email, and the `LEADS` binding
@@ -936,7 +938,8 @@ notify address, so a staging enquiry can still send an email, and the `LEADS` bi
 Supabase REST directly and simply stop on staging once the keys are gone.
 
 **Way back.** Delete the variable `STAGING_ISOLATED` (or set it to anything but `1`)
-and deploy staging from `main`: the keys are pushed to the staging Worker again.
+and deploy staging from `main`: the keys are pushed to the staging Worker again, and
+branches can be deployed to staging by hand again.
 
 **Tests.** `node --test scripts/deploy/staging-isolation.test.mjs` (also a step of
 "Deploy skip check").

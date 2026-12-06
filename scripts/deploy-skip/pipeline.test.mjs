@@ -93,8 +93,8 @@ test("the workflow level and the job level concurrency groups differ", () => {
 test("the rehearsal option exists and the by-hand production job is only for a hand run", () => {
   assert.match(caller, /options: \[staging, production, rehearse-gate, front-staging, front-production\]/);
   assert.match(noComments(job(caller, "production-by-hand")), /if: github\.event_name == 'workflow_dispatch' && inputs\.target == 'production'/);
-  // Audit MMG-17: a hand run reaches staging only from main, or once the owner's variable says staging is isolated.
-  const gate = "(github.ref == 'refs/heads/main' || vars.STAGING_ISOLATED == '1')";
+  // Audit MMG-17: once the owner's variable STAGING_ISOLATED is 1 a hand run reaches staging only from main; unset, nothing changes.
+  const gate = "(github.ref == 'refs/heads/main' || vars.STAGING_ISOLATED != '1')";
   assert.ok(
     noComments(job(caller, "staging")).includes(
       `if: github.event_name == 'push' || ((inputs.target == 'staging' || inputs.target == 'rehearse-gate') && ${gate})`,
@@ -102,7 +102,7 @@ test("the rehearsal option exists and the by-hand production job is only for a h
   );
   assert.ok(noComments(job(caller, "front-staging")).includes(`inputs.target == 'front-staging' && ${gate}`));
   const refused = noComments(job(caller, "staging-branch-refused"));
-  assert.ok(refused.includes("github.ref != 'refs/heads/main' && vars.STAGING_ISOLATED != '1'"));
+  assert.ok(refused.includes("github.ref != 'refs/heads/main' && vars.STAGING_ISOLATED == '1'"));
   assert.doesNotMatch(refused, /secrets|uses:/);
   assert.match(refused, /exit 1/);
 });
