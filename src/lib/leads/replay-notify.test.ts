@@ -69,6 +69,15 @@ describe("replay notification", () => {
     );
   });
 
+  it.each(["app-error", "app-unreachable"] as const)(
+    "adds the CAPTCHA line for a %s record (MMG-10)",
+    (reason) => {
+      expect(renderReplayEmail(lead({ reason })).html).toContain(
+        "The CAPTCHA could not be checked for this enquiry.",
+      );
+    },
+  );
+
   it("writes the audit row create_replayed and sends the email and text", async () => {
     await notifyReplayed(db, [lead()]);
     expect(mocks.insert).toHaveBeenCalledWith({

@@ -1,8 +1,8 @@
 /**
  * Held enquiries (OPS-398). The front Worker sits in front of POST /api/leads.
  * While the database is down the app answers 500 `db-insert-failed` (or does
- * not answer at all), and the enquiry is lost. This module catches exactly
- * those two outcomes on the front Worker, writes the enquiry to the private R2
+ * not answer at all), and the enquiry is lost. This module catches those
+ * outcomes, and since MMG-10 any other 5xx or failed call, on the front Worker, writes the enquiry to the private R2
  * bucket the Worker already binds, and answers the visitor with the normal
  * thank-you only after the copy is stored (fail closed).
  *
@@ -16,6 +16,14 @@
  * proves the body already passed validation and Turnstile in the app. In the
  * timeout case that proof is missing, so the copy is deleted again as soon as
  * the app answers with a 4xx or with a stored lead.
+ *
+ * MMG-10: the same goes for every other way the app can fail. Any other 5xx
+ * answer (the app threw on start, Next's own 500 page, a 502 or 503) is held
+ * as `app-error`, and a service binding call that rejects is held as
+ * `app-unreachable`. Both are unverified like the timeout: nothing proves the
+ * body passed validation or Turnstile, so the replay validates it again, runs
+ * the spam check and tags the lead captcha-unchecked (isUnverifiedHold below).
+ * A 4xx still passes through untouched.
  *
  * Relative imports only: this file is bundled by wrangler, not by Next.
  *
@@ -49,10 +57,18 @@ export type HoldEnv = {
 export type HeldLead = {
   v: 1;
   receivedAt: string;
-  reason: "db-insert-failed" | "app-timeout";
+  reason: "db-insert-failed" | "app-timeout" | "app-error" | "app-unreachable";
   lead: Record<string, unknown>;
   consent: { ip: string | null; userAgent: string | null };
 };
+
+/**
+ * True for a copy held without proof that the app validated the body and checked
+ * Turnstile: every reason except the app's own 500 `db-insert-failed`.
+ */
+export function isUnverifiedHold(reason: HeldLead["reason"]): boolean {
+  return reason !== "db-insert-failed";
+}
 
 const STAGING_HOST = "staging.mmg-lawfirm.com";
 const SELFTEST_HEADER = "x-hold-selftest";
@@ -269,9 +285,15 @@ export async function handleLeadPost(
   let first: Response | typeof TIMEOUT;
   try {
     first = await Promise.race([app, deadline.wait]);
-  } catch (error) {
+  } catch {
+    // MMG-10: the binding call itself rejected (the app Worker threw or could not
+    // start). The enquiry is held unverified; before, the visitor got an error
+    // and nothing was kept. The error is not logged: it can quote the request.
     deadline.cancel();
-    throw error;
+    const failedAt = new Date(now());
+    const ok = await store(env.PAGES, heldKey(failedAt), heldRecord(request, parsed, "app-unreachable", failedAt));
+    // Nothing was stored: the visitor must not be told "received".
+    return ok ? thankYou() : json({ ok: false, error: "db-insert-failed" }, 503);
   }
   deadline.cancel();
 
@@ -289,8 +311,11 @@ export async function handleLeadPost(
     return thankYou();
   }
 
-  if (!(await isInsertFailure(first))) return first;
+  // Below 500 the app dealt with the request itself (stored, 4xx): unchanged.
+  if (first.status < 500) return first;
 
-  const ok = await store(env.PAGES, heldKey(receivedAt), heldRecord(request, parsed, "db-insert-failed", receivedAt));
+  // The app's own "checked, not stored" answer is verified; any other 5xx is not (MMG-10).
+  const reason: HeldLead["reason"] = (await isInsertFailure(first)) ? "db-insert-failed" : "app-error";
+  const ok = await store(env.PAGES, heldKey(receivedAt), heldRecord(request, parsed, reason, receivedAt));
   return ok ? thankYou() : first;
 }
