@@ -27,12 +27,20 @@
 // when they are plain names. Wrangler's own text is never printed, because SQLite can quote part of a statement
 // and the log is public. A message not on the list prints "unrecognized error (exit CODE, N characters)". The load
 // is an upsert on the primary key, so a rerun after a failed file loads the same rows as one clean run.
+//
+// What OPS-554 added: (1) a generated column (blog_posts.word_count) is never written, D1 computes it; the list is
+// read from migrations/d1 at run time. (2) The keys are read back in groups of at most 5 tables, because D1 refuses a
+// compound SELECT with more than 5 terms; the dry run reads them back too (a SELECT, nothing written). (3) When a load
+// file fails on staging, wrangler's raw text (token replaced) is kept in the private export bucket under
+// diagnostics/[run stamp]/load-file-N.txt and the log prints only that key and the length. Claude in chat reads the
+// object through the Cloudflare connector. The public log still never holds a row value, email or quoted text.
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -61,6 +69,38 @@ export const EXPECTED_TABLES = [
   "error_counts", "firm_settings", "lead_messages", "lead_notes", "lead_saved_views", "leads", "legal_pages",
   "location_pages", "message_templates", "practice_areas", "rate_limits", "redirects", "tasks", "testimonials",
 ]; // prettier-ignore
+
+/** D1 refuses a compound SELECT above this many terms (measured on mmg-law-staging, OPS-554: 5 ok, 6 refused). */
+export const D1_MAX_COMPOUND = 5;
+
+const MIGRATIONS_DIR = new URL("../../migrations/d1/", import.meta.url);
+
+/**
+ * The generated columns of each table, read from the CREATE TABLE blocks of migrations/d1 (OPS-554): a column line
+ * with GENERATED ALWAYS AS. SQLite refuses to write such a column ("cannot INSERT into generated column"), and the
+ * Postgres export carries them (blog_posts.word_count), so the copy leaves them to D1.
+ */
+export function generatedColumnsOf(sql) {
+  const out = {};
+  let table = null;
+  for (const line of String(sql).split("\n")) {
+    if (/^\s*--/.test(line)) continue;
+    const t = /^\s*CREATE TABLE (?:IF NOT EXISTS )?"?([A-Za-z_][A-Za-z0-9_]*)"?\s*\(/i.exec(line);
+    if (t) table = t[1];
+    else if (/^\s*\)\s*;/.test(line)) table = null;
+    const c = table && /^\s*"?([A-Za-z_][A-Za-z0-9_]*)"?\s+[A-Za-z]+\b.*\bGENERATED\s+ALWAYS\s+AS\b/i.exec(line);
+    if (c) (out[table] ??= []).push(c[1]);
+  }
+  return out;
+}
+
+export const GENERATED_COLUMNS = (() => {
+  const all = {};
+  for (const f of readdirSync(MIGRATIONS_DIR).filter((n) => n.endsWith(".sql")).sort())
+    for (const [t, cols] of Object.entries(generatedColumnsOf(readFileSync(new URL(f, MIGRATIONS_DIR), "utf8"))))
+      (all[t] ??= []).push(...cols);
+  return all;
+})();
 
 /** An error whose message is safe to print: it never carries a host, key, row value or file name. */
 export class CopyError extends Error {}
@@ -118,10 +158,10 @@ const quoteId = (name) => {
  * row first and cascades the delete to the child rows. A second run therefore changes nothing but the same values.
  * Columns the export does not have are left to their defaults; a column the schema does not know is refused.
  */
-export function upsertStatement(table, row, info = D1_SCHEMA[table]) {
+export function upsertStatement(table, row, info = D1_SCHEMA[table], generated = GENERATED_COLUMNS[table] ?? []) {
   if (!info) throw new CopyError(`refused: ${table} is not in the D1 schema`);
-  const cols = Object.keys(row);
-  const unknown = cols.filter((c) => !(c in info.columns));
+  const unknown = Object.keys(row).filter((c) => !(c in info.columns));
+  const cols = Object.keys(row).filter((c) => !generated.includes(c)); // a generated column stays known but is never written
   if (unknown.length) throw new CopyError(`refused: ${table} has ${unknown.length} column(s) the D1 schema does not know`);
   const missingPk = info.pk.filter((c) => row[c] === null || row[c] === undefined);
   if (missingPk.length) throw new CopyError(`refused: a row of ${table} has no primary key`);
@@ -157,7 +197,8 @@ export function loadOrder(names, schema = D1_SCHEMA) {
 
 /**
  * Statements packed into SQL files of at most FILE_BYTES. Takes items { table, sql } and returns files
- * { sql, tables }, where tables lists the tables of the file in first-seen order, each once.
+ * { sql, tables, statements, largest }, where tables lists the tables of the file in first-seen order, each once,
+ * statements counts them and largest is { bytes, table } of the biggest statement (OPS-554).
  */
 export function packStatements(items, limit = FILE_BYTES) {
   const files = [];
@@ -165,7 +206,9 @@ export function packStatements(items, limit = FILE_BYTES) {
   let tables = [];
   let size = 0;
   const close = () => {
-    files.push({ sql: cur.map((i) => i.sql).join("\n"), tables });
+    let largest = { bytes: 0, table: "" };
+    for (const i of cur) if (Buffer.byteLength(i.sql) > largest.bytes) largest = { bytes: Buffer.byteLength(i.sql), table: i.table };
+    files.push({ sql: cur.map((i) => i.sql).join("\n"), tables, statements: cur.length, largest });
     cur = [];
     tables = [];
     size = 0;
@@ -202,6 +245,15 @@ const D1_CAUSES = [
   [new RegExp(`no such column: (${NAME})`), (m) => `no such column: ${m[1]}`],
   [new RegExp(`table (${NAME}) has no column named (${NAME})`), (m) => `table ${m[1]} has no column named ${m[2]}`],
   [/datatype mismatch/, () => "datatype mismatch"],
+  // OPS-554: shapes met or expected when the load fails. Fixed words and plain names only, never the quoted text around.
+  [new RegExp(`cannot INSERT into generated column (?:"(${NAME})"|(${NAME})(?=[\\s:]|$))`), (m) => `cannot INSERT into generated column ${m[1] ?? m[2]}`],
+  [/cannot INSERT into generated column/, () => "cannot INSERT into generated column"],
+  [new RegExp(`cannot UPDATE generated column (?:"(${NAME})"|(${NAME})(?=[\\s:]|$))`), (m) => `cannot UPDATE generated column ${m[1] ?? m[2]}`],
+  [/cannot UPDATE generated column/, () => "cannot UPDATE generated column"],
+  [/too many terms in compound SELECT/, () => "too many terms in compound SELECT"],
+  [/string or blob too big/, () => "string or blob too big"],
+  [/syntax error/, () => "syntax error"],
+  [/unrecognized token/, () => "unrecognized token"],
 ];
 
 /**
@@ -235,15 +287,34 @@ export const contentTypeOf = (name) => TYPES[extname(name).toLowerCase()] ?? "ap
 /** The primary key of each row as one string, the way the SELECT in pkQuery builds it. */
 export const pkStrings = (rows, pk) => rows.map((r) => pk.map((c) => String(r[c])).join(SEP));
 
-/** A SELECT that gives every table's primary keys in one answer: columns t (table) and k (key). */
-export function pkQuery(tables) {
-  return tables
-    .map((t) => {
-      const pk = D1_SCHEMA[t].pk.map((c) => `CAST(${quoteId(c)} AS TEXT)`);
-      return `SELECT '${t}' AS t, ${pk.join(` || char(31) || `)} AS k FROM ${quoteId(t)}`;
-    })
-    .join(" UNION ALL ");
+/**
+ * SELECTs that give every table's primary keys: columns t (table) and k (key). One statement holds at most
+ * D1_MAX_COMPOUND tables, because D1 refuses a longer compound SELECT (OPS-554). Returns an array of statements.
+ */
+export function pkQuery(tables, max = D1_MAX_COMPOUND) {
+  const one = (t) => {
+    const pk = D1_SCHEMA[t].pk.map((c) => `CAST(${quoteId(c)} AS TEXT)`);
+    return `SELECT '${t}' AS t, ${pk.join(` || char(31) || `)} AS k FROM ${quoteId(t)}`;
+  };
+  const out = [];
+  for (let i = 0; i < tables.length; i += max) out.push(tables.slice(i, i + max).map(one).join(" UNION ALL "));
+  return out;
 }
+
+/** Runs the pkQuery statements in order. Returns { ok, rows } or { ok: false, at, of } for the one that failed. */
+async function readKeysBack(d1Query, tables) {
+  const queries = pkQuery(tables);
+  const rows = [];
+  for (const [i, q] of queries.entries()) {
+    const r = await d1Query(q);
+    if (!r.ok) return { ok: false, at: i + 1, of: queries.length };
+    rows.push(...r.rows);
+  }
+  return { ok: true, rows, queries: queries.length };
+}
+
+/** The UTC stamp of a time, like the export's: 20261129T120000Z. */
+const stampOf = (d) => d.toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
 
 const checksumOfKeys = (keys) => short(sha256([...keys].sort().join("\n")));
 
@@ -298,7 +369,9 @@ export async function getWithRetry(deps, key, file, { name } = {}) {
  *   getObject(key, file, { timeoutMs })  read an object of the export into a file -> { ok, denied, notFound, status, tail }
  *   sleep(ms)               wait between two tries of a download
  *   d1Query(sql)            run a SELECT                              -> { ok, denied, rows }
- *   d1File(file)            run a SQL file                            -> { ok, denied, cause } (cause: d1Cause, only when it failed)
+ *   d1File(file)            run a SQL file                            -> { ok, denied, cause, raw } (cause: d1Cause, raw: wrangler's own text
+ *                           with the token replaced, both only when it failed; raw never reaches the log)
+ *   keepRaw(key, text)      put a failed file's raw text into the private export bucket -> { ok, status, local }
  *   r2Put(key, file, type)  put into the staging bucket               -> { ok, denied }
  *   r2Get(key, file)        read back from the staging bucket         -> { ok }
  *   untar(file, dir)        unpack a tar.gz part                      -> { ok }
@@ -382,6 +455,11 @@ export async function run({ dryRun, target, deps }) {
   }
   const statements = [];
   for (const t of names) for (const row of data.get(t)) statements.push({ table: t, sql: upsertStatement(t, row) });
+  // OPS-554: a generated column is left to D1. Names only, no value.
+  for (const t of names) {
+    const left = (GENERATED_COLUMNS[t] ?? []).filter((c) => data.get(t).some((r) => c in r));
+    if (left.length) log(`table ${t}: ${left.length} generated column${left.length === 1 ? "" : "s"} left to D1 (${left.join(", ")})`);
+  }
 
   const authFile = JSON.parse(readFileSync(await download(manifest.auth.file), "utf8"));
   const auth = authRowsFromSupabase(authFile.users, deps.now());
@@ -409,6 +487,10 @@ export async function run({ dryRun, target, deps }) {
   log(`checks done: ${statements.length} table rows, ${authStatements.length} users, ${media.length} files`);
 
   if (dryRun) {
+    // OPS-554: the keys are read back in a dry run too (a SELECT, nothing written), so the grouped read shows on real D1.
+    const seen = await readKeysBack(d1Query, names);
+    if (!seen.ok) throw new CopyError(`dry run: the staging tables could not be read back (query ${seen.at} of ${seen.of})`);
+    log(`dry run: read back staging keys, ${names.length} tables in ${seen.queries} queries, ${seen.rows.length} keys`);
     log(`dry run: would write ${statements.length} rows in ${names.length} tables, ${authStatements.length} users and ${media.length} files`);
     log("dry run: nothing written");
     return { outcome: "dry run" };
@@ -416,6 +498,7 @@ export async function run({ dryRun, target, deps }) {
 
   // (d) write: tables in key order, then the users, then the files
   const files = [...packStatements(statements), ...packStatements(authStatements)];
+  const runStamp = stampOf(deps.now());
   let n = 0;
   for (const file of files) {
     const f = join(dir, `load-${++n}.sql`);
@@ -423,6 +506,17 @@ export async function run({ dryRun, target, deps }) {
     const r = d1File(f);
     rmSync(f, { force: true });
     const where = `file ${n} of ${files.length}, tables: ${file.tables.join(", ")}`;
+    if (!r.ok && !r.denied) {
+      // OPS-554: the size of the file, and the raw text kept privately. The public log gets numbers and a key only.
+      log(`file ${n}: ${file.statements} statements, largest ${file.largest.bytes} bytes (table ${file.largest.table})`);
+      if (typeof r.raw === "string" && deps.keepRaw) {
+        const key = `diagnostics/${runStamp}/load-file-${n}.txt`;
+        const kept = await deps.keepRaw(key, r.raw);
+        if (kept.local) log("raw output not kept: local fixture");
+        else if (kept.ok) log(`raw output of file ${n} kept privately: ${key} (${r.raw.length} characters)`);
+        else log(`raw output of file ${n} could not be kept (exit ${kept.status ?? "unknown"})`);
+      }
+    }
     if (!r.ok) throw new CopyError(r.denied ? "refused: the token may not edit D1" : `the load failed (${where}): ${r.cause || "no cause given"}`);
     log(`loaded file ${n} of ${files.length} (tables: ${file.tables.join(", ")})`);
   }
@@ -434,8 +528,8 @@ export async function run({ dryRun, target, deps }) {
 
   // (e) verify both sides: the keys of every row, not only the counts
   const keysOf = new Map(names.map((t) => [t, pkStrings(data.get(t), D1_SCHEMA[t].pk)]));
-  const back = await d1Query(pkQuery(names));
-  if (!back.ok) throw new CopyError("verify failed: the staging tables could not be read back");
+  const back = await readKeysBack(d1Query, names);
+  if (!back.ok) throw new CopyError(`verify failed: the staging tables could not be read back (query ${back.at} of ${back.of})`);
   const got = new Map(names.map((t) => [t, []]));
   for (const r of back.rows) got.get(r.t)?.push(String(r.k));
   let bad = 0;
@@ -483,6 +577,17 @@ const groupAlive = (pid) => {
     return err.code === "EPERM";
   }
 };
+
+/** The most characters of a failed file's raw text that are kept (OPS-554). */
+export const RAW_KEEP = 1_000_000;
+
+/** A text with the values of the Cloudflare token and account id replaced by [x] (they never travel in argv, but a tool may echo them). */
+export function withoutSecrets(text, env = process.env) {
+  let t = String(text ?? "");
+  for (const v of [env.CLOUDFLARE_API_TOKEN, env.CLOUDFLARE_ACCOUNT_ID])
+    if (v && v.length >= 8) t = t.split(v).join("[x]");
+  return t;
+}
 
 /**
  * Runs a command with a time limit and answers like spawnSync ({ status, signal, stdout, stderr, error }).
@@ -590,7 +695,22 @@ export function realDeps(dir, target, env = process.env, { wrangler = ["pnpm", "
     d1File: (file) => {
       const r = wr([...d1Args, "--file", file, "--json"]);
       const out = `${r.stdout}\n${r.stderr}`;
-      return { ok: r.status === 0, denied: DENIED.test(out), cause: r.status === 0 ? "" : d1Cause(out, r.status ?? r.signal ?? "unknown") };
+      const failed = r.status !== 0;
+      return {
+        ok: !failed,
+        denied: DENIED.test(out),
+        cause: failed ? d1Cause(out, r.status ?? r.signal ?? "unknown") : "",
+        raw: failed ? withoutSecrets(out, env).slice(0, RAW_KEEP) : undefined, // for keepRaw only, never for the log
+      };
+    },
+    // OPS-554: wrangler's own text of a failed load file goes to the private export bucket, never to the public log.
+    keepRaw: (key, text) => {
+      if (local) return { ok: false, local: true };
+      const f = join(dir, "raw-output.txt");
+      writeFileSync(f, text);
+      const r = wr(["r2", "object", "put", `${EXPORT_BUCKET}/${key}`, "--file", f, "--content-type", "text/plain", "--remote"]);
+      rmSync(f, { force: true });
+      return { ok: r.status === 0, status: r.status ?? r.signal ?? "unknown" };
     },
     r2Put: (key, file, type) => {
       const r = wr(["r2", "object", "put", `${bucket}/${key}`, "--file", file, "--content-type", type, ...r2Args]);

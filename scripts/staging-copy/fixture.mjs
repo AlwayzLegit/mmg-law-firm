@@ -28,8 +28,12 @@ export const USERS = [
   { id: "u-2", email: "two@example.test", raw_user_meta_data: {}, created_at: "2026-01-02T00:00:00Z" },
 ]; // prettier-ignore
 
-/** Writes the fixture and returns { root, prefix, manifest }. */
-export function buildFixtureExport(root = mkdtempSync(join(tmpdir(), "staging-copy-fixture-"))) {
+/**
+ * Writes the fixture and returns { root, prefix, manifest }. `extra` adds more made-up tables ({ name: rows }), for a
+ * test that needs more than 5 tables (D1's compound SELECT limit, OPS-554); the default export stays at three tables,
+ * as the CI step "Staging copy against a local D1" expects.
+ */
+export function buildFixtureExport(root = mkdtempSync(join(tmpdir(), "staging-copy-fixture-")), extra = {}) {
   const prefix = join(root, "exports", STAMP);
   mkdirSync(join(prefix, "tables"), { recursive: true });
   const objects = [];
@@ -40,7 +44,7 @@ export function buildFixtureExport(root = mkdtempSync(join(tmpdir(), "staging-co
     objects.push({ name, bytes: statSync(f).size, sha256: sha(readFileSync(f)) });
     return f;
   };
-  const tables = { counties: COUNTIES, cities: CITIES, redirects: REDIRECTS };
+  const tables = { counties: COUNTIES, cities: CITIES, redirects: REDIRECTS, ...extra };
   const items = Object.entries(tables).map(([name, rows]) => {
     put(`tables/${name}.json`, JSON.stringify(rows));
     return { name, rows: rows.length, exported: rows.length, file: `tables/${name}.json` };
@@ -68,7 +72,7 @@ export function buildFixtureExport(root = mkdtempSync(join(tmpdir(), "staging-co
   const manifest = {
     stamp: STAMP,
     exportedAt: "2026-11-29T00:00:00.000Z",
-    tables: { listed: 3, expected: 27, missingExpected: [], notExpected: [], items },
+    tables: { listed: items.length, expected: 27, missingExpected: [], notExpected: [], items },
     rows: items.reduce((n, i) => n + i.rows, 0),
     auth: { users: USERS.length, hashes: false, file: "auth-users.json" },
     storage: [{ bucket: "media", files: files.length, bytes: index.reduce((n, e) => n + e.bytes, 0), index: "storage-media-index.json", parts: ["storage-media-part-001.tar.gz"] }],

@@ -816,8 +816,10 @@ only, has no pull request trigger, and holds only `CLOUDFLARE_API_TOKEN` and
 **How to run it.** Actions, Staging copy (MMG Law), Run workflow, from main.
 
 1. `dry_run` true (the default). Reads the export, checks every checksum and that
-   staging D1 has the tables, prints `dry run: would write N rows in 3 tables ...`
-   and `dry run: nothing written`. Nothing is written.
+   staging D1 has the tables, reads the staging keys back with SELECTs
+   (`dry run: read back staging keys, 27 tables in 6 queries, [K] keys`, OPS-554),
+   prints `dry run: would write N rows in 3 tables ...` and `dry run: nothing written`.
+   Nothing is written.
 2. `dry_run` false. Loads, then reads both sides back. It prints, for each table,
    `table [name]: export [n], d1 [n], match yes` (counts and a checksum of every
    row's primary key), then `auth users: export 6, d1 6, invites 6`,
@@ -834,7 +836,13 @@ scope changed, which is the owner's.
 
 **The log is public** (the repo is public): table names, counts, yes or no, never a
 row value, email or file name. A row above D1's 100 KB statement limit is refused
-by table name.
+by table name. A generated column is never written (`blog_posts.word_count`,
+computed by D1; the log says `1 generated column left to D1`). Verify reads the keys
+in groups of at most 5 tables, because D1 refuses a compound SELECT with more than 5
+terms. A failed load file keeps wrangler's raw text (token replaced) privately under
+`diagnostics/[run stamp]/load-file-N.txt` in the export bucket and prints only that
+key and its length, which Claude in chat reads through the Cloudflare connector
+(OPS-554).
 
 **Way back.** The tool changes nothing until a person runs it. A bad staging copy is
 undone by running it again (same values) or by re-applying the migrations to an
