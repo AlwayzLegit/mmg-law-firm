@@ -5,6 +5,11 @@ import { SITE } from "@/lib/constants";
 import { env } from "@/lib/env";
 import { isPrivateAnalyticsPath } from "@/lib/analytics/private-routes";
 import { authProvider } from "@/lib/auth/provider";
+import {
+  makeRedirectCache,
+  providerReader,
+  supabaseRestReader,
+} from "@/lib/redirect-rules";
 import { apexRedirect, httpsRedirect, isNonCanonicalHost } from "@/lib/seo/host-guard";
 
 /**
@@ -126,49 +131,18 @@ function isDocumentRequest(request: NextRequest): boolean {
   return request.headers.get("accept")?.includes("text/html") ?? false;
 }
 
-type RedirectRule = { destination: string; permanent: boolean };
-
-// Per-instance cache of admin-managed redirects so we hit the DB at most
-// once per TTL window rather than on every request.
-let redirectCache: { map: Map<string, RedirectRule>; expires: number } | null =
-  null;
-const REDIRECT_TTL_MS = 60_000;
-
-async function getRedirects(): Promise<Map<string, RedirectRule>> {
-  if (redirectCache && redirectCache.expires > Date.now()) {
-    return redirectCache.map;
-  }
-  const map = new Map<string, RedirectRule>();
-  try {
-    const res = await fetch(
-      `${env.NEXT_PUBLIC_SUPABASE_URL}/rest/v1/redirects?select=source_path,destination,permanent`,
-      {
-        headers: {
-          apikey: env.NEXT_PUBLIC_SUPABASE_ANON_KEY,
-          authorization: `Bearer ${env.NEXT_PUBLIC_SUPABASE_ANON_KEY}`,
-        },
-        cache: "no-store",
-      },
-    );
-    if (res.ok) {
-      const rows = (await res.json()) as Array<{
-        source_path: string;
-        destination: string;
-        permanent: boolean;
-      }>;
-      for (const r of rows) {
-        map.set(r.source_path, {
-          destination: r.destination,
-          permanent: r.permanent,
-        });
-      }
-    }
-  } catch {
-    // Redirects are best-effort — never block a request on this lookup.
-  }
-  redirectCache = { map, expires: Date.now() + REDIRECT_TTL_MS };
-  return map;
-}
+// Admin-managed redirects, read at most once per minute per instance. Audit
+// MMG-M4: the reader follows DATA_PROVIDER (D1 through the provider-aware anon
+// client, otherwise Supabase REST as before); see src/lib/redirect-rules.ts.
+const getRedirects = makeRedirectCache({
+  reader: () =>
+    process.env.DATA_PROVIDER === "d1"
+      ? providerReader()
+      : supabaseRestReader(
+          env.NEXT_PUBLIC_SUPABASE_URL,
+          env.NEXT_PUBLIC_SUPABASE_ANON_KEY,
+        ),
+});
 
 export async function proxy(request: NextRequest) {
   const csp = buildCsp();
