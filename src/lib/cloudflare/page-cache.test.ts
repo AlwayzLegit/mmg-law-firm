@@ -42,11 +42,17 @@ describe("which requests use the page cache", () => {
     expect(isCacheableDocumentRequest(doc(PAGE, { cookie: "_ga=GA1.1; theme=dark" }))).toBe(true);
   });
 
-  it("shares one copy across ad-click parameters but not real ones", () => {
+  it("shares one copy whatever the query string says (audit MMG-M11)", () => {
     expect(pageCacheKey(doc(`${PAGE}?utm_source=google&gclid=x`))).toBe(PAGE);
+    // A made-up parameter must not make a new entry and a new render.
+    expect(pageCacheKey(doc(`${PAGE}?x=1`))).toBe(PAGE);
+    expect(pageCacheKey(doc(`${PAGE}?x=2&y=3#top`))).toBe(PAGE);
     expect(pageCacheKey(doc(`https://www.mmg-lawfirm.com/blog?page=2&utm_medium=cpc`))).toBe(
-      "https://www.mmg-lawfirm.com/blog?page=2",
+      "https://www.mmg-lawfirm.com/blog",
     );
+    // The deploy version is still part of the key, and a visitor cannot set it.
+    expect(pageCacheKey(doc(`${PAGE}?__deploy=old&x=1`), "v2")).toBe(`${PAGE}?__deploy=v2`);
+    expect(pageCacheKey(doc(`${PAGE}?__deploy=old`))).toBe(PAGE);
   });
 
   it("stores only what Next marked shareable", () => {
