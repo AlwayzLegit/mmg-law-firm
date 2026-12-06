@@ -71,6 +71,12 @@ jobs:
           cache: pnpm
 
       - name: Guard
+        # OPS-467: the same three expressions as the Build Worker step, so the
+        # guard below reads what that step will get.
+        env:
+          DATA_PROVIDER: ${{ inputs.target == 'staging' && 'd1' || '' }}
+          AUTH_PROVIDER: ${{ inputs.target == 'staging' && 'better-auth' || '' }}
+          STORAGE_PROVIDER: ${{ inputs.target == 'staging' && 'r2' || '' }}
         run: |
           # The target, Worker name, wrangler env flag and site URL must agree.
           # Staging shares the production database, so it never runs the
@@ -89,6 +95,11 @@ jobs:
           fi
           if [ "${{ inputs.target }}" = production ] && [ "${{ inputs.rehearsal }}" = true ]; then
             echo "::error::a rehearsal never reaches production"; exit 1
+          fi
+          # OPS-467: production still reads Supabase. A provider switch in the
+          # job's environment would flip its build to D1, so refuse it there.
+          if [ "${{ inputs.target }}" = production ] && { [ -n "${DATA_PROVIDER:-}" ] || [ -n "${AUTH_PROVIDER:-}" ] || [ -n "${STORAGE_PROVIDER:-}" ]; }; then
+            echo "::error::production must not set DATA_PROVIDER, AUTH_PROVIDER or STORAGE_PROVIDER (OPS-467)"; exit 1
           fi
           echo "deploying ${{ inputs.target }} -> $FRONT -> $WORKER ($SITE_URL) flag='$ENV_FLAG' CRON_ENABLED:$CRON_ENABLED"
 
@@ -126,6 +137,17 @@ jobs:
           NEXT_PUBLIC_POSTHOG_KEY: ${{ inputs.target == 'production' && secrets.NEXT_PUBLIC_POSTHOG_KEY || '' }}
           NEXT_PUBLIC_POSTHOG_HOST: ${{ inputs.target == 'production' && secrets.NEXT_PUBLIC_POSTHOG_HOST || '' }}
           NEXT_PUBLIC_GOOGLE_SITE_VERIFICATION: ${{ inputs.target == 'production' && secrets.NEXT_PUBLIC_GOOGLE_SITE_VERIFICATION || '' }}
+          # OPS-467: staging builds read its own D1 database (mmg-law-staging),
+          # read only, over Cloudflare's D1 HTTP API (src/lib/db/d1Http.ts), with
+          # this job's own Cloudflare secrets: no new key. The non-empty value is on
+          # the && side. Production gets empty strings, so its build is unchanged.
+          DATA_PROVIDER: ${{ inputs.target == 'staging' && 'd1' || '' }}
+          AUTH_PROVIDER: ${{ inputs.target == 'staging' && 'better-auth' || '' }}
+          STORAGE_PROVIDER: ${{ inputs.target == 'staging' && 'r2' || '' }}
+          BUILD_D1_ACCOUNT_ID: ${{ inputs.target == 'staging' && secrets.CLOUDFLARE_ACCOUNT_ID || '' }}
+          BUILD_D1_API_TOKEN: ${{ inputs.target == 'staging' && secrets.CLOUDFLARE_API_TOKEN || '' }}
+          BUILD_D1_DATABASE_ID: ${{ inputs.target == 'staging' && 'ff1cc3aa-4c6e-44b2-9a8a-3a1adb7d78ef' || '' }}
+          BUILD_D1_DATABASE_NAME: ${{ inputs.target == 'staging' && 'mmg-law-staging' || '' }}
 
       # Next's build id tags every page the app renders (x-build-id). The
       # front Worker stores only pages of the build it was deployed with, so
