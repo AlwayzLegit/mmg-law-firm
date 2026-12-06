@@ -65,7 +65,7 @@ test("staging never gets cron_enabled true, and a rehearsal never reaches produc
   assert.match(noComments(job(caller, "production")), /rehearsal: \$\{\{ inputs\.target == 'rehearse-gate' \}\}/);
   assert.match(noComments(job(caller, "production")), /cron_enabled: true/);
   // The guard refuses both wrong pairs before anything is installed.
-  const guard = target.slice(target.indexOf("- name: Guard"), target.indexOf("- name: Move hosts off Vercel"));
+  const guard = target.slice(target.indexOf("- name: Guard"), target.indexOf("- name: Staging isolation"));
   assert.match(guard, /staging must not run scheduled jobs/);
   assert.match(guard, /a rehearsal never reaches production/);
   assert.match(guard, /unknown target/);
@@ -131,5 +131,6 @@ test("front_only skips the app build, the app deploy, the secrets and the pre-lo
     assert.match(t, new RegExp(`- name: ${step}\\n\\s+if: \\$\\{\\{ !inputs\\.front_only \\}\\}`), step);
   }
   assert.match(t, /- name: Live build id\n\s+if: \$\{\{ inputs\.front_only \}\}/);
-  assert.match(t, /- name: Move hosts off Vercel\n\s+if: inputs\.target == 'production' && !inputs\.front_only/);
+  // Audit MMG-M15: the step that deleted and recreated DNS records is gone, and nothing else edits DNS.
+  assert.doesNotMatch(t, /Move hosts off Vercel|dns_records|vercel/i);
 });
