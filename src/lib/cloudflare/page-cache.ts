@@ -18,6 +18,7 @@
  */
 // Relative, not "@/": cloudflare/worker.ts is bundled by wrangler, not Next.
 import { isPrivateAnalyticsPath } from "../analytics/private-routes";
+import { hasAdminSessionCookie } from "../auth/session-cookies";
 
 export const FRESH_SECONDS = 60;
 export const STORE_SECONDS = 86_400;
@@ -31,7 +32,8 @@ const TRACKING_PARAMS = /^(utm_[a-z]+|gclid|gbraid|wbraid|fbclid|msclkid|ttclid|
 /**
  * A top-level public page load: not an RSC/prefetch fetch (those vary on
  * router headers the Cache API ignores), not a private route, and not a
- * signed-in admin (whose session cookie the proxy refreshes).
+ * signed-in admin (whose session cookie the proxy refreshes; either sign-in,
+ * Supabase or Better Auth, see ../auth/session-cookies.ts).
  *
  * Crawlers count: Semrush, and likely Googlebot, send an any-type Accept
  * header and no fetch metadata, and Next serves them the same HTML. Requiring
@@ -49,7 +51,7 @@ export function isCacheableDocumentRequest(request: Request): boolean {
   if (h.has("rsc") || h.has("next-router-prefetch") || h.has("next-router-state-tree")) return false;
   const dest = h.get("sec-fetch-dest");
   if (dest && dest !== "document") return false;
-  if (/(?:^|;\s*)sb-[^=]*=/.test(h.get("cookie") ?? "")) return false;
+  if (hasAdminSessionCookie(h.get("cookie"))) return false;
   return true;
 }
 

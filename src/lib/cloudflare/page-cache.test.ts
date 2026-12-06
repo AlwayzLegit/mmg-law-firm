@@ -36,6 +36,9 @@ describe("which requests use the page cache", () => {
     for (const p of ["/admin", "/admin/leads", "/login", "/reset-password", "/auth/confirm", "/api/leads"])
       expect(isCacheableDocumentRequest(doc(`https://www.mmg-lawfirm.com${p}`))).toBe(false);
     expect(isCacheableDocumentRequest(doc(PAGE, { cookie: "sb-bpsf-auth-token=abc" }))).toBe(false);
+    // Audit MMG-M12: the Better Auth session cookie counts too (prefix mmg, __Secure- over https).
+    expect(isCacheableDocumentRequest(doc(PAGE, { cookie: "__Secure-mmg.session_token=abc" }))).toBe(false);
+    expect(isCacheableDocumentRequest(doc(PAGE, { cookie: "_ga=GA1.1; mmg.session_token=abc" }))).toBe(false);
     expect(isCacheableDocumentRequest(doc(PAGE, { cookie: "_ga=GA1.1; theme=dark" }))).toBe(true);
   });
 

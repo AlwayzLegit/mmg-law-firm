@@ -7,6 +7,7 @@ import { z } from "zod";
 import { clientIpFromHeaders } from "@/lib/client-ip";
 import type { D1Like } from "@/lib/db/d1Client";
 import { LINK_TYPES, consumeLink } from "@/lib/auth/links";
+import { BETTER_AUTH_COOKIE_PREFIX } from "@/lib/auth/session-cookies";
 
 /**
  * Better Auth on Cloudflare D1 (OPS-365, part 3 of OPS-353). Only used when
@@ -196,7 +197,7 @@ export function buildBetterAuth(deps: BetterAuthDeps) {
       fields: { expiresAt: "expires_at", createdAt: "created_at", updatedAt: "updated_at" },
     },
     advanced: {
-      cookiePrefix: "mmg",
+      cookiePrefix: BETTER_AUTH_COOKIE_PREFIX,
       useSecureCookies: deps.secure,
       database: { generateId: "uuid" },
     },
