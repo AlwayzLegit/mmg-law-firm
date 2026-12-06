@@ -27,6 +27,8 @@ export async function POST(request: NextRequest) {
   const ip = parseClientIp(
     request.headers.get("x-forwarded-for"),
     request.headers.get("x-real-ip"),
+    // MMG-21: Cloudflare's own header wins; x-forwarded-for's first hop is the client's to forge.
+    request.headers.get("cf-connecting-ip"),
   );
   const userAgent = request.headers.get("user-agent") ?? undefined;
 

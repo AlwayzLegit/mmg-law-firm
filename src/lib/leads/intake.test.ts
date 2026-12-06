@@ -9,10 +9,16 @@ import {
 } from "./intake";
 
 describe("parseClientIp", () => {
-  it("takes the first hop of x-forwarded-for", () => {
+  it("takes the last hop of x-forwarded-for, never the first, which the client controls (MMG-21)", () => {
     expect(
       parseClientIp("203.0.113.5, 70.41.3.18, 150.172.238.178", null),
-    ).toBe("203.0.113.5");
+    ).toBe("150.172.238.178");
+  });
+
+  it("prefers cf-connecting-ip over a spoofed x-forwarded-for", () => {
+    expect(parseClientIp("1.1.1.1", "2.2.2.2", "198.51.100.7")).toBe(
+      "198.51.100.7",
+    );
   });
 
   it("falls back to x-real-ip when forwarded is absent", () => {
@@ -31,8 +37,8 @@ describe("parseClientIp", () => {
     expect(parseClientIp(null, null)).toBe("unknown");
   });
 
-  it("returns 'unknown' for an empty forwarded hop", () => {
-    expect(parseClientIp(" , 1.2.3.4", null)).toBe("unknown");
+  it("returns 'unknown' for an empty last forwarded hop", () => {
+    expect(parseClientIp("1.2.3.4, ", null)).toBe("unknown");
   });
 
   it("caps the length so an over-long header can't poison the key", () => {

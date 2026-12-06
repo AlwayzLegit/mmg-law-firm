@@ -71,7 +71,8 @@ describe("secret and helpers", () => {
 
   it("reads the client address from Cloudflare's header first", () => {
     expect(clientIp(new Headers({ "cf-connecting-ip": "198.51.100.1", "x-forwarded-for": "203.0.113.1" }))).toBe("198.51.100.1");
-    expect(clientIp(new Headers({ "x-forwarded-for": "203.0.113.1, 10.0.0.1" }))).toBe("203.0.113.1");
+    // MMG-21: the first forwarded hop is the client's to forge; the last one was written by a proxy.
+    expect(clientIp(new Headers({ "x-forwarded-for": "1.1.1.1, 203.0.113.1" }))).toBe("203.0.113.1");
     expect(clientIp(null)).toBe("unknown");
   });
 });

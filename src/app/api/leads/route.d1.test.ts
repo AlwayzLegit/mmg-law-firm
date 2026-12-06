@@ -58,12 +58,15 @@ const fixture = {
   consent_contact: true,
   turnstileToken: "unit-test-only",
 };
-function request(body: unknown = fixture) {
+function request(
+  body: unknown = fixture,
+  headers: Record<string, string> = { "cf-connecting-ip": "203.0.113.7" },
+) {
   return new NextRequest("https://example.test/api/leads", {
     method: "POST",
     headers: {
       "content-type": "application/json",
-      "cf-connecting-ip": "203.0.113.7",
+      ...headers,
     },
     body: JSON.stringify(body),
   });
@@ -105,6 +108,40 @@ describe("lead route in D1 mode with no Supabase variables (MMG-9)", () => {
     expect(rows[0].status).toBe("new");
     expect(Number(rows[0].consent_contact)).toBe(1);
     expect(mocks.recordEvent).not.toHaveBeenCalled();
+  });
+
+  // MMG-21: the first x-forwarded-for hop is whatever the client typed.
+  it("keys the rate limit and stores consent_ip from cf-connecting-ip, not a spoofed x-forwarded-for", async () => {
+    vi.stubEnv("DATA_PROVIDER", "d1");
+    const raw = new DatabaseSync(":memory:");
+    raw.exec(SCHEMA_SQL);
+    binding = nodeD1(raw);
+
+    await POST(
+      request(fixture, {
+        "cf-connecting-ip": "203.0.113.7",
+        "x-forwarded-for": "1.1.1.1, 198.51.100.20",
+      }),
+    );
+    // Without Cloudflare's header: the last hop, which a proxy wrote, never the first.
+    await POST(
+      request(
+        { ...fixture, full_name: "Second Fixture" },
+        { "x-forwarded-for": "1.1.1.1, 198.51.100.20" },
+      ),
+    );
+
+    expect(mocks.limit.mock.calls.map((c) => c[0])).toEqual([
+      "leads:203.0.113.7",
+      "leads:198.51.100.20",
+    ]);
+    const ips = raw
+      .prepare("SELECT consent_ip FROM leads ORDER BY full_name DESC")
+      .all() as { consent_ip: string }[];
+    expect(ips.map((r) => r.consent_ip)).toEqual([
+      "203.0.113.7",
+      "198.51.100.20",
+    ]);
   });
 
   it("answers 500 db-insert-failed when D1 mode has no binding, so the front Worker holds it", async () => {

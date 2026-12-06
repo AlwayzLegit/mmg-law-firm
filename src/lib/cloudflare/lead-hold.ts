@@ -29,6 +29,7 @@
  *
  * Logs are fixed words. Never a lead field, the IP or the object key.
  */
+import { clientIpFromHeaders } from "../client-ip";
 
 export const HOLD_PREFIX = "held-leads/";
 export const MAX_BODY_BYTES = 32_768;
@@ -82,13 +83,9 @@ function json(body: unknown, status: number): Response {
   });
 }
 
-/** First client address the platform reports; nothing else is read. */
+/** The client address by the shared rule (MMG-21): Cloudflare's header, then the last forwarded hop. */
 function clientIp(request: Request): string | null {
-  const direct = request.headers.get("cf-connecting-ip");
-  if (direct) return direct.trim();
-  const forwarded = request.headers.get("x-forwarded-for");
-  const first = forwarded?.split(",")[0]?.trim();
-  return first || null;
+  return clientIpFromHeaders(request.headers);
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
