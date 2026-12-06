@@ -36,6 +36,7 @@ jobs:
     if: >-
       github.event_name == 'workflow_dispatch' ||
       (github.event.workflow_run.event == 'pull_request' &&
+       github.event.workflow_run.head_repository.full_name == github.repository &&
        startsWith(github.event.workflow_run.head_branch, 'crew/'))
     runs-on: ubuntu-24.04
     timeout-minutes: 3
@@ -56,8 +57,10 @@ jobs:
             pr=$(gh api "repos/$REPO/pulls?state=open&head=${REPO%%/*}:$RUN_BRANCH" --jq '.[0].number // empty')
           fi
           [ -n "$pr" ] || { echo "no pull request for this run"; exit 0; }
-          read -r state head ref < <(gh api "repos/$REPO/pulls/$pr" --jq '"\(.state) \(.head.sha) \(.head.ref)"')
+          read -r state head ref from < <(gh api "repos/$REPO/pulls/$pr" --jq '"\(.state) \(.head.sha) \(.head.ref) \(.head.repo.full_name // "gone")"')
           case "$ref" in crew/*) ;; *) echo "#$pr is not a crew/ branch ($ref)"; exit 0;; esac
+          # Audit MMG-M1: a crew/ branch in a fork is not the Crew's. Only this repository's own branches are labeled.
+          if [ "$from" != "$REPO" ]; then echo "#$pr comes from another repository, not labeled"; exit 0; fi
           if [ -n "$RUN_SHA" ] && [ "$head" != "$RUN_SHA" ]; then echo "stale run: head is $head"; exit 0; fi
           runs=$(gh api "repos/$REPO/actions/runs?head_sha=$head&event=pull_request&per_page=100" \
             --jq '[.workflow_runs[] | {name, status, conclusion, created_at}]')

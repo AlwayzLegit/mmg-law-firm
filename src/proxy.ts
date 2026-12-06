@@ -5,6 +5,11 @@ import { SITE } from "@/lib/constants";
 import { env } from "@/lib/env";
 import { isPrivateAnalyticsPath } from "@/lib/analytics/private-routes";
 import { authProvider } from "@/lib/auth/provider";
+import {
+  makeRedirectCache,
+  providerReader,
+  supabaseRestReader,
+} from "@/lib/redirect-rules";
 import { apexRedirect, httpsRedirect, isNonCanonicalHost } from "@/lib/seo/host-guard";
 
 /**
@@ -96,13 +101,13 @@ function buildCsp(): string {
     `form-action 'self'`,
     // 'self' + inline (required for Next's static-page bootstrap) + the
     // third-party script origins we actually load.
-    `script-src 'self' 'unsafe-inline' https://challenges.cloudflare.com https://www.googletagmanager.com https://*.google-analytics.com https://us.i.posthog.com https://us-assets.i.posthog.com https://va.vercel-scripts.com`,
+    `script-src 'self' 'unsafe-inline' https://challenges.cloudflare.com https://www.googletagmanager.com https://*.google-analytics.com https://us.i.posthog.com https://us-assets.i.posthog.com`,
     `style-src 'self' 'unsafe-inline'`,
     `img-src 'self' data: blob: https:`,
     `font-src 'self' data:`,
     // The wildcard excludes analytics.google.com itself. Permit only the two
     // observed GA collection paths; keep advertising/DoubleClick hosts blocked.
-    `connect-src 'self' https://*.supabase.co wss://*.supabase.co https://us.i.posthog.com https://us-assets.i.posthog.com https://www.googletagmanager.com https://*.google-analytics.com https://*.analytics.google.com https://analytics.google.com/g/collect https://www.google.com/g/collect https://*.ingest.sentry.io https://*.ingest.us.sentry.io https://vitals.vercel-insights.com`,
+    `connect-src 'self' https://*.supabase.co wss://*.supabase.co https://us.i.posthog.com https://us-assets.i.posthog.com https://www.googletagmanager.com https://*.google-analytics.com https://*.analytics.google.com https://analytics.google.com/g/collect https://www.google.com/g/collect https://*.ingest.sentry.io https://*.ingest.us.sentry.io`,
     // Turnstile widget + Google Maps embed render in iframes.
     `frame-src 'self' https://challenges.cloudflare.com https://www.google.com`,
     `worker-src 'self' blob:`,
@@ -126,49 +131,18 @@ function isDocumentRequest(request: NextRequest): boolean {
   return request.headers.get("accept")?.includes("text/html") ?? false;
 }
 
-type RedirectRule = { destination: string; permanent: boolean };
-
-// Per-instance cache of admin-managed redirects so we hit the DB at most
-// once per TTL window rather than on every request.
-let redirectCache: { map: Map<string, RedirectRule>; expires: number } | null =
-  null;
-const REDIRECT_TTL_MS = 60_000;
-
-async function getRedirects(): Promise<Map<string, RedirectRule>> {
-  if (redirectCache && redirectCache.expires > Date.now()) {
-    return redirectCache.map;
-  }
-  const map = new Map<string, RedirectRule>();
-  try {
-    const res = await fetch(
-      `${env.NEXT_PUBLIC_SUPABASE_URL}/rest/v1/redirects?select=source_path,destination,permanent`,
-      {
-        headers: {
-          apikey: env.NEXT_PUBLIC_SUPABASE_ANON_KEY,
-          authorization: `Bearer ${env.NEXT_PUBLIC_SUPABASE_ANON_KEY}`,
-        },
-        cache: "no-store",
-      },
-    );
-    if (res.ok) {
-      const rows = (await res.json()) as Array<{
-        source_path: string;
-        destination: string;
-        permanent: boolean;
-      }>;
-      for (const r of rows) {
-        map.set(r.source_path, {
-          destination: r.destination,
-          permanent: r.permanent,
-        });
-      }
-    }
-  } catch {
-    // Redirects are best-effort — never block a request on this lookup.
-  }
-  redirectCache = { map, expires: Date.now() + REDIRECT_TTL_MS };
-  return map;
-}
+// Admin-managed redirects, read at most once per minute per instance. Audit
+// MMG-M4: the reader follows DATA_PROVIDER (D1 through the provider-aware anon
+// client, otherwise Supabase REST as before); see src/lib/redirect-rules.ts.
+const getRedirects = makeRedirectCache({
+  reader: () =>
+    process.env.DATA_PROVIDER === "d1"
+      ? providerReader()
+      : supabaseRestReader(
+          env.NEXT_PUBLIC_SUPABASE_URL,
+          env.NEXT_PUBLIC_SUPABASE_ANON_KEY,
+        ),
+});
 
 export async function proxy(request: NextRequest) {
   const csp = buildCsp();
@@ -224,9 +198,13 @@ export async function proxy(request: NextRequest) {
 
   // Admin-managed redirects run first (cheapest path, cached). Skip the
   // admin app and login so an errant rule can't lock anyone out.
+  // Audit MMG-M4: on D1 the reader needs no Supabase keys (isolated staging
+  // has none), so only the Supabase path waits for them.
+  const canReadRedirects =
+    process.env.DATA_PROVIDER === "d1" ||
+    Boolean(env.NEXT_PUBLIC_SUPABASE_URL && env.NEXT_PUBLIC_SUPABASE_ANON_KEY);
   if (
-    env.NEXT_PUBLIC_SUPABASE_URL &&
-    env.NEXT_PUBLIC_SUPABASE_ANON_KEY &&
+    canReadRedirects &&
     !pathname.startsWith("/admin") &&
     !pathname.startsWith("/login")
   ) {

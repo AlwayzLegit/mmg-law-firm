@@ -1,7 +1,9 @@
 "use server";
 
+import { headers } from "next/headers";
 import { z } from "zod";
 
+import { clientIpFromHeaders } from "@/lib/client-ip";
 import { getServerSupabase } from "@/lib/supabase/server";
 import { getServiceSupabase } from "@/lib/supabase/admin";
 import { authProvider } from "@/lib/auth/provider";
@@ -46,6 +48,21 @@ async function isAdminUser(userId: string): Promise<boolean> {
   return Boolean(data);
 }
 
+/** True when this sign-in attempt is within both hourly windows. */
+async function signInAllowed(email: string): Promise<boolean> {
+  let ip = "unknown";
+  try {
+    ip = clientIpFromHeaders(await headers()) ?? "unknown";
+  } catch {
+    // No request scope (a test, a script): the address window still applies.
+  }
+  const [byEmail, byIp] = await Promise.all([
+    checkRateLimit(`login:${email}`, 10),
+    checkRateLimit(`login-ip:${ip}`, 30),
+  ]);
+  return byEmail.allowed && byIp.allowed;
+}
+
 export async function loginWithPassword(input: {
   email: string;
   password: string;
@@ -69,6 +86,15 @@ export async function loginWithPassword(input: {
       return { ok: false, error: "Too many sign-in attempts. Try again later." };
     }
     return { ok: false, error: "Incorrect email or password." };
+  }
+
+  // Audit MMG-M3: the Supabase path had no limit of its own. The same two
+  // windows as the Better Auth path (src/lib/auth/better.ts): 10 attempts an
+  // hour per address and 30 an hour per client IP, counted before the
+  // password is checked. The reset link is not counted here, so a locked-out
+  // admin can still get in through "Forgot password".
+  if (!(await signInAllowed(email.data))) {
+    return { ok: false, error: "Too many sign-in attempts. Try again later." };
   }
 
   const supabase = await getServerSupabase();
