@@ -34,10 +34,28 @@ describe("POST /api/revalidate", () => {
     expect(mocks.tag).toHaveBeenCalledWith("posts", "max");
   });
 
-  it("no longer accepts the secret in the query string", async () => {
+  it("still accepts the secret in the query string, with one deprecation line that never holds it", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const res = await POST(req({}, "?secret=unit-test-secret"));
-    expect(res.status).toBe(401);
-    expect(mocks.path).not.toHaveBeenCalled();
+    expect(res.status).toBe(200);
+    expect(mocks.path).toHaveBeenCalledWith("/blog");
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(String(warn.mock.calls[0][0])).toMatch(/deprecated/);
+    expect(String(warn.mock.calls[0][0])).not.toContain("unit-test-secret");
+    warn.mockRestore();
+  });
+
+  it("takes the header first: a right header with a wrong query passes without a warning, a wrong header is refused", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const ok = await POST(req({ "x-revalidate-secret": "unit-test-secret" }, "?secret=wrong"));
+    expect(ok.status).toBe(200);
+    expect(warn).not.toHaveBeenCalled();
+    const refused = await POST(req({ "x-revalidate-secret": "wrong" }, "?secret=unit-test-secret"));
+    expect(refused.status).toBe(401);
+    const wrongQuery = await POST(req({}, "?secret=wrong"));
+    expect(wrongQuery.status).toBe(401);
+    expect(warn).not.toHaveBeenCalled();
+    warn.mockRestore();
   });
 
   it("refuses a wrong, a shorter, a longer and a missing secret", async () => {

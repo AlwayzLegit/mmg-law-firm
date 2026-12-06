@@ -12,16 +12,23 @@ export const dynamic = "force-dynamic";
  * `x-revalidate-secret` header. Body shape:
  *   { paths?: string[], tags?: string[] }
  *
- * Audit MMG-M16: the secret is accepted in the header only. A `?secret=` query
- * string used to work too, but secrets in URLs land in access logs, browser
- * history and analytics referrers (the cron routes dropped it for the same
- * reason, src/lib/cron/auth.ts). The compare is constant time.
+ * Audit MMG-M16: send the secret in the header. A `?secret=` query string is
+ * still accepted for now, because a caller outside this repository may use it,
+ * but it is deprecated: secrets in URLs land in access logs, browser history
+ * and analytics referrers (the cron routes dropped it for that reason,
+ * src/lib/cron/auth.ts). The header wins when both are sent, each use of the
+ * query string logs one line (never the value), and the compare is constant
+ * time. Remove the query string once that line stops appearing in the logs.
  *
  * Next.js 16 requires a cacheLife profile arg to revalidateTag. We use 'max'
  * since our content is infrequent and stale-while-revalidate is fine.
  */
 export async function POST(request: NextRequest) {
-  const provided = request.headers.get("x-revalidate-secret") ?? "";
+  const fromHeader = request.headers.get("x-revalidate-secret") ?? "";
+  const fromQuery = fromHeader
+    ? ""
+    : (new URL(request.url).searchParams.get("secret") ?? "");
+  const provided = fromHeader || fromQuery;
 
   if (
     !env.REVALIDATE_SECRET ||
@@ -33,6 +40,12 @@ export async function POST(request: NextRequest) {
       {
         status: 401,
       },
+    );
+  }
+
+  if (fromQuery) {
+    console.warn(
+      "[revalidate] deprecated: the secret came in the query string; send it in the x-revalidate-secret header",
     );
   }
 
