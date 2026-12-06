@@ -126,6 +126,26 @@ export async function markFirstReplyWith(
   }
 }
 
+/**
+ * Moves the lead's board row to Draft ready (OPS-379), once a reply draft is stored. Never throws.
+ * Same shape as markFirstReplyWith: { siteRef, status } only, nothing a visitor typed.
+ */
+export async function markDraftReadyWith(
+  deps: Pick<PointerDeps, "binding">,
+  subjectId: string,
+): Promise<boolean> {
+  try {
+    if (!deps.binding) return false;
+    const r = await deps.binding.updateLead({
+      siteRef: subjectId,
+      status: "Draft ready",
+    });
+    return r.ok;
+  } catch {
+    return false;
+  }
+}
+
 // ── Real dependencies, read per request ─────────────────────────────────────
 
 function cfEnv(): { LEADS?: LeadsBinding; LEADS_REHEARSAL?: string } | null {
@@ -158,4 +178,8 @@ export function markFirstReply(
   at: Date = new Date(),
 ): Promise<boolean> {
   return markFirstReplyWith(realDeps(), subjectId, at);
+}
+
+export function markDraftReady(subjectId: string): Promise<boolean> {
+  return markDraftReadyWith(realDeps(), subjectId);
 }

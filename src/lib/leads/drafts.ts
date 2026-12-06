@@ -1,0 +1,293 @@
+/**
+ * Reply drafts (OPS-379, Leads desk Phase 2). After a stored, non-spam enquiry's pointer has reached
+ * the Leads board, the site asks the Crew's shared AI Worker (crew-ai, entry point MmgLawDrafts) for
+ * ONE draft reply and keeps it in the private R2 bucket the app already binds, as
+ * lead-drafts/[leadId].json: { body, createdAt, usedAt }. The admin shows it on the lead's page with
+ * "Use draft" (fills the existing compose box; the attorney edits and presses Send) and "Dismiss".
+ * NOTHING in this file ever sends a message to a visitor.
+ *
+ * Why R2 and not a table: the database is Supabase, failing part of the day (OPS-345) and on its
+ * way to D1 (OPS-353); a new table needs a migration in both and no role applies one. The bucket
+ * answers when the database does not, as for the held enquiries (OPS-398) and the lead events
+ * (OPS-372).
+ *
+ * The site holds no AI key and no budget: both live in crew-ai, which answers { ok: false,
+ * reason: "budget" } before any API call once the day's 50 cents is spent. Then no draft is made
+ * and the lead is unchanged.
+ *
+ * Standards: human in the loop for AI-written client messages (the draft is stored, never sent),
+ * data minimisation (no email address or phone number goes to the model), fail soft (no budget, no
+ * binding, an error, a rule broken: no draft, nothing throws, only a reason word is logged).
+ * Follows JetNine's src/lib/leads/drafts.ts (OPS-380).
+ */
+import { getCloudflareContext } from "@opennextjs/cloudflare";
+
+import {
+  MAX_DRAFT_CHARS,
+  buildDraftFacts,
+  draftInput,
+  draftViolation,
+  type DraftFacts,
+} from "./draft-rules";
+import {
+  markDraftReadyWith,
+  realDeps as realPointerDeps,
+  type LeadsBinding,
+} from "./pointer";
+
+export const DRAFT_PREFIX = "lead-drafts/";
+const ID = /^[A-Za-z0-9_-]{1,64}$/;
+/** The model call and the read of its stream together. */
+export const DRAFT_TIMEOUT_MS = 20_000;
+const BUCKET_TIMEOUT_MS = 3_000;
+
+export type DraftBucket = {
+  put(
+    key: string,
+    value: string,
+    options?: { httpMetadata?: { contentType?: string } },
+  ): Promise<unknown>;
+  get(key: string): Promise<{ text(): Promise<string> } | null>;
+};
+
+export type DraftsBinding = {
+  chat(
+    input: unknown,
+  ): Promise<
+    | { ok: true; stream: ReadableStream<Uint8Array> }
+    | { ok: false; reason: string }
+  >;
+};
+
+export type DraftDeps = {
+  binding: DraftsBinding | null;
+  bucket: DraftBucket | null;
+  /** The LEADS binding, to move the board row to Draft ready. */
+  leads: { binding: LeadsBinding | null };
+};
+
+export type StoredDraft = {
+  body: string;
+  createdAt: string;
+  usedAt: string | null;
+};
+
+export type DraftResult =
+  | { ok: true; chars: number }
+  | { ok: false; reason: string };
+
+export function draftKey(leadId: string): string {
+  return `${DRAFT_PREFIX}${leadId}.json`;
+}
+
+function within<T>(work: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error("timeout")), ms);
+  });
+  return Promise.race([work, timeout]).finally(() => clearTimeout(timer));
+}
+
+/**
+ * The text lines of crew-ai's stream, joined. Since OPS-490 the stream starts with a meta line
+ * ({"t":"meta","v":{"knowledge":...}}): it is skipped, only text lines are kept. Null when the
+ * answer holds an error line, stopped before its end line, or is empty.
+ */
+export async function readDraftStream(
+  stream: ReadableStream<Uint8Array>,
+): Promise<string | null> {
+  const text = await new Response(stream).text();
+  let out = "";
+  let ended = false;
+  for (const raw of text.split("\n")) {
+    const line = raw.trim();
+    if (!line) continue;
+    let o: { t?: string; v?: unknown };
+    try {
+      o = JSON.parse(line) as { t?: string; v?: unknown };
+    } catch {
+      return null;
+    }
+    if (o.t === "error") return null;
+    if (o.t === "text" && typeof o.v === "string") out += o.v;
+    if (o.t === "end") ended = true;
+  }
+  const body = out.trim();
+  if (!ended || body.length < 1) return null;
+  return body;
+}
+
+function fail(reason: string): DraftResult {
+  console.warn(`[drafts] no draft: ${reason}`);
+  return { ok: false, reason };
+}
+
+/**
+ * Asks for one draft, stores it and tells the board. Never throws. On budget, invalid, upstream or
+ * timeout, an error line, a rule broken, a missing binding or bucket: stores nothing, calls no
+ * updateLead and logs only the reason word.
+ */
+export async function draftWith(
+  deps: DraftDeps,
+  subject: { leadId: string; facts: string },
+  now: Date = new Date(),
+): Promise<DraftResult> {
+  try {
+    if (!ID.test(subject.leadId)) return fail("bad id");
+    if (!deps.binding) return fail("no binding");
+    if (!deps.bucket) return fail("no bucket");
+    const bucket = deps.bucket;
+
+    const binding = deps.binding;
+    const answer = await within<{ text: string } | { reason: string }>(
+      (async () => {
+        const res = await binding.chat(draftInput(subject.facts));
+        if (!res.ok) return { reason: String(res.reason).slice(0, 20) };
+        const read = await readDraftStream(res.stream);
+        return read ? { text: read } : { reason: "no text" };
+      })(),
+      DRAFT_TIMEOUT_MS,
+    );
+    if ("reason" in answer) return fail(answer.reason);
+
+    const text = answer.text.slice(0, MAX_DRAFT_CHARS);
+    const broken = draftViolation(text);
+    if (broken) return fail(`rule: ${broken}`);
+
+    const stored: StoredDraft = {
+      body: text,
+      createdAt: now.toISOString(),
+      usedAt: null,
+    };
+    await within(
+      Promise.resolve(
+        bucket.put(draftKey(subject.leadId), JSON.stringify(stored), {
+          httpMetadata: { contentType: "application/json" },
+        }),
+      ),
+      BUCKET_TIMEOUT_MS,
+    );
+    await markDraftReadyWith(deps.leads, subject.leadId);
+    return { ok: true, chars: text.length };
+  } catch (err) {
+    return fail(err instanceof Error ? err.name : "error");
+  }
+}
+
+/** The stored draft of a lead, used or not; null when there is none or it cannot be read. */
+export async function readStoredDraftWith(
+  bucket: DraftBucket | null,
+  leadId: string,
+): Promise<StoredDraft | null> {
+  try {
+    if (!bucket || !ID.test(leadId)) return null;
+    const obj = await within(
+      Promise.resolve(bucket.get(draftKey(leadId))),
+      BUCKET_TIMEOUT_MS,
+    );
+    if (!obj) return null;
+    const parsed = JSON.parse(await obj.text()) as Partial<StoredDraft>;
+    if (typeof parsed.body !== "string" || typeof parsed.createdAt !== "string")
+      return null;
+    return {
+      body: parsed.body,
+      createdAt: parsed.createdAt,
+      usedAt: typeof parsed.usedAt === "string" ? parsed.usedAt : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** The lead's unused draft, or null (used, dismissed, none, unreadable). */
+export async function openDraftWith(
+  bucket: DraftBucket | null,
+  leadId: string,
+): Promise<StoredDraft | null> {
+  const d = await readStoredDraftWith(bucket, leadId);
+  return d && d.usedAt === null ? d : null;
+}
+
+/** Marks a draft used or dismissed, once. True when this call changed it. */
+export async function markDraftUsedWith(
+  bucket: DraftBucket | null,
+  leadId: string,
+  at: Date = new Date(),
+): Promise<boolean> {
+  try {
+    const d = await readStoredDraftWith(bucket, leadId);
+    if (!bucket || !d || d.usedAt !== null) return false;
+    await within(
+      Promise.resolve(
+        bucket.put(
+          draftKey(leadId),
+          JSON.stringify({ ...d, usedAt: at.toISOString() }),
+          { httpMetadata: { contentType: "application/json" } },
+        ),
+      ),
+      BUCKET_TIMEOUT_MS,
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// ── Real dependencies, read per request ─────────────────────────────────────
+
+type CfEnv = {
+  CREW_AI_DRAFTS?: DraftsBinding;
+  NEXT_INC_CACHE_R2_BUCKET?: DraftBucket;
+};
+
+async function cfEnv(): Promise<CfEnv | null> {
+  try {
+    const { env } = await getCloudflareContext({ async: true });
+    return env as unknown as CfEnv;
+  } catch {
+    return null; // not inside a Cloudflare request
+  }
+}
+
+export async function realDraftBucket(): Promise<DraftBucket | null> {
+  return (await cfEnv())?.NEXT_INC_CACHE_R2_BUCKET ?? null;
+}
+
+export async function realDraftDeps(): Promise<DraftDeps> {
+  const env = await cfEnv();
+  return {
+    binding: env?.CREW_AI_DRAFTS ?? null,
+    bucket: env?.NEXT_INC_CACHE_R2_BUCKET ?? null,
+    leads: { binding: realPointerDeps().binding },
+  };
+}
+
+/**
+ * Drafts a first reply for a stored, non-spam enquiry from the values the route already holds (no
+ * second database read, so a draft does not depend on the database that fails part of the day).
+ * Skips a lead that already has a draft, so a retry never writes a second one. Never throws.
+ */
+export async function draftForLead(
+  leadId: string,
+  fields: DraftFacts,
+): Promise<DraftResult> {
+  try {
+    const deps = await realDraftDeps();
+    if (await readStoredDraftWith(deps.bucket, leadId)) {
+      return { ok: false, reason: "already drafted" };
+    }
+    return await draftWith(deps, { leadId, facts: buildDraftFacts(fields) });
+  } catch (err) {
+    return fail(err instanceof Error ? err.name : "error");
+  }
+}
+
+export async function readOpenDraft(
+  leadId: string,
+): Promise<StoredDraft | null> {
+  return openDraftWith(await realDraftBucket(), leadId);
+}
+
+export async function markOpenDraftUsed(leadId: string): Promise<boolean> {
+  return markDraftUsedWith(await realDraftBucket(), leadId);
+}

@@ -29,6 +29,7 @@ import {
   MESSAGE_TEMPLATES,
   type MessageTemplate,
 } from "@/lib/data/message-templates";
+import { readOpenDraft } from "@/lib/leads/drafts";
 
 import LeadActivity, { type ActivityEvent } from "./lead-activity";
 import LeadMessages, { type LeadMessage } from "./lead-messages";
@@ -210,6 +211,13 @@ export default async function LeadDetailPage({ params, searchParams }: Props) {
       ? (actorName.get(m.author_id as string) ?? "An admin")
       : null,
   }));
+
+  // The reply draft the intake assistant wrote for this lead (OPS-379), when one is unused. It
+  // lives in the private bucket, not the database; null on any failure, then no box is shown.
+  const openDraft = await readOpenDraft(id);
+  const draft = openDraft
+    ? { body: openDraft.body, createdAt: openDraft.createdAt }
+    : null;
 
   // Open + recently-done tasks for this lead.
   const { data: taskRows } = await supabase
@@ -526,6 +534,7 @@ export default async function LeadDetailPage({ params, searchParams }: Props) {
                 hasEmail={Boolean(lead.email)}
                 messages={messages}
                 templates={templates}
+                draft={draft}
               />
             </CardContent>
           </Card>
