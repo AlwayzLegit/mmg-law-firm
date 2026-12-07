@@ -68,7 +68,6 @@ describe("wrangler.jsonc, staging and production (OPS-467)", () => {
     // Staging side of each expression carries the value; production gets ''.
     for (const key of [
       "DATA_PROVIDER",
-      "AUTH_PROVIDER",
       "STORAGE_PROVIDER",
       "BUILD_D1_ACCOUNT_ID",
       "BUILD_D1_API_TOKEN",
@@ -79,9 +78,13 @@ describe("wrangler.jsonc, staging and production (OPS-467)", () => {
         new RegExp(`${key}: \\$\\{\\{ inputs\\.target == 'staging' && `),
       );
     }
+    // AUTH_PROVIDER is read per request, so the build must not get it: with it set the
+    // prerender of an admin page asks for a DB binding a build does not have
+    // (staging run 47749088106).
+    expect(yml).not.toMatch(/^\s+AUTH_PROVIDER:/m);
     expect(yml).toContain("ff1cc3aa-4c6e-44b2-9a8a-3a1adb7d78ef");
     expect(yml).toContain(
-      "production must not set DATA_PROVIDER, AUTH_PROVIDER or STORAGE_PROVIDER",
+      "production must not set DATA_PROVIDER or STORAGE_PROVIDER",
     );
   });
 });

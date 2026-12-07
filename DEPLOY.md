@@ -863,8 +863,11 @@ admin. Production is not touched: it keeps Supabase until the cutover (OPS-367).
   `DATA_PROVIDER=d1`, `AUTH_PROVIDER=better-auth`, `STORAGE_PROVIDER=r2`. Crons stay
   off on staging. The top level (production) names none of these, and
   `src/lib/db/stagingConfig.test.ts` fails if it ever does.
-- `.github/workflows/cloudflare-deploy-target.yml`, step "Build Worker": the same three
-  variables, plus `BUILD_D1_ACCOUNT_ID`, `BUILD_D1_API_TOKEN`, `BUILD_D1_DATABASE_ID`
+- `.github/workflows/cloudflare-deploy-target.yml`, step "Build Worker": `DATA_PROVIDER`
+  and `STORAGE_PROVIDER` (not `AUTH_PROVIDER`: it is read on every request, the Worker gets
+  it from `wrangler.jsonc`, and in the build it makes the prerender of an admin page ask
+  for a `DB` binding that a build does not have; found by staging run 47749088106),
+  plus `BUILD_D1_ACCOUNT_ID`, `BUILD_D1_API_TOKEN`, `BUILD_D1_DATABASE_ID`
   and `BUILD_D1_DATABASE_NAME`, only when the target is staging (production gets empty
   strings). The account id and token are the job's own `CLOUDFLARE_*` secrets: no new
   key. The step "Guard" refuses a production run whose provider variables are not empty.
