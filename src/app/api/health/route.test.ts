@@ -32,9 +32,11 @@ import * as routeModule from "./route";
 import { DATABASE_TIMEOUT_MS, classifyDatabaseFailure } from "@/lib/health";
 
 const { GET } = routeModule;
-// Nine keys since OPS-372 and OPS-399: the five of OPS-27, two server-error counts (OPS-21),
-// the leads block (OPS-372) and the number of held enquiries (OPS-399).
+// Ten keys since OPS-467: the five of OPS-27, two server-error counts (OPS-21),
+// the leads block (OPS-372), the number of held enquiries (OPS-399) and the
+// database in use (db, OPS-467).
 const HEALTHY_KEYS = [
+  "db",
   "env",
   "errors24h",
   "errors3h",
@@ -46,7 +48,7 @@ const HEALTHY_KEYS = [
   "timestamp",
 ];
 
-// Ten keys while the database check fails (OPS-348): the nine and databaseFailure.
+// Eleven keys while the database check fails (OPS-348): the ten and databaseFailure.
 const FAILING_KEYS = [...HEALTHY_KEYS, "databaseFailure"].sort();
 
 describe("GET /api/health", () => {
@@ -77,7 +79,7 @@ describe("GET /api/health", () => {
   });
   afterEach(() => vi.restoreAllMocks());
 
-  it("answers 200 healthy with only the nine keys, and reads one published row", async () => {
+  it("answers 200 healthy with only the ten keys, and reads one published row", async () => {
     const res = await GET();
     const body = await res.json();
     expect(res.status).toBe(200);
@@ -98,6 +100,18 @@ describe("GET /api/health", () => {
     expect(mocks.select).toHaveBeenCalledWith("id");
     expect(mocks.eq).toHaveBeenCalledWith("is_published", true);
     expect(mocks.limit).toHaveBeenCalledWith(1);
+  });
+
+  it("names the database in use as one word: supabase by default, d1 when DATA_PROVIDER is d1 (OPS-467)", async () => {
+    expect((await (await GET()).json()).db).toBe("supabase");
+    vi.stubEnv("DATA_PROVIDER", "d1");
+    try {
+      const body = await (await GET()).json();
+      expect(body.db).toBe("d1");
+      expect(body.ok).toBe(true);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("carries the leads block: last stored time and two counts, counts only", async () => {

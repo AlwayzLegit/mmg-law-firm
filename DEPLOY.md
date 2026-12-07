@@ -506,8 +506,8 @@ A deploy of a merge to `main` is a line of stages, and a failed stage stops it:
 1. `staging / deploy`: build and ship the staging Worker
    (`mmg-law-firm-staging` behind `mmg-law-firm-front-staging`, on
    `https://staging.mmg-lawfirm.com`). No scheduled jobs run there. Staging
-   shares the production database, so a change that needs a hand-applied
-   migration behaves as it did before this gate.
+   reads its own D1 database since OPS-467 (see "Staging on D1"); before that it
+   shared the production database.
 2. `staging / check`: `node scripts/health/probe.mjs --with-health` reads the
    staging site from outside (home page, the lead form twice, one page script,
    a practice page, `/api/health`). Read-only, no secret.
@@ -863,6 +863,66 @@ empty staging database. Production is never a target. To undo the merge, revert 
 migrations, fake R2 calls), a step of `ci.yml` ("Staging copy tests"). The CI job
 "D1 data layer" also runs the tool against wrangler's local D1 and local R2 and
 prints `copy fixture: 3 tables match, 2 users, 2 files`.
+
+## Staging on D1 (OPS-467, part 4C of OPS-366)
+
+Staging runs on its own database and its own media bucket, with Better Auth for the
+admin. Production is not touched: it keeps Supabase until the cutover (OPS-367).
+
+**What is flipped (staging only).**
+
+- `wrangler.jsonc`, `env.staging`: the D1 binding `DB` (database `mmg-law-staging`),
+  the R2 binding `MEDIA` (bucket `mmg-law-media-staging`) and the variables
+  `DATA_PROVIDER=d1`, `AUTH_PROVIDER=better-auth`, `STORAGE_PROVIDER=r2`. Crons stay
+  off on staging. The top level (production) names none of these, and
+  `src/lib/db/stagingConfig.test.ts` fails if it ever does.
+- `.github/workflows/cloudflare-deploy-target.yml`, step "Build Worker": `DATA_PROVIDER`
+  and `STORAGE_PROVIDER` (not `AUTH_PROVIDER`: it is read on every request, the Worker gets
+  it from `wrangler.jsonc`, and in the build it makes the prerender of an admin page ask
+  for a `DB` binding that a build does not have; found by staging run 47749088106),
+  plus `BUILD_D1_ACCOUNT_ID`, `BUILD_D1_API_TOKEN`, `BUILD_D1_DATABASE_ID`
+  and `BUILD_D1_DATABASE_NAME`, only when the target is staging (production gets empty
+  strings). The account id and token are the job's own `CLOUDFLARE_*` secrets: no new
+  key. The step "Guard" refuses a production run whose provider variables are not empty.
+- `GET /api/health` gains a ninth key, `db`, `"d1"` or `"supabase"`: one word, no data.
+  It is the only way to tell from outside which database an environment reads.
+
+**Why the build needs its own client.** Pages such as locations, practice areas and the
+blog are built ahead of time, while `next build` runs in CI. There is no Cloudflare
+request context then, so no `DB` binding. With `DATA_PROVIDER=d1` and `NEXT_PHASE` equal
+to `phase-production-build`, `src/lib/db/provider.ts` hands out a read-only client over
+Cloudflare's D1 HTTP API (`src/lib/db/d1Http.ts`, ported from JetNine's OPS-533). It
+refuses anything that is not a `select` or a read-only `with` before sending a request,
+and its errors name the HTTP status and Cloudflare's error code, never the SQL, the
+parameters or the token. The build log prints one line, `build d1: mmg-law-staging, read
+only`. With any of the four variables missing, the build falls back to the binding, as
+before.
+
+**Not done here.** No `migrations_dir` and no migration step: `0001_schema.sql` and
+`0002_auth.sql` were applied by hand, so wrangler's `d1_migrations` table is empty and an
+apply would run them again. The staging copy (OPS-466) loads the data. The admin users
+get new invites after the flip (the export has no password hashes). The Worker's 5xx
+counter (`cloudflare/worker.ts`) still writes through Supabase REST and moves with the
+cutover (OPS-367).
+
+**Order of events.** Run the staging copy first (`dry_run` false, it must print `copy
+complete`), then start "Cloudflare deploy" with target `staging` on this branch.
+
+**Proof from outside.**
+
+1. The "Build Worker" log prints `build d1: mmg-law-staging, read only` and the build ends.
+2. `https://staging.mmg-lawfirm.com/api/health` answers 200 with `"status":"healthy"` and
+   `"db":"d1"`.
+3. A `/media/` URL taken from the attorney page's JSON-LD image (or the first one on
+   `/blog`) answers 200 with an `image/*` content type.
+4. `https://staging.mmg-lawfirm.com/api/auth/ba/ok` answers 200 (it answers 404 while
+   `AUTH_PROVIDER` is not `better-auth`).
+5. The production health answer shows `"db":"supabase"` once a production deploy of this
+   commit exists.
+
+**Way back.** Revert the merge, or remove the three variables from `env.staging` and run
+"Cloudflare deploy" with target `staging`: staging then reads Supabase again. Production
+is not touched by this change.
 
 ## Row-level security in D1 mode (OPS-404, part 2b of OPS-353)
 

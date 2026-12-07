@@ -1,5 +1,6 @@
 import { env } from "@/lib/env";
 import { envName } from "@/lib/cloudflare/error-count";
+import { dataProvider, type DataProvider } from "@/lib/db/provider";
 import { countLeadEvents24h, readLastStoredAt } from "@/lib/leads/lead-events";
 import { getStaticSupabase, isSupabaseConfigured } from "@/lib/supabase/server";
 
@@ -44,7 +45,7 @@ import { getStaticSupabase, isSupabaseConfigured } from "@/lib/supabase/server";
  * failing or the 503, which keep meaning that the database does not answer.
  *
  * What it never returns: error text, row data, keys, project names, a path.
- * The body holds exactly the eight keys of PublicHealth (OPS-372), plus databaseFailure
+ * The body holds exactly the keys of PublicHealth (db since OPS-467), plus databaseFailure
  * (from the fixed list only) while the database check fails (OPS-348).
  */
 export const DATABASE_TIMEOUT_MS = 5_000;
@@ -55,6 +56,11 @@ export interface PublicHealth {
   env: string;
   failing: string[];
   timestamp: string;
+  /**
+   * Which database this Worker reads: "d1" or "supabase" (OPS-467). One word, no
+   * data; the only way to tell from outside which database an environment uses.
+   */
+  db: DataProvider;
   /** Server errors (5xx) in about the last 24 hours; null when not counted. */
   errors24h: number | null;
   /** Server errors (5xx) in about the last 3 hours; null when not counted. */
@@ -213,6 +219,7 @@ export async function publicHealth(
     ok,
     status: ok ? "healthy" : "unhealthy",
     env: env.NODE_ENV,
+    db: dataProvider(),
     failing,
     timestamp: now.toISOString(),
     errors24h: counts.errors24h,
