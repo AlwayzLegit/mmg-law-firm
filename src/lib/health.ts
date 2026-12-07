@@ -2,7 +2,8 @@ import { env } from "@/lib/env";
 import { envName } from "@/lib/cloudflare/error-count";
 import { dataProvider, type DataProvider } from "@/lib/db/provider";
 import { countLeadEvents24h, readLastStoredAt } from "@/lib/leads/lead-events";
-import { getStaticSupabase, isSupabaseConfigured } from "@/lib/supabase/server";
+import { isDataConfigured } from "@/lib/db/configured";
+import { getStaticSupabase } from "@/lib/supabase/server";
 
 /**
  * Health answer for GET /api/health (OPS-27).
@@ -147,7 +148,7 @@ const isCount = (n: unknown): n is number =>
 export async function readErrorCounts(
   timeoutMs = DATABASE_TIMEOUT_MS,
 ): Promise<ErrorCounts> {
-  if (!isSupabaseConfigured()) return NOT_COUNTED;
+  if (!isDataConfigured()) return NOT_COUNTED;
   try {
     const { data, error } = await getStaticSupabase()
       .rpc("error_counts_recent", { p_env: envName(env.NEXT_PUBLIC_SITE_URL) })
@@ -172,7 +173,8 @@ export async function readErrorCounts(
 export async function checkDatabase(
   timeoutMs = DATABASE_TIMEOUT_MS,
 ): Promise<DatabaseCheck> {
-  if (!isSupabaseConfigured()) return { ok: false, failure: "not configured" };
+  // MMG-17: in D1 mode the store is the D1 binding and no Supabase key is set.
+  if (!isDataConfigured()) return { ok: false, failure: "not configured" };
   try {
     const { data, error, status } = await getStaticSupabase()
       .from("practice_areas")

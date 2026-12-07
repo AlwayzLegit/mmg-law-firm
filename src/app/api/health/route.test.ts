@@ -229,6 +229,21 @@ describe("GET /api/health", () => {
     expect((await res.json()).databaseFailure).toBe("no row");
   });
 
+  it("checks D1 with no Supabase key set when DATA_PROVIDER is d1 (MMG-17: isolated staging)", async () => {
+    mocks.configured.mockReturnValue(false);
+    vi.stubEnv("DATA_PROVIDER", "d1");
+    try {
+      const res = await GET();
+      const body = await res.json();
+      expect(res.status).toBe(200);
+      expect(mocks.from).toHaveBeenCalledWith("practice_areas");
+      expect(body.ok).toBe(true);
+      expect(body.db).toBe("d1");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("answers 503 and never touches the database when it is not configured", async () => {
     mocks.configured.mockReturnValue(false);
     const res = await GET();
