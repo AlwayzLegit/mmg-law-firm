@@ -11,6 +11,7 @@ import {
   supabaseRestReader,
 } from "@/lib/redirect-rules";
 import { apexRedirect, httpsRedirect, isNonCanonicalHost } from "@/lib/seo/host-guard";
+import { supabaseHost } from "@/lib/supabase/host";
 
 /**
  * Next.js 16 renamed `middleware.ts` to `proxy.ts` and pinned it to the
@@ -92,6 +93,15 @@ async function betterAuthGate(request: NextRequest, response: NextResponse): Pro
  * everything else (object-src, base-uri, frame-ancestors, connect/frame
  * allowlists) still applies, and it's a real improvement over no script CSP.
  */
+/**
+ * MMG-L7: the browser may talk to this site's own Supabase project only, not
+ * to any *.supabase.co. Nothing when no project URL is set (D1 mode).
+ */
+function supabaseConnect(): string {
+  const host = supabaseHost(process.env.NEXT_PUBLIC_SUPABASE_URL);
+  return host ? ` https://${host} wss://${host}` : "";
+}
+
 function buildCsp(): string {
   return [
     `default-src 'self'`,
@@ -107,7 +117,7 @@ function buildCsp(): string {
     `font-src 'self' data:`,
     // The wildcard excludes analytics.google.com itself. Permit only the two
     // observed GA collection paths; keep advertising/DoubleClick hosts blocked.
-    `connect-src 'self' https://*.supabase.co wss://*.supabase.co https://us.i.posthog.com https://us-assets.i.posthog.com https://www.googletagmanager.com https://*.google-analytics.com https://*.analytics.google.com https://analytics.google.com/g/collect https://www.google.com/g/collect https://*.ingest.sentry.io https://*.ingest.us.sentry.io`,
+    `connect-src 'self'${supabaseConnect()} https://us.i.posthog.com https://us-assets.i.posthog.com https://www.googletagmanager.com https://*.google-analytics.com https://*.analytics.google.com https://analytics.google.com/g/collect https://www.google.com/g/collect https://*.ingest.sentry.io https://*.ingest.us.sentry.io`,
     // Turnstile widget + Google Maps embed render in iframes.
     `frame-src 'self' https://challenges.cloudflare.com https://www.google.com`,
     `worker-src 'self' blob:`,

@@ -50,6 +50,25 @@ describe("analytics collection CSP", () => {
     expect(csp.get("report-uri")).toEqual(["/api/csp-report"]);
   });
 
+  it("allows this site's own Supabase project only, never any *.supabase.co (MMG-L7)", async () => {
+    vi.stubEnv("NEXT_PUBLIC_SUPABASE_URL", "https://abcdefgh.supabase.co");
+    try {
+      const connect = (await directives()).get("connect-src")!;
+      expect(connect).toContain("https://abcdefgh.supabase.co");
+      expect(connect).toContain("wss://abcdefgh.supabase.co");
+      expect(connect.some((s) => s.includes("*.supabase.co"))).toBe(false);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    vi.stubEnv("NEXT_PUBLIC_SUPABASE_URL", "");
+    try {
+      const connect = (await directives()).get("connect-src")!;
+      expect(connect.some((s) => s.includes("supabase"))).toBe(false);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("still sends unauthenticated admin requests to login", async () => {
     const response = await proxy(
       new NextRequest("https://www.mmg-lawfirm.com/admin/today"),
