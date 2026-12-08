@@ -72,7 +72,10 @@ jobs:
       - name: Install
         run: pnpm install --frozen-lockfile
 
+      # MMG-L2: not on the schedule. Most scheduled runs end at once with "already complete", and the same tests run
+      # on every pull request (ci.yml, Export tests), so a scheduled run does not run them again. A hand run does.
       - name: Export tests
+        if: github.event_name != 'schedule'
         run: node --test scripts/supabase-export/export.test.mjs
 
       - name: Export

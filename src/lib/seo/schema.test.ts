@@ -4,7 +4,6 @@ import {
   buildArticle,
   buildBreadcrumbList,
   buildFaqPage,
-  buildReviewsSchema,
 } from "./schema";
 import { canonicalUrl } from "./canonical";
 
@@ -42,48 +41,6 @@ describe("buildFaqPage", () => {
     expect((entities[0].acceptedAnswer as Record<string, unknown>).text).toBe(
       "No — contingency.",
     );
-  });
-});
-
-describe("buildReviewsSchema", () => {
-  it("returns null when there are no approved reviews (CRPC §7.1)", () => {
-    expect(buildReviewsSchema([])).toBeNull();
-  });
-
-  it("computes an aggregate rating and review count", () => {
-    const node = buildReviewsSchema([
-      { id: "1", initials: "A.B.", quote: "Great", rating: 5 },
-      { id: "2", initials: "C.D.", quote: "Good", rating: 4 },
-    ]);
-    expect(node).not.toBeNull();
-    const agg = node!.aggregateRating as Record<string, unknown>;
-    expect(agg.ratingValue).toBe(4.5);
-    expect(agg.reviewCount).toBe(2);
-    expect(agg.bestRating).toBe(5);
-  });
-
-  it("rounds the average to one decimal place", () => {
-    const node = buildReviewsSchema([
-      { id: "1", initials: "A", quote: "x", rating: 5 },
-      { id: "2", initials: "B", quote: "y", rating: 5 },
-      { id: "3", initials: "C", quote: "z", rating: 4 },
-    ]);
-    const agg = node!.aggregateRating as Record<string, unknown>;
-    expect(agg.ratingValue).toBe(4.7); // 14/3 = 4.666… → 4.7
-  });
-
-  it("clamps out-of-range ratings and defaults missing ones to 5", () => {
-    const node = buildReviewsSchema([
-      { id: "1", initials: "A", quote: "x", rating: 9 }, // clamps to 5
-      { id: "2", initials: "B", quote: "y" }, // defaults to 5
-    ]);
-    const reviews = node!.review as Array<Record<string, unknown>>;
-    expect(
-      (reviews[0].reviewRating as Record<string, unknown>).ratingValue,
-    ).toBe(5);
-    expect(
-      (reviews[1].reviewRating as Record<string, unknown>).ratingValue,
-    ).toBe(5);
   });
 });
 

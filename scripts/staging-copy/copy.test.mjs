@@ -19,6 +19,8 @@ import {
   encodeValue,
   generatedColumnsOf,
   loadOrder,
+  MASKED_TABLES,
+  maskRow,
   packStatements,
   getWithRetry,
   pkQuery,
@@ -665,4 +667,74 @@ test("a rerun after a failed file loads the same rows as one clean run (OPS-550)
   await run({ dryRun: false, target: "local-fixture", deps: again.deps });
   for (const tb of ["counties", "cities", "redirects", "auth_users"]) assert.equal(count(db, tb), count(cleanDb, tb));
   assert.deepEqual(again.log.filter((l) => /^(table |auth users|media|copy)/.test(l)), clean.log.filter((l) => /^(table |auth users|media|copy)/.test(l)));
+});
+
+// ---- MMG-M5: people's details are masked on the way into staging ------------------------------------------------
+
+const LEAD = {
+  id: "l-1", full_name: "Real Person", email: "real.person@example.com", phone: "+13105551234",
+  description: "I was hit at the corner of Main and 1st.", consent_contact: true, consent_ip: "203.0.113.9",
+  user_agent: "Mozilla/5.0 real", referrer: "https://search.example/?q=lawyer", gclid: "real-gclid",
+  rejection_reason: null, intake: { injuries: "real answer" }, status: "new", tags: ["car"],
+  created_at: "2026-11-01T00:00:00.000Z", updated_at: "2026-11-01T00:00:00.000Z",
+}; // prettier-ignore
+
+test("maskRow replaces people's details, keeps ids, NULLs and content tables as they are", () => {
+  assert.deepEqual(MASKED_TABLES, ["leads", "lead_notes", "lead_messages", "tasks", "audit_log"]);
+  const m = maskRow("leads", LEAD);
+  assert.equal(m.id, "l-1");
+  assert.equal(m.status, "new");
+  assert.deepEqual(m.tags, ["car"]);
+  assert.equal(m.rejection_reason, null);
+  assert.match(m.full_name, /^Test Lead [0-9a-f]{6}$/);
+  assert.match(m.email, /^lead-[0-9a-f]{8}@example\.invalid$/);
+  assert.match(m.phone, /^\+18185550[1][0-9]{2}$/);
+  assert.equal(m.consent_ip, "192.0.2.1");
+  assert.deepEqual(m.intake, {});
+  const text = JSON.stringify(m);
+  for (const real of ["Real Person", "real.person", "5551234", "Main and 1st", "203.0.113.9", "real answer", "real-gclid", "search.example"])
+    assert.ok(!text.includes(real), real);
+  // the same row masks the same way on every run
+  assert.deepEqual(maskRow("leads", LEAD), m);
+  assert.equal(maskRow("lead_notes", { id: "n", lead_id: "l-1", body: "private" }).body, "Masked note.");
+  const msg = maskRow("lead_messages", { id: "m", lead_id: "l-1", body: "private", subject: null });
+  assert.equal(msg.body, "Masked message.");
+  assert.equal(msg.subject, null);
+  const audit = maskRow("audit_log", { id: "a", entity: "leads", action: "update", diff: { full_name: "Real Person" }, ip: "203.0.113.9" });
+  assert.equal(audit.diff, null);
+  assert.equal(audit.ip, "192.0.2.1");
+  const task = maskRow("tasks", { id: "t", lead_id: "l-1", title: "Call Real Person about the crash", done: 0 });
+  assert.equal(task.title, "Masked task.");
+  assert.equal(task.lead_id, "l-1");
+  const taskAudit = maskRow("audit_log", { id: "t2", entity: "tasks", action: "create", diff: { title: "Call Real Person" }, ip: null });
+  assert.equal(taskAudit.diff, null);
+  const content = maskRow("audit_log", { id: "b", entity: "blog_posts", action: "update", diff: { title: "T" }, ip: null });
+  assert.deepEqual(content.diff, { title: "T" });
+  assert.equal(content.ip, null);
+  const county = { id: "c", name: "Real County" };
+  assert.equal(maskRow("counties", county), county);
+});
+
+test("a write run loads masked leads, notes and messages that D1's rules accept", async () => {
+  const { root } = buildFixtureExport(undefined, {
+    leads: [LEAD],
+    lead_notes: [{ id: "n-1", lead_id: "l-1", body: "Client said private things" }],
+    lead_messages: [{ id: "m-1", lead_id: "l-1", channel: "email", direction: "outbound", subject: "About your case", body: "Dear Real Person" }],
+    audit_log: [{ id: "a-1", entity: "leads", entity_id: "l-1", action: "create", diff: { phone: "+13105551234" }, ip: "203.0.113.9" }],
+  });
+  const db = memoryD1();
+  const t = makeDeps({ root, db });
+  const res = await run({ dryRun: false, target: "local-fixture", deps: t.deps });
+  assert.equal(res.outcome, "complete");
+  assert.ok(t.log.includes("masked for staging: audit_log 1, leads 1, lead_messages 1, lead_notes 1"));
+  assert.ok(t.log.includes("table leads: export 1, d1 1, match yes"));
+  const dump = JSON.stringify([
+    db.prepare("SELECT * FROM leads").all(),
+    db.prepare("SELECT * FROM lead_notes").all(),
+    db.prepare("SELECT * FROM lead_messages").all(),
+    db.prepare("SELECT * FROM audit_log").all(),
+  ]);
+  for (const real of ["Real Person", "real.person", "5551234", "Main and 1st", "203.0.113.9", "private things", "About your case"])
+    assert.ok(!dump.includes(real), real);
+  assert.ok(!t.log.join("\n").includes("Real Person"));
 });

@@ -110,6 +110,41 @@ describe("lead route in D1 mode with no Supabase variables (MMG-9)", () => {
     expect(mocks.recordEvent).not.toHaveBeenCalled();
   });
 
+  // MMG-M10: a double click or a retry must not store the enquiry twice.
+  it("answers the same enquiry sent again within 10 minutes as stored, with no second row", async () => {
+    vi.stubEnv("DATA_PROVIDER", "d1");
+    const raw = new DatabaseSync(":memory:");
+    raw.exec(SCHEMA_SQL);
+    binding = nodeD1(raw);
+
+    expect(await (await POST(request())).json()).toEqual({ ok: true, persisted: true });
+    expect(await (await POST(request())).json()).toEqual({ ok: true, persisted: true });
+    const count = () =>
+      (raw.prepare("SELECT COUNT(*) AS n FROM leads").get() as { n: number }).n;
+    expect(count()).toBe(1);
+    expect(mocks.sendPointer).toHaveBeenCalledTimes(1);
+
+    // Something different in it is a new enquiry.
+    await POST(request({ ...fixture, description: "One more detail." }));
+    expect(count()).toBe(2);
+  });
+
+  // MMG-M10: a visitor who fixes what tripped the spam check must reach the firm.
+  it("stores a clean retry of an enquiry that was first flagged as spam", async () => {
+    vi.stubEnv("DATA_PROVIDER", "d1");
+    const raw = new DatabaseSync(":memory:");
+    raw.exec(SCHEMA_SQL);
+    binding = nodeD1(raw);
+
+    await POST(request({ ...fixture, hp_q7: "filled by a bot" }));
+    await POST(request(fixture));
+    const rows = raw
+      .prepare("SELECT status FROM leads ORDER BY status")
+      .all() as { status: string }[];
+    expect(rows.map((r) => r.status)).toEqual(["new", "spam"]);
+    expect(mocks.sendPointer).toHaveBeenCalledTimes(1);
+  });
+
   // MMG-21: the first x-forwarded-for hop is whatever the client typed.
   it("keys the rate limit and stores consent_ip from cf-connecting-ip, not a spoofed x-forwarded-for", async () => {
     vi.stubEnv("DATA_PROVIDER", "d1");
@@ -131,8 +166,11 @@ describe("lead route in D1 mode with no Supabase variables (MMG-9)", () => {
       ),
     );
 
+    // MMG-M8: an attempt counter before parsing, the enquiry counter after the checks.
     expect(mocks.limit.mock.calls.map((c) => c[0])).toEqual([
+      "leads-attempt:203.0.113.7",
       "leads:203.0.113.7",
+      "leads-attempt:198.51.100.20",
       "leads:198.51.100.20",
     ]);
     const ips = raw

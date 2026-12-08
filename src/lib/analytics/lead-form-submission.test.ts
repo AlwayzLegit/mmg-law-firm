@@ -30,9 +30,11 @@ vi.mock("react-hook-form", async (original) => ({
     setValue: vi.fn(),
     setError: mocks.setError,
     reset: mocks.reset,
+    // The forms build their submit handler when the form is submitted
+    // (react-hooks lint, MMG-M13). Keep the inner handler, run nothing.
     handleSubmit: (handler: typeof mocks.handler) => {
       mocks.handler = handler;
-      return handler;
+      return async () => {};
     },
   }),
 }));
@@ -40,6 +42,21 @@ vi.mock("sonner", () => ({ toast: mocks.toast }));
 vi.mock("@/lib/analytics/track", () => ({ track: mocks.track }));
 import { LeadForm } from "@/components/marketing/lead-form";
 import { V3LeadForm } from "@/components/v3/v3-lead-form";
+
+/** The onSubmit prop of the first element in a rendered tree that has one. */
+function findOnSubmit(node: unknown): ((e: unknown) => unknown) | undefined {
+  if (Array.isArray(node)) {
+    for (const child of node) {
+      const found = findOnSubmit(child);
+      if (found) return found;
+    }
+    return undefined;
+  }
+  if (!node || typeof node !== "object" || !("props" in node)) return undefined;
+  const props = (node as { props?: Record<string, unknown> }).props ?? {};
+  if (typeof props.onSubmit === "function") return props.onSubmit as (e: unknown) => unknown;
+  return findOnSubmit(props.children);
+}
 
 const values: LeadFormValues = {
   ...leadFormDefaults,
@@ -66,8 +83,12 @@ describe.each(["legacy", "v3"])(
         location: { href: "https://example.test/contact?private=yes" },
       });
       vi.stubGlobal("document", { referrer: "" });
-      if (version === "legacy") LeadForm({});
-      else V3LeadForm({ fields: [], submitLabel: "Submit" });
+      const tree =
+        version === "legacy"
+          ? LeadForm({})
+          : V3LeadForm({ fields: [], submitLabel: "Submit" });
+      // A submit event hands the inner handler to handleSubmit, as a real submit would.
+      findOnSubmit(tree)?.({ preventDefault() {} });
     });
     afterEach(() => {
       vi.unstubAllGlobals();

@@ -56,6 +56,12 @@ The `.env.local` file is gitignored — your secrets stay local.
 
 ### 2b. Apply the migrations
 
+> **Schema freeze (audit MMG-M17).** Postgres schema changes are frozen until
+> the cutover to D1. A change that cannot wait must also go into
+> `migrations/d1/` and be named in `scripts/migrations/d1-ledger.json`; the CI
+> step "Migration ledger" fails otherwise. Write down in the pull request where
+> and when each file was run, since the SQL editor keeps no record.
+
 Open **Project → SQL Editor** and run each file in `supabase/migrations/`
 in order. Paste the contents of each file into a new query and click
 **Run**.
@@ -621,7 +627,7 @@ Neither builds or deploys the app, sets secrets or pre-loads pages. The build id
 - **Insert.** The same slug lookups, spam check and columns as `/api/leads`, except `consent_ts` is the time the enquiry was received, `consent_ip` and `user_agent` come from the held consent record, and `consent_contact` is what the person ticked. Tags: the language tag, `held-replay`, and `captcha-unchecked` when the reason is `app-timeout` (Turnstile could not be checked then, and a token cannot be checked later: it is single use and lives 300 seconds). A sixth enquiry from one address inside an hour is stored as spam, as the route's limit of 5 an hour would have done. Notification: the usual email and text, subject `New lead (held, received <time>): <name>`, and an `audit_log` row `create_replayed`. Spam is stored without notifying.
 - **Idempotent.** A lead with the same phone and a `consent_ts` from one minute before to five minutes after the received time counts as a duplicate (this also catches an enquiry the app stored late). A duplicate inserts nothing and its object is deleted.
 - **Delete.** An object is deleted only after its insert returned an id. Also deleted: an invalid record (fails the lead schema) and the owner-approved test enquiry whose name starts `TEST Crew`, which is never stored. A failing insert, or a lookup that fails, stops the round and keeps every object for the next one.
-- **Count.** `GET /api/health` shows `heldLeads`, the number of objects waiting (selftest objects left out; `null` when it cannot be counted). It never changes `ok` or the status code. It should be 0 about 20 minutes after a deploy once the database answers.
+- **Count.** `GET /api/health` shows `heldLeads`, the number of objects waiting (selftest objects left out; `null` when it cannot be counted). It never changes `ok` or the status code. It should be 0 about 20 minutes after a deploy once the database answers. `heldLeadsStale` (MMG-L1) counts the ones held more than 2 hours ago; the health monitor fails its run when it is above 0 (quiet, a warning only, until 2026-12-15), because the replay should have taken them and the 7 day rule is coming.
 - **Deadline.** A held object expires 7 days after it was held (lifecycle rule `expire-held-leads`). A replay that has not run by then loses the enquiry.
 - **Logs.** One fixed line of counts, `[replay-held] mode=live listed=… inserted=… duplicate=… invalid=… test=… spam=… kept=…`. Never a lead field, an address or an object key.
 - **Proof.** The step `Smoke held replay` prints, on staging, `replay selftest: listed 2, valid 1, invalid 1, would insert 1` and `replay selftest: deleted` (two made-up objects under `held-leads/selftest/replay/`, checked, nothing inserted); on production `replay dry: listed N, valid N, duplicate N, invalid N, test N` (a dry round, nothing inserted or deleted). While the database is down and `/api/health` names it as failing it prints `replay: not proved, /api/health names the database as failing`: read that as an open item, not a pass.

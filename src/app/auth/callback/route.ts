@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import type { EmailOtpType } from "@supabase/supabase-js";
 
 import { isLinkType } from "@/lib/auth/links";
+import { safeNextPath } from "@/lib/auth/safe-next";
 import { authProvider } from "@/lib/auth/provider";
 import { verifyBetterLink } from "@/lib/auth/session";
 import { getServerSupabase } from "@/lib/supabase/server";
@@ -51,9 +52,8 @@ export async function GET(request: NextRequest) {
   // Keep the destination on this site. Our links set `next` to /onboarding
   // (invite) or /reset-password (recovery); parse it rather than assigning
   // pathname so a query string survives.
-  const dest = new URL(
-    next.startsWith("/") && !next.startsWith("//") ? next : "/admin",
-    url.origin,
-  );
+  // safeNextPath (MMG-L3) also refuses a backslash or a control character,
+  // which the URL parser would turn into a second slash and another host.
+  const dest = new URL(safeNextPath(next), url.origin);
   return NextResponse.redirect(dest);
 }

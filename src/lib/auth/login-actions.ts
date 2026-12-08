@@ -10,6 +10,7 @@ import { authProvider } from "@/lib/auth/provider";
 import { createBetterRecoveryLink, signInWithBetterAuth } from "@/lib/auth/session";
 import { siteUrl } from "@/lib/seo/canonical";
 import { checkRateLimit } from "@/lib/rate-limit";
+import { safeNextPath } from "@/lib/auth/safe-next";
 import { sendEmail } from "@/lib/email/resend";
 import { FIRM } from "@/lib/constants";
 
@@ -31,11 +32,8 @@ export type LoginResult =
 const Email = z.string().trim().toLowerCase().email();
 const Password = z.string().min(1);
 
-function safeNext(next: string | undefined): string {
-  return next && next.startsWith("/") && !next.startsWith("//")
-    ? next
-    : "/admin";
-}
+// MMG-L3: one shared check, which also refuses a backslash and control characters.
+const safeNext = (next: string | undefined): string => safeNextPath(next);
 
 /** Confirm the signed-in user has an admin_profiles row (service-role read). */
 async function isAdminUser(userId: string): Promise<boolean> {

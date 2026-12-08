@@ -72,6 +72,28 @@ describe("verifyTurnstile — with a secret", () => {
     expect(fetchMock.mock.calls[0][0]).toContain("challenges.cloudflare.com");
   });
 
+  it("refuses a token made by a widget with another action, and accepts the expected one or none (MMG-M10)", async () => {
+    const reply = (action?: string) =>
+      vi.stubGlobal(
+        "fetch",
+        vi.fn().mockResolvedValue(cfResponse({ success: true, action })),
+      );
+    reply("other-form");
+    expect(await verifyTurnstile("t", undefined, "lead-form")).toEqual({
+      ok: false,
+      reason: "action-mismatch",
+    });
+    reply("lead-form");
+    expect((await verifyTurnstile("t", undefined, "lead-form")).ok).toBe(true);
+    reply("");
+    expect((await verifyTurnstile("t", undefined, "lead-form")).ok).toBe(true);
+    reply(undefined);
+    expect((await verifyTurnstile("t", undefined, "lead-form")).ok).toBe(true);
+    // No expected action: any action passes, as before.
+    reply("other-form");
+    expect((await verifyTurnstile("t")).ok).toBe(true);
+  });
+
   it("surfaces Cloudflare error codes on failure", async () => {
     const fetchMock = vi
       .fn()
