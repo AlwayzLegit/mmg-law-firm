@@ -56,6 +56,12 @@ The `.env.local` file is gitignored — your secrets stay local.
 
 ### 2b. Apply the migrations
 
+> **Schema freeze (audit MMG-M17).** Postgres schema changes are frozen until
+> the cutover to D1. A change that cannot wait must also go into
+> `migrations/d1/` and be named in `scripts/migrations/d1-ledger.json`; the CI
+> step "Migration ledger" fails otherwise. Write down in the pull request where
+> and when each file was run, since the SQL editor keeps no record.
+
 Open **Project → SQL Editor** and run each file in `supabase/migrations/`
 in order. Paste the contents of each file into a new query and click
 **Run**.
