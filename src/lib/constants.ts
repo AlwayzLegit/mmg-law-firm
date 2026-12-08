@@ -55,6 +55,35 @@ export const FIRM = {
   },
 } as const;
 
+/**
+ * Public profiles of the firm and its attorney that search engines use to
+ * tie the entity together (JSON-LD `sameAs`). Found by public search on
+ * 2026-12-08; every one names MMG Law Firm or Mihran M. Ghazaryan at
+ * 100 W Broadway, Suite 540, Glendale. Merged with the DB-managed URLs in
+ * src/lib/data/firm-settings.ts, so admin edits still win for Yelp and
+ * Super Lawyers.
+ */
+export const FIRM_PROFILES = {
+  /** Profiles of the firm itself (LegalService node). */
+  firm: [
+    // Google Business Profile, by its stable place id (cid).
+    "https://maps.google.com/?cid=1984579729672956329",
+    "https://www.yelp.com/biz/mmg-law-firm-glendale",
+    "https://profiles.superlawyers.com/california/glendale/lawfirm/mmg-law-firm/68073bd3-6378-44e2-9f67-582e4c41c5d5.html",
+    "https://www.lawinfo.com/lawfirm/california/glendale/mmg-law-firm/68073bd3-6378-44e2-9f67-582e4c41c5d5.html",
+    "https://www.linkedin.com/company/mmg-lawfirm",
+    "https://www.instagram.com/mmglawfirm/",
+  ],
+  /** Profiles of the lead attorney (Person node). */
+  attorney: [
+    "https://apps.calbar.ca.gov/attorney/Licensee/Detail/311455",
+    "https://profiles.superlawyers.com/california/glendale/lawyer/mihran-ghazaryan/17af6a55-3f18-423e-b90a-40bb20ddec3c.html",
+    "https://lawyers.justia.com/lawyer/mihran-m-ghazaryan-1552557",
+    "https://www.avvo.com/attorneys/91210-ca-mihran-ghazaryan-4850655.html",
+    "https://www.linkedin.com/in/mihran-ghazaryan-bab30050/",
+  ],
+} as const;
+
 export const FIRM_FULL_ADDRESS = `${FIRM.address.street}, ${FIRM.address.city}, ${FIRM.address.state} ${FIRM.address.zip}`;
 
 export const DISCLAIMERS = {

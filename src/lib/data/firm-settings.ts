@@ -5,7 +5,7 @@
  * so behavior is identical.
  */
 
-import { FIRM } from "@/lib/constants";
+import { FIRM, FIRM_PROFILES } from "@/lib/constants";
 import { HOMEPAGE_FAQS, type FaqItem } from "@/lib/data/faqs";
 import { isDataConfigured } from "@/lib/db/configured";
 import { getStaticSupabase } from "@/lib/supabase/server";
@@ -51,18 +51,37 @@ export async function getFirmSettings(): Promise<FirmSettings> {
   };
 }
 
-/** Build the firm-level sameAs array used in the LegalService JSON-LD.
- *  Empty values are dropped. */
-export function firmSameAs(settings: FirmSettings): string[] {
-  return [settings.yelp_url, settings.super_lawyers_url].filter(
-    (u): u is string => Boolean(u),
-  );
+/** Drop empty values and repeats, keeping the first occurrence's order. */
+function uniqueUrls(urls: ReadonlyArray<string | null | undefined>): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const u of urls) {
+    if (!u) continue;
+    const key = u.trim().replace(/\/+$/, "").toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(u.trim());
+  }
+  return out;
 }
 
-/** Build the attorney-level sameAs array used in the Person JSON-LD.
- *  The Super Lawyers profile is attorney-specific so it belongs here too. */
-export function attorneySameAs(settings: FirmSettings): string[] {
-  return [settings.super_lawyers_url].filter((u): u is string => Boolean(u));
+/** Build the firm-level sameAs array used in the LegalService JSON-LD:
+ *  the DB-managed Yelp and Super Lawyers URLs first, then the firm's other
+ *  public profiles. Empty values and repeats are dropped. */
+export function firmSameAs(settings: FirmSettings): string[] {
+  return uniqueUrls([
+    settings.yelp_url,
+    settings.super_lawyers_url,
+    ...FIRM_PROFILES.firm,
+  ]);
+}
+
+/** Build the attorney-level sameAs array used in the sitewide Person
+ *  JSON-LD: the attorney's own public profiles (State Bar, Super Lawyers,
+ *  Justia, Avvo, LinkedIn). The firm's Super Lawyers page belongs to the
+ *  firm node, not here. */
+export function attorneySameAs(): string[] {
+  return uniqueUrls([...FIRM_PROFILES.attorney]);
 }
 
 /** Resolved homepage FAQ list — DB content when populated, in-code
