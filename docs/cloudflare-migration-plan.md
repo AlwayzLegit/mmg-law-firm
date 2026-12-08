@@ -211,7 +211,7 @@ zone `mmg-lawfirm.com` id `b3dea43809a3d1e1eeefb70df4e433af`, Free plan):
       2026-10-24 (owner clicked Create on a pre-filled form), stored as
       `CLOUDFLARE_API_TOKEN`. Scopes, for a future rotation (dash → My
       Profile → API Tokens → Create Token → Custom):
-      Account `Jetnine.inc@gmail.com's Account`: Workers Scripts **Edit**,
+      Account (the firm's Cloudflare account): Workers Scripts **Edit**,
       Workers R2 Storage **Edit**, Workers KV Storage **Edit**, Queues
       **Edit**, Workers Observability **Edit**, Workers Tail **Read**,
       Account Settings **Read**, Images **Edit**. Zone `mmg-lawfirm.com`
