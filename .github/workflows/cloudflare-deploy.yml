@@ -89,6 +89,7 @@ on:
       - "scripts/deploy/**"
       # Its test is run by node --test only, never by the deploy.
       - "!scripts/deploy/staging-isolation.test.mjs"
+      - "!scripts/deploy/providers.test.mjs"
       # Put back: everything under src is shipped (next.config.ts makes .md and
       # .mdx files pages). Tests are skipped again right below.
       - "src/**"

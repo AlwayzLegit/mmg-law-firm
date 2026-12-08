@@ -824,8 +824,9 @@ loads:
   type. The `media` bucket's keys are kept as they are, any other bucket's keys get
   its name as a prefix (the rule of `r2Key` in `src/lib/storage/provider.ts`, OPS-465).
 
-**Staging only.** The database and bucket names are constants in the script; any
-other `COPY_TARGET` ends with `refused: staging only`. The workflow runs from main
+**Targets.** The database and bucket names are constants in the script (`TARGETS`):
+`staging` (masked, MMG-M5), `production` (OPS-367, see "Production cutover") and
+`local-fixture` (CI). Any other `COPY_TARGET` ends with `refused: unknown target`. The workflow runs from main
 only, has no pull request trigger, and holds only `CLOUDFLARE_API_TOKEN` and
 `CLOUDFLARE_ACCOUNT_ID`, no Supabase key.
 
@@ -889,7 +890,9 @@ admin. Production is not touched: it keeps Supabase until the cutover (OPS-367).
   plus `BUILD_D1_ACCOUNT_ID`, `BUILD_D1_API_TOKEN`, `BUILD_D1_DATABASE_ID`
   and `BUILD_D1_DATABASE_NAME`, only when the target is staging (production gets empty
   strings). The account id and token are the job's own `CLOUDFLARE_*` secrets: no new
-  key. The step "Guard" refuses a production run whose provider variables are not empty.
+  key. Since OPS-367 these values come from the step "Providers"
+  (`scripts/deploy/providers.mjs`), which reads them from `wrangler.jsonc` for the target;
+  see "Production cutover (OPS-367)".
 - `GET /api/health` gains a ninth key, `db`, `"d1"` or `"supabase"`: one word, no data.
   It is the only way to tell from outside which database an environment reads.
 
@@ -908,8 +911,8 @@ before.
 `0002_auth.sql` were applied by hand, so wrangler's `d1_migrations` table is empty and an
 apply would run them again. The staging copy (OPS-466) loads the data. The admin users
 get new invites after the flip (the export has no password hashes). The Worker's 5xx
-counter (`cloudflare/worker.ts`) still writes through Supabase REST and moves with the
-cutover (OPS-367).
+counter (`cloudflare/worker.ts`) writes to the `DB` binding when `DATA_PROVIDER=d1`
+(OPS-367), and through Supabase REST otherwise.
 
 **Order of events.** Run the staging copy first (`dry_run` false, it must print `copy
 complete`), then start "Cloudflare deploy" with target `staging` on this branch.
@@ -1022,3 +1025,53 @@ branches can be deployed to staging by hand again.
 
 **Tests.** `node --test scripts/deploy/staging-isolation.test.mjs` (also a step of
 "Deploy skip check").
+
+## Production cutover (OPS-367)
+
+Production moves from Supabase to its own D1 database `mmg-law-production` and media
+bucket `mmg-law-media` (both created Dec 8, 2026, empty), with Better Auth for the admin,
+exactly as staging did in OPS-467. Supabase is not changed or deleted: it stays as it is
+for 30 quiet days after the switch.
+
+**The tools (merged before the window, they change nothing live).**
+
+- `scripts/staging-copy/copy.mjs` takes `COPY_TARGET=production` (nothing masked) and
+  `COPY_MODE=full|delta`. On a production write run an empty database first gets
+  `migrations/d1/*.sql` (every statement `IF NOT EXISTS`). `full` is refused once the
+  production database holds a key the export lacks (the site has written to it).
+  `delta` inserts only the rows D1 lacks (`ON CONFLICT DO NOTHING`) and checks that
+  every export key is in D1. The workflow runs a production write only in the job
+  "Production copy", behind the `cloudflare-production` environment: the owner approves
+  it like a production deploy. Dry runs read only and need no approval.
+- `.github/workflows/cloudflare-deploy-target.yml`, step "Providers"
+  (`scripts/deploy/providers.mjs`): the build's `DATA_PROVIDER`, `STORAGE_PROVIDER` and
+  `BUILD_D1_*` come from `wrangler.jsonc` for the target (env.staging, or the top level
+  for production). It refuses a switch without its binding, `better-auth` without `d1`,
+  and production bound to staging's database or bucket.
+- Step "Sign-in secret": when the target uses Better Auth and its Worker has no
+  `BETTER_AUTH_SECRET`, the runner makes one (48 random bytes) and puts it on the Worker
+  before the deploy. No person and no log sees it; an existing one is kept.
+- `cloudflare/worker.ts`: the 5xx counter writes to D1 when `DATA_PROVIDER=d1`.
+
+**The switch** is one pull request that gives the top level of `wrangler.jsonc` the D1
+binding `DB` (`mmg-law-production`), the R2 binding `MEDIA` (`mmg-law-media`) and the
+variables `DATA_PROVIDER=d1`, `AUTH_PROVIDER=better-auth`, `STORAGE_PROVIDER=r2`, and
+updates `src/lib/db/stagingConfig.test.ts`.
+
+**The window** (late night Pacific, low traffic):
+
+1. "Supabase safety export", hand run, `force` yes: a fresh export.
+2. "Staging copy (MMG Law)", target `production`, mode `full`, `dry_run` true, then
+   false (owner approves): must print `copy complete`.
+3. Merge the switch; the push deploys staging, then production after the owner's approval.
+4. Checks: `/api/health` answers `"db":"d1"`; `/api/auth/ba/ok` answers 200; a `/media/`
+   image answers 200 `image/*`; a TEST enquiry reaches the Leads board and the firm's inbox.
+5. "Supabase safety export" again, then the copy with mode `delta` (dry run, then write):
+   any enquiry Supabase took between step 1 and the switch lands in D1.
+6. The admins get new invites (the export has no password hashes).
+
+**Way back.** Revert the switch and deploy: production reads Supabase again. Rows the
+site wrote to D1 after the switch (leads, notes) are copied back to Supabase by hand
+before the revert deploy, so nothing is lost. D1 Time Travel keeps 30 days of the
+production database.
+

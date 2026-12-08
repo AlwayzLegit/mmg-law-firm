@@ -1,23 +1,42 @@
 name: Staging copy (MMG Law)
 
-# Loads the Supabase safety export into MMG Law's STAGING D1 database (mmg-law-staging) and STAGING media bucket
-# (mmg-law-media-staging) (OPS-466, part 4B of OPS-366, part of OPS-353, the move off Supabase).
+# Loads the Supabase safety export into one of MMG Law's D1 databases and media buckets: staging
+# (mmg-law-staging, mmg-law-media-staging; OPS-466, part 4B of OPS-366) or production (mmg-law-production,
+# mmg-law-media; OPS-367, the live cutover). Part of OPS-353, the move off Supabase.
 #
 # By hand only: Actions, Staging copy (MMG Law), Run workflow, from main. dry_run is true by default and writes
-# nothing; start with it, then run again with dry_run false. A second run gives the same result (upserts).
+# nothing; start with it, then run again with dry_run false. A second full run gives the same result (upserts).
+#
+#   target      staging (people's details masked, MMG-M5) or production (as they are)
+#   mode        full (every row, keys must match the export) or delta (after the switch: only rows D1 lacks,
+#               nothing the site wrote is changed). A production full run is refused once the site has written.
+#   dry_run     true reads and checks and writes nothing; false writes
+#
+# A production write runs in the job "Production copy", behind the cloudflare-production environment, so it
+# waits for the owner's approval like a production deploy. Dry runs read only and need no approval.
 #
 # It reads the complete export in the private R2 bucket mmg-law-supabase-export (OPS-430), never Supabase, so it holds
-# no Supabase key. The target is fixed in scripts/staging-copy/copy.mjs: staging only, any other target is refused.
+# no Supabase key. The databases and buckets are fixed in scripts/staging-copy/copy.mjs; any other target is refused.
 # The log is public (the repo is public): table names, counts, yes or no, never a row value, email or file name.
 #
 # No pull_request, push or schedule trigger, so no pull request run holds a secret.
-# Details and what it prints: DEPLOY.md "Staging copy (OPS-466)".
+# Details and what it prints: DEPLOY.md "Staging copy (OPS-466)" and "Production cutover (OPS-367)".
 
 on:
   workflow_dispatch:
     inputs:
+      target:
+        description: "staging or production"
+        type: choice
+        options: ["staging", "production"]
+        default: "staging"
+      mode:
+        description: "full = every row (before the switch); delta = only rows D1 lacks (after the switch)"
+        type: choice
+        options: ["full", "delta"]
+        default: "full"
       dry_run:
-        description: "true = read, check and print the plan, write nothing; false = load staging D1 and the staging bucket"
+        description: "true = read, check and print the plan, write nothing; false = load D1 and the bucket"
         type: choice
         options: ["true", "false"]
         default: "true"
@@ -31,8 +50,10 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Staging, and every dry run (a dry run reads only).
   copy:
     name: Staging copy
+    if: ${{ github.event.inputs.target == 'staging' || github.event.inputs.dry_run == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -41,7 +62,7 @@ jobs:
           REF: ${{ github.ref }}
         run: |
           if [ "$REF" != "refs/heads/main" ]; then
-            echo "refused: the staging copy runs only from main"
+            echo "refused: the copy runs only from main"
             exit 1
           fi
 
@@ -67,7 +88,52 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           WRANGLER_SEND_METRICS: "false"
-          COPY_TARGET: staging
-          # The input goes through the environment, never the command line.
+          # The inputs go through the environment, never the command line.
+          COPY_TARGET: ${{ github.event.inputs.target }}
+          COPY_MODE: ${{ github.event.inputs.mode }}
           DRY_RUN: ${{ github.event.inputs.dry_run }}
+        run: node scripts/staging-copy/copy.mjs
+
+  # A production write: waits for the owner's approval (environment cloudflare-production).
+  copy-production:
+    name: Production copy
+    if: ${{ github.event.inputs.target == 'production' && github.event.inputs.dry_run == 'false' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    environment: cloudflare-production
+    steps:
+      - name: Runs only from main
+        env:
+          REF: ${{ github.ref }}
+        run: |
+          if [ "$REF" != "refs/heads/main" ]; then
+            echo "refused: the copy runs only from main"
+            exit 1
+          fi
+
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      - name: Copy tests
+        run: node --test scripts/staging-copy/copy.test.mjs
+
+      - name: Copy
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          WRANGLER_SEND_METRICS: "false"
+          COPY_TARGET: production
+          COPY_MODE: ${{ github.event.inputs.mode }}
+          DRY_RUN: "false"
         run: node scripts/staging-copy/copy.mjs

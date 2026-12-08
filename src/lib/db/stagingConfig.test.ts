@@ -60,31 +60,31 @@ describe("wrangler.jsonc, staging and production (OPS-467)", () => {
     }
   });
 
-  it("the deploy workflow gives the build the staging database only, and refuses it for production", () => {
+  it("the deploy workflow takes the build's providers from wrangler.jsonc, per target (OPS-367)", () => {
     const yml = readFileSync(
       ".github/workflows/cloudflare-deploy-target.yml",
       "utf8",
     );
-    // Staging side of each expression carries the value; production gets ''.
-    for (const key of [
-      "DATA_PROVIDER",
-      "STORAGE_PROVIDER",
-      "BUILD_D1_ACCOUNT_ID",
-      "BUILD_D1_API_TOKEN",
-      "BUILD_D1_DATABASE_ID",
-      "BUILD_D1_DATABASE_NAME",
+    expect(yml).toContain("run: node scripts/deploy/providers.mjs");
+    for (const [key, output] of [
+      ["DATA_PROVIDER", "data"],
+      ["STORAGE_PROVIDER", "storage"],
+      ["BUILD_D1_DATABASE_ID", "d1_id"],
+      ["BUILD_D1_DATABASE_NAME", "d1_name"],
     ]) {
+      expect(yml).toContain(`${key}: \${{ steps.providers.outputs.${output} }}`);
+    }
+    // The Cloudflare secrets reach the build only for a target on D1.
+    for (const key of ["BUILD_D1_ACCOUNT_ID", "BUILD_D1_API_TOKEN"]) {
       expect(yml).toMatch(
-        new RegExp(`${key}: \\$\\{\\{ inputs\\.target == 'staging' && `),
+        new RegExp(`${key}: \\$\\{\\{ steps\\.providers\\.outputs\\.data == 'd1' && `),
       );
     }
+    // No database id is written into the workflow by hand any more.
+    expect(yml).not.toContain("ff1cc3aa-4c6e-44b2-9a8a-3a1adb7d78ef");
     // AUTH_PROVIDER is read per request, so the build must not get it: with it set the
     // prerender of an admin page asks for a DB binding a build does not have
     // (staging run 47749088106).
     expect(yml).not.toMatch(/^\s+AUTH_PROVIDER:/m);
-    expect(yml).toContain("ff1cc3aa-4c6e-44b2-9a8a-3a1adb7d78ef");
-    expect(yml).toContain(
-      "production must not set DATA_PROVIDER or STORAGE_PROVIDER",
-    );
   });
 });
