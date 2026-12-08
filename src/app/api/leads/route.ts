@@ -4,6 +4,7 @@ import { runAfterResponse } from "@/lib/after-response";
 import { FIRM, FIRM_FULL_ADDRESS } from "@/lib/constants";
 import { withDeadline } from "@/lib/deadline";
 import { sendEmail } from "@/lib/email/resend";
+import { sendWithRetry } from "@/lib/email/retry";
 import { env } from "@/lib/env";
 import { consentTextFor } from "@/lib/i18n";
 import { LOCALE_LEAD_TAG, LOCALE_NAMES, type Locale } from "@/lib/i18n/config";
@@ -442,8 +443,9 @@ export async function POST(request: NextRequest) {
       const replyTo = parsed.data.email ?? undefined;
       const smsBody = `New lead: ${parsed.data.full_name} — ${parsed.data.phone}`;
       runAfterResponse("leads-notify", async () => {
+        // MMG-M9: the email is tried up to three times (src/lib/email/retry.ts).
         const [email, sms] = await Promise.allSettled([
-          sendEmail({ to: notifyTo, subject, html, replyTo }),
+          sendWithRetry(() => sendEmail({ to: notifyTo, subject, html, replyTo })),
           sendSms({ to: FIRM.phoneTel, body: smsBody }),
         ]);
         if (email.status === "rejected" || !email.value.ok) {
