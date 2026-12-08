@@ -177,6 +177,54 @@ export function upsertStatement(table, row, info = D1_SCHEMA[table], generated =
   return sql;
 }
 
+// ---- masking (audit MMG-M5) -------------------------------------------------------------------------------------
+
+/**
+ * Staging needs the shape of real data, not real people. Staging gets deploys of code before review, so the people
+ * who wrote to the firm are masked on the way in: names, phones, emails, the incident text, the intake answers, the
+ * consent IP and the user agent of every lead, the body of every note and message, and the IP and lead diffs of the
+ * audit log. A masked value keeps its NULL or not NULL, its type and the CHECK rules, and is derived from the row's
+ * primary key, so the same row gets the same masked value on every run. Ids, statuses, dates, practice areas and
+ * every content table are copied as they are. Phones use the 555-01xx range kept for fiction, emails .invalid, IPs
+ * 192.0.2.0/24 (TEST-NET-1).
+ */
+export const MASKED_TABLES = ["leads", "lead_notes", "lead_messages", "audit_log"];
+const LEAD_ENTITIES = new Set(["lead", "leads", "lead_notes", "lead_messages"]);
+
+const tag = (row, table) => sha256(`${table}:${String(row?.id ?? "")}`).slice(0, 8);
+const keep = (v, masked) => (v === null || v === undefined ? v : masked);
+
+export function maskRow(table, row) {
+  if (!MASKED_TABLES.includes(table) || !row || typeof row !== "object") return row;
+  const h = tag(row, table);
+  const n = parseInt(h.slice(0, 4), 16);
+  const out = { ...row };
+  const set = (col, masked) => {
+    if (col in out) out[col] = keep(out[col], masked);
+  };
+  if (table === "leads") {
+    set("full_name", `Test Lead ${h.slice(0, 6)}`);
+    set("email", `lead-${h}@example.invalid`);
+    set("phone", `+1818555${String(100 + (n % 100)).padStart(4, "0")}`);
+    set("description", "Masked for staging.");
+    set("consent_ip", "192.0.2.1");
+    set("user_agent", "masked");
+    set("referrer", "https://example.invalid/");
+    set("gclid", "masked");
+    set("rejection_reason", "Masked for staging.");
+    set("intake", {});
+  } else if (table === "lead_notes") {
+    set("body", "Masked note.");
+  } else if (table === "lead_messages") {
+    set("body", "Masked message.");
+    set("subject", "Masked subject");
+  } else if (table === "audit_log") {
+    set("ip", "192.0.2.1");
+    if (LEAD_ENTITIES.has(String(out.entity))) set("diff", null);
+  }
+  return out;
+}
+
 /** Tables in the order their foreign keys need: a parent before its children. A self reference is ignored. */
 export function loadOrder(names, schema = D1_SCHEMA) {
   const left = new Set(names);
@@ -454,7 +502,10 @@ export async function run({ dryRun, target, deps }) {
     log(`table ${it.name}: export ${rows.length}`);
   }
   const statements = [];
-  for (const t of names) for (const row of data.get(t)) statements.push({ table: t, sql: upsertStatement(t, row) });
+  // MMG-M5: people's details are masked before they become statements (maskRow). The keys stay, so verify still holds.
+  for (const t of names) for (const row of data.get(t)) statements.push({ table: t, sql: upsertStatement(t, maskRow(t, row)) });
+  const masked = names.filter((t) => MASKED_TABLES.includes(t) && data.get(t).length);
+  if (masked.length) log(`masked for staging: ${masked.map((t) => `${t} ${data.get(t).length}`).join(", ")}`);
   // OPS-554: a generated column is left to D1. Names only, no value.
   for (const t of names) {
     const left = (GENERATED_COLUMNS[t] ?? []).filter((c) => data.get(t).some((r) => c in r));
