@@ -283,7 +283,7 @@ export default async function CityPracticePage({ params }: Props) {
           <div>
             <section>
               <h2 className="font-display text-2xl font-medium tracking-tight md:text-3xl">
-                {row.practice_area_name} matters in {row.city_name}
+                {row.practice_area_name} in {row.city_name}
               </h2>
               {/* Rendered as Markdown so deepened pages can use H2/H3 section
                   headings and lists. Plain-paragraph rows (the default local
@@ -314,8 +314,7 @@ export default async function CityPracticePage({ params }: Props) {
 
             <AttorneyHelpSection
               practiceLabel={
-                area?.name.toLowerCase() ??
-                row.practice_area_name.toLowerCase()
+                area?.nounPlural ?? row.practice_area_name.toLowerCase()
               }
               body={getAttorneyHelp(
                 row.practice_area_slug,
