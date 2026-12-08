@@ -3,7 +3,7 @@ import { NextResponse } from "next/server";
 import { publicHealth } from "@/lib/health";
 import { cachedHealth } from "@/lib/health-cache";
 import { getHeldBucket } from "@/lib/leads/held-bucket";
-import { countHeldLeads } from "@/lib/leads/held-count";
+import { readHeldLeads } from "@/lib/leads/held-count";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -18,7 +18,10 @@ export const dynamic = "force-dynamic";
  *
  * `heldLeads` (OPS-399) is the number of enquiries the front Worker is holding
  * for replay, or null when it cannot be counted. A number only; it never
- * changes `ok`, `failing` or the status code.
+ * changes `ok`, `failing` or the status code. `heldLeadsStale` (audit MMG-L1)
+ * is how many of them were held more than two hours ago, so the monitor can
+ * raise an alarm before the 7 day lifecycle rule deletes them; also a number
+ * or null that never changes `ok`.
  *
  * The body is built at most once every 15 seconds per isolate (audit MMG-M7,
  * src/lib/health-cache.ts), so a loop of requests cannot turn into a loop of
@@ -26,11 +29,11 @@ export const dynamic = "force-dynamic";
  */
 export async function GET() {
   const body = await cachedHealth(async () => {
-    const [health, heldLeads] = await Promise.all([
+    const [health, held] = await Promise.all([
       publicHealth(),
-      getHeldBucket().then(countHeldLeads),
+      getHeldBucket().then((bucket) => readHeldLeads(bucket)),
     ]);
-    return { ...health, heldLeads };
+    return { ...health, heldLeads: held.count, heldLeadsStale: held.stale };
   });
   return NextResponse.json(body, {
     status: body.ok ? 200 : 503,

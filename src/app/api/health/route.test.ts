@@ -36,9 +36,10 @@ import * as routeModule from "./route";
 import { DATABASE_TIMEOUT_MS, classifyDatabaseFailure } from "@/lib/health";
 
 const { GET } = routeModule;
-// Ten keys since OPS-467: the five of OPS-27, two server-error counts (OPS-21),
-// the leads block (OPS-372), the number of held enquiries (OPS-399) and the
-// database in use (db, OPS-467).
+// Eleven keys since MMG-L1: the five of OPS-27, two server-error counts (OPS-21),
+// the leads block (OPS-372), the number of held enquiries (OPS-399), the
+// database in use (db, OPS-467) and the number of held enquiries older than
+// two hours (heldLeadsStale, MMG-L1).
 const HEALTHY_KEYS = [
   "db",
   "env",
@@ -46,13 +47,14 @@ const HEALTHY_KEYS = [
   "errors3h",
   "failing",
   "heldLeads",
+  "heldLeadsStale",
   "leads",
   "ok",
   "status",
   "timestamp",
 ];
 
-// Eleven keys while the database check fails (OPS-348): the ten and databaseFailure.
+// Twelve keys while the database check fails (OPS-348): the eleven and databaseFailure.
 const FAILING_KEYS = [...HEALTHY_KEYS, "databaseFailure"].sort();
 
 describe("GET /api/health", () => {
@@ -83,7 +85,7 @@ describe("GET /api/health", () => {
   });
   afterEach(() => vi.restoreAllMocks());
 
-  it("answers 200 healthy with only the ten keys, and reads one published row", async () => {
+  it("answers 200 healthy with only the eleven keys, and reads one published row", async () => {
     const res = await GET();
     const body = await res.json();
     expect(res.status).toBe(200);
@@ -162,9 +164,31 @@ describe("GET /api/health", () => {
     expect(JSON.stringify(body)).not.toContain("held-leads/");
   });
 
+  it("counts held enquiries older than two hours as heldLeadsStale, and never lets it change ok (MMG-L1)", async () => {
+    const now = Date.now();
+    mocks.heldBucket.mockResolvedValue({
+      list: async () => ({
+        objects: [
+          { key: "held-leads/d/old.json", uploaded: new Date(now - 3 * 3600_000) },
+          { key: "held-leads/d/new.json", uploaded: new Date(now - 60_000) },
+          { key: "held-leads/selftest/old.json", uploaded: new Date(now - 9 * 3600_000) },
+        ],
+        truncated: false,
+      }),
+    });
+    const res = await GET();
+    const body = await res.json();
+    expect(res.status).toBe(200);
+    expect(body.ok).toBe(true);
+    expect(body.heldLeads).toBe(2);
+    expect(body.heldLeadsStale).toBe(1);
+  });
+
   it("answers heldLeads null when there is no bucket or the list throws, and stays healthy", async () => {
     mocks.heldBucket.mockResolvedValue(null);
-    expect((await (await GET()).json()).heldLeads).toBeNull();
+    const none = await (await GET()).json();
+    expect(none.heldLeads).toBeNull();
+    expect(none.heldLeadsStale).toBeNull();
     mocks.heldBucket.mockResolvedValue({
       list: async () => {
         throw new Error("r2 down");
