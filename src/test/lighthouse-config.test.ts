@@ -22,12 +22,31 @@ describe.each(["mobile", "desktop"])("%s Lighthouse coverage", (formFactor) => {
     expect(new Set(urls).size).toBe(urls.length);
   });
 
-  it("preserves the existing score budgets and warning policy", () => {
-    expect(readConfig(formFactor).ci.assert.assertions).toEqual({
+  it("preserves the existing score budgets and warning policy on every page", () => {
+    const [all] = readConfig(formFactor).ci.assert.assertMatrix;
+    expect(all.matchingUrlPattern).toBe(".*");
+    expect(all.assertions).toEqual({
       "categories:performance": ["warn", { minScore: 0.9 }],
       "categories:accessibility": ["warn", { minScore: 0.95 }],
       "categories:best-practices": ["warn", { minScore: 0.95 }],
       "categories:seo": ["warn", { minScore: 1 }],
+    });
+  });
+
+  // MMG-M13: home, contact and car accidents fail the job below the spec's targets.
+  it("fails the money pages below the performance and accessibility targets", () => {
+    const matrix = readConfig(formFactor).ci.assert.assertMatrix;
+    expect(matrix).toHaveLength(2);
+    const money = new RegExp(matrix[1].matchingUrlPattern);
+    for (const path of ["/", "/contact", "/practice-areas/car-accidents"]) {
+      expect(money.test(`http://localhost:3000${path}`)).toBe(true);
+    }
+    for (const path of ["/practice-areas", "/practice-areas/truck-accidents", "/locations"]) {
+      expect(money.test(`http://localhost:3000${path}`)).toBe(false);
+    }
+    expect(matrix[1].assertions).toEqual({
+      "categories:performance": ["error", { minScore: 0.9 }],
+      "categories:accessibility": ["error", { minScore: 0.95 }],
     });
   });
 });

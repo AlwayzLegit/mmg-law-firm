@@ -147,15 +147,17 @@ describe("rate limit RPC deadline (OPS-347)", () => {
   });
 
   it("skips the RPC for 30 seconds after one timed out, then asks again (MMG-M8)", async () => {
+    // Its own key: the tests above fill the in-memory bucket for IP_KEY.
+    const key = "leads:198.51.100.9"; // a documentation address (RFC 5737)
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     rpcResults.push(() => new Promise(() => {}));
-    const first = checkRateLimit(IP_KEY, 5);
+    const first = checkRateLimit(key, 5);
     await vi.advanceTimersByTimeAsync(3000);
     expect(await first).toEqual({ allowed: true });
     vi.useRealTimers();
     warn.mockClear();
     // No fake reply is queued: a call to the RPC would log "exception".
-    expect(await checkRateLimit(IP_KEY, 5)).toEqual({ allowed: true });
+    expect(await checkRateLimit(key, 5)).toEqual({ allowed: true });
     expect(logged()).toBe("");
     const now = Date.now();
     const clock = vi.spyOn(Date, "now").mockReturnValue(now + RPC_PAUSE_MS + 1);
@@ -164,7 +166,7 @@ describe("rate limit RPC deadline (OPS-347)", () => {
         data: { count: 1, window_started_at: new Date(now).toISOString() },
         error: null,
       }));
-      expect(await checkRateLimit(IP_KEY, 5)).toEqual({ allowed: true });
+      expect(await checkRateLimit(key, 5)).toEqual({ allowed: true });
       expect(rpcResults).toHaveLength(0);
     } finally {
       clock.mockRestore();
