@@ -62,6 +62,17 @@ function leadRowsHtml(
   `;
 }
 
+// MMG-M8: attempts of any kind, and checked enquiries, per address and hour.
+const ATTEMPTS_PER_HOUR = 20;
+const ENQUIRIES_PER_HOUR = 5;
+
+function rateLimited(retryAfterSeconds: number) {
+  return NextResponse.json(
+    { ok: false, error: "rate-limited", retryAfterSeconds },
+    { status: 429, headers: { "retry-after": String(retryAfterSeconds) } },
+  );
+}
+
 export async function POST(request: NextRequest) {
   const ip = parseClientIp(
     request.headers.get("x-forwarded-for"),
@@ -71,20 +82,13 @@ export async function POST(request: NextRequest) {
   );
   const userAgent = request.headers.get("user-agent") ?? undefined;
 
-  const limit = await checkRateLimit(`leads:${ip}`, 5);
-  if (!limit.allowed) {
-    return NextResponse.json(
-      {
-        ok: false,
-        error: "rate-limited",
-        retryAfterSeconds: limit.retryAfterSeconds,
-      },
-      {
-        status: 429,
-        headers: { "retry-after": String(limit.retryAfterSeconds) },
-      },
-    );
-  }
+  // MMG-M8: two counters per address and hour. Every request counts toward a
+  // wide limit of attempts, so a script still meets a wall before any parsing.
+  // Only a request that passed validation and Turnstile counts toward the
+  // limit of 5 enquiries, so a visitor who fixes a typo, or several people
+  // behind one office or carrier address, are not locked out by failed tries.
+  const attempts = await checkRateLimit(`leads-attempt:${ip}`, ATTEMPTS_PER_HOUR);
+  if (!attempts.allowed) return rateLimited(attempts.retryAfterSeconds);
 
   let body: unknown;
   try {
@@ -121,6 +125,9 @@ export async function POST(request: NextRequest) {
       { status: 400 },
     );
   }
+
+  const limit = await checkRateLimit(`leads:${ip}`, ENQUIRIES_PER_HOUR);
+  if (!limit.allowed) return rateLimited(limit.retryAfterSeconds);
 
   // MMG-9: with no data store this enquiry cannot be kept. Answer the same 500 as a failed
   // insert so the front Worker holds it (src/lib/cloudflare/lead-hold.ts) and the visitor is

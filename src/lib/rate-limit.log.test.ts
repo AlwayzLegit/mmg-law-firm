@@ -21,7 +21,12 @@ vi.mock("@/lib/supabase/admin", () => ({
   }),
 }));
 
-import { checkRateLimit, rateLimitScope } from "./rate-limit";
+import {
+  RPC_PAUSE_MS,
+  checkRateLimit,
+  rateLimitScope,
+  resetRateLimitPause,
+} from "./rate-limit";
 
 const IP_KEY = "leads:203.0.113.7"; // a documentation address (RFC 5737)
 const EMAIL_KEY = "pw-reset:someone@example.com";
@@ -30,6 +35,7 @@ let warn: ReturnType<typeof vi.spyOn>;
 
 beforeEach(() => {
   rpcResults.length = 0;
+  resetRateLimitPause();
   warn = vi.spyOn(console, "warn").mockImplementation(() => {});
 });
 
@@ -138,5 +144,30 @@ describe("rate limit RPC deadline (OPS-347)", () => {
     const text = logged();
     expect(text).toContain("RPC timed out for scope=leads");
     expect(text).not.toContain("203.0.113.7");
+  });
+
+  it("skips the RPC for 30 seconds after one timed out, then asks again (MMG-M8)", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    rpcResults.push(() => new Promise(() => {}));
+    const first = checkRateLimit(IP_KEY, 5);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(await first).toEqual({ allowed: true });
+    vi.useRealTimers();
+    warn.mockClear();
+    // No fake reply is queued: a call to the RPC would log "exception".
+    expect(await checkRateLimit(IP_KEY, 5)).toEqual({ allowed: true });
+    expect(logged()).toBe("");
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now + RPC_PAUSE_MS + 1);
+    try {
+      rpcResults.push(async () => ({
+        data: { count: 1, window_started_at: new Date(now).toISOString() },
+        error: null,
+      }));
+      expect(await checkRateLimit(IP_KEY, 5)).toEqual({ allowed: true });
+      expect(rpcResults).toHaveLength(0);
+    } finally {
+      clock.mockRestore();
+    }
   });
 });

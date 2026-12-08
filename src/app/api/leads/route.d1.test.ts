@@ -131,8 +131,11 @@ describe("lead route in D1 mode with no Supabase variables (MMG-9)", () => {
       ),
     );
 
+    // MMG-M8: an attempt counter before parsing, the enquiry counter after the checks.
     expect(mocks.limit.mock.calls.map((c) => c[0])).toEqual([
+      "leads-attempt:203.0.113.7",
       "leads:203.0.113.7",
+      "leads-attempt:198.51.100.20",
       "leads:198.51.100.20",
     ]);
     const ips = raw
