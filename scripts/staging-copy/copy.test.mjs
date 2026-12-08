@@ -680,7 +680,7 @@ const LEAD = {
 }; // prettier-ignore
 
 test("maskRow replaces people's details, keeps ids, NULLs and content tables as they are", () => {
-  assert.deepEqual(MASKED_TABLES, ["leads", "lead_notes", "lead_messages", "audit_log"]);
+  assert.deepEqual(MASKED_TABLES, ["leads", "lead_notes", "lead_messages", "tasks", "audit_log"]);
   const m = maskRow("leads", LEAD);
   assert.equal(m.id, "l-1");
   assert.equal(m.status, "new");
@@ -703,6 +703,11 @@ test("maskRow replaces people's details, keeps ids, NULLs and content tables as 
   const audit = maskRow("audit_log", { id: "a", entity: "leads", action: "update", diff: { full_name: "Real Person" }, ip: "203.0.113.9" });
   assert.equal(audit.diff, null);
   assert.equal(audit.ip, "192.0.2.1");
+  const task = maskRow("tasks", { id: "t", lead_id: "l-1", title: "Call Real Person about the crash", done: 0 });
+  assert.equal(task.title, "Masked task.");
+  assert.equal(task.lead_id, "l-1");
+  const taskAudit = maskRow("audit_log", { id: "t2", entity: "tasks", action: "create", diff: { title: "Call Real Person" }, ip: null });
+  assert.equal(taskAudit.diff, null);
   const content = maskRow("audit_log", { id: "b", entity: "blog_posts", action: "update", diff: { title: "T" }, ip: null });
   assert.deepEqual(content.diff, { title: "T" });
   assert.equal(content.ip, null);

@@ -188,8 +188,9 @@ export function upsertStatement(table, row, info = D1_SCHEMA[table], generated =
  * every content table are copied as they are. Phones use the 555-01xx range kept for fiction, emails .invalid, IPs
  * 192.0.2.0/24 (TEST-NET-1).
  */
-export const MASKED_TABLES = ["leads", "lead_notes", "lead_messages", "audit_log"];
-const LEAD_ENTITIES = new Set(["lead", "leads", "lead_notes", "lead_messages"]);
+export const MASKED_TABLES = ["leads", "lead_notes", "lead_messages", "tasks", "audit_log"];
+// A task title is free text an admin types and can name a client, so tasks count as lead data.
+const LEAD_ENTITIES = new Set(["lead", "leads", "lead_notes", "lead_messages", "tasks"]);
 
 const tag = (row, table) => sha256(`${table}:${String(row?.id ?? "")}`).slice(0, 8);
 const keep = (v, masked) => (v === null || v === undefined ? v : masked);
@@ -218,6 +219,8 @@ export function maskRow(table, row) {
   } else if (table === "lead_messages") {
     set("body", "Masked message.");
     set("subject", "Masked subject");
+  } else if (table === "tasks") {
+    set("title", "Masked task.");
   } else if (table === "audit_log") {
     set("ip", "192.0.2.1");
     if (LEAD_ENTITIES.has(String(out.entity))) set("diff", null);
