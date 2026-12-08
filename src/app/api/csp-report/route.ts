@@ -1,6 +1,12 @@
 import { NextResponse, type NextRequest } from "next/server";
 import * as Sentry from "@sentry/nextjs";
 
+import {
+  MAX_VIOLATIONS_PER_REPORT,
+  readCappedReport,
+  takeForwardBudget,
+} from "@/lib/monitoring/csp-report";
+
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
@@ -15,6 +21,10 @@ export const dynamic = "force-dynamic";
  * We extract the useful fields and forward to Sentry as a low-noise message.
  * Reports caused by browser extensions (chrome-extension:// etc.) are
  * dropped — they're not our bug and would otherwise flood the inbox.
+ *
+ * Limits (audit MMG-L4, src/lib/monitoring/csp-report.ts): a body over 8 KB is
+ * dropped, at most 5 violations of one body and 20 a minute per isolate are
+ * forwarded, so nobody can spend the Sentry quota with a loop.
  */
 type CspBody = {
   documentURL?: string;
@@ -36,7 +46,9 @@ function isExtensionNoise(blocked: string | undefined): boolean {
 export async function POST(request: NextRequest) {
   let payload: unknown;
   try {
-    payload = await request.json();
+    const text = await readCappedReport(request);
+    if (text === null) return new NextResponse(null, { status: 204 });
+    payload = JSON.parse(text);
   } catch {
     return new NextResponse(null, { status: 204 });
   }
@@ -53,9 +65,10 @@ export async function POST(request: NextRequest) {
     if (legacy) bodies.push(legacy);
   }
 
-  for (const b of bodies) {
+  for (const b of bodies.slice(0, MAX_VIOLATIONS_PER_REPORT)) {
     const blocked = b.blockedURL ?? b["blocked-uri"];
     if (isExtensionNoise(blocked)) continue;
+    if (!takeForwardBudget()) break;
     const directive = b.effectiveDirective ?? b["violated-directive"] ?? "?";
     const docUrl = b.documentURL ?? b.document_uri ?? "?";
     Sentry.captureMessage(`CSP violation: ${directive}`, {
