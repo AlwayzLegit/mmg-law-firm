@@ -129,6 +129,22 @@ describe("lead route in D1 mode with no Supabase variables (MMG-9)", () => {
     expect(count()).toBe(2);
   });
 
+  // MMG-M10: a visitor who fixes what tripped the spam check must reach the firm.
+  it("stores a clean retry of an enquiry that was first flagged as spam", async () => {
+    vi.stubEnv("DATA_PROVIDER", "d1");
+    const raw = new DatabaseSync(":memory:");
+    raw.exec(SCHEMA_SQL);
+    binding = nodeD1(raw);
+
+    await POST(request({ ...fixture, hp_q7: "filled by a bot" }));
+    await POST(request(fixture));
+    const rows = raw
+      .prepare("SELECT status FROM leads ORDER BY status")
+      .all() as { status: string }[];
+    expect(rows.map((r) => r.status)).toEqual(["new", "spam"]);
+    expect(mocks.sendPointer).toHaveBeenCalledTimes(1);
+  });
+
   // MMG-21: the first x-forwarded-for hop is whatever the client typed.
   it("keys the rate limit and stores consent_ip from cf-connecting-ip, not a spoofed x-forwarded-for", async () => {
     vi.stubEnv("DATA_PROVIDER", "d1");

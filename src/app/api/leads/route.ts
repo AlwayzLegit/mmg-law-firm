@@ -69,19 +69,22 @@ const DUPLICATE_WINDOW_MS = 10 * 60 * 1000;
 /**
  * The id of a lead with the same name, phone and description, stored in the
  * last 10 minutes, or null. Best effort: any error, an unknown query method or
- * no answer reads as "none", so the enquiry is stored as usual.
+ * no answer reads as "none", so the enquiry is stored as usual. A clean
+ * enquiry never matches a row stored as spam, so a visitor who fixes what
+ * tripped the spam check reaches the firm as a new lead.
  */
 async function findRecentDuplicate(
   supabase: ReturnType<typeof getServiceSupabase>,
   fullName: string,
   phone: string,
   description: string | null,
+  isSpam: boolean,
 ): Promise<string | null> {
   try {
     const since = new Date(Date.now() - DUPLICATE_WINDOW_MS).toISOString();
     const { data, error } = await supabase
       .from("leads")
-      .select("id, full_name, description")
+      .select("id, full_name, description, status")
       .eq("phone", phone)
       .gte("created_at", since)
       .limit(5);
@@ -90,12 +93,14 @@ async function findRecentDuplicate(
       id?: unknown;
       full_name?: unknown;
       description?: unknown;
+      status?: unknown;
     }[];
     const same = rows.find(
       (r) =>
         typeof r.id === "string" &&
         r.full_name === fullName &&
-        (r.description ?? null) === description,
+        (r.description ?? null) === description &&
+        (isSpam || r.status !== "spam"),
     );
     return same ? (same.id as string) : null;
   } catch {
@@ -251,6 +256,7 @@ export async function POST(request: NextRequest) {
           parsed.data.full_name,
           parsed.data.phone,
           parsed.data.description ?? null,
+          isSpam,
         );
         if (duplicateOf) {
           return { supabase, leadId: duplicateOf, duplicate: true as const };
