@@ -14,6 +14,10 @@ const mocks = vi.hoisted(() => ({
   heldBucket: vi.fn(),
 }));
 vi.mock("@/lib/leads/held-bucket", () => ({ getHeldBucket: mocks.heldBucket }));
+// The 15 second cache (audit MMG-M7) has its own test; here every call builds.
+vi.mock("@/lib/health-cache", () => ({
+  cachedHealth: <T,>(build: () => Promise<T>) => build(),
+}));
 vi.mock("@/lib/supabase/server", () => ({
   isSupabaseConfigured: mocks.configured,
   getStaticSupabase: () => ({ from: mocks.from, rpc: mocks.rpc }),

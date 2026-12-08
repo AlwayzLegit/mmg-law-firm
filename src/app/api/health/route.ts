@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 
 import { publicHealth } from "@/lib/health";
+import { cachedHealth } from "@/lib/health-cache";
 import { getHeldBucket } from "@/lib/leads/held-bucket";
 import { countHeldLeads } from "@/lib/leads/held-count";
 
@@ -18,13 +19,19 @@ export const dynamic = "force-dynamic";
  * `heldLeads` (OPS-399) is the number of enquiries the front Worker is holding
  * for replay, or null when it cannot be counted. A number only; it never
  * changes `ok`, `failing` or the status code.
+ *
+ * The body is built at most once every 15 seconds per isolate (audit MMG-M7,
+ * src/lib/health-cache.ts), so a loop of requests cannot turn into a loop of
+ * database and R2 reads. The answer to the client is still never stored.
  */
 export async function GET() {
-  const [health, heldLeads] = await Promise.all([
-    publicHealth(),
-    getHeldBucket().then(countHeldLeads),
-  ]);
-  const body = { ...health, heldLeads };
+  const body = await cachedHealth(async () => {
+    const [health, heldLeads] = await Promise.all([
+      publicHealth(),
+      getHeldBucket().then(countHeldLeads),
+    ]);
+    return { ...health, heldLeads };
+  });
   return NextResponse.json(body, {
     status: body.ok ? 200 : 503,
     headers: {
