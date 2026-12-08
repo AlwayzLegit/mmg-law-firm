@@ -842,6 +842,25 @@ test("delta inserts only the rows D1 lacks and keeps what the site wrote", async
   assert.equal(t.log.at(-1), "copy complete");
 });
 
+test("delta keeps a file the site replaced and puts only the files the bucket lacks", async () => {
+  const first = fullExport({ leads: [LEAD] });
+  const db = memoryD1();
+  const r2 = new Map();
+  await run({ dryRun: false, target: "production", deps: makeDeps({ root: first.root, db, r2 }).deps });
+  const [replaced, dropped] = [...r2.keys()];
+  // after the switch: an admin replaces one image under the same name; the other is gone from the bucket
+  r2.set(replaced, { body: Buffer.from("replaced on the site"), type: "image/png" });
+  r2.delete(dropped);
+
+  const t = makeDeps({ root: first.root, db, r2 });
+  assert.equal((await run({ dryRun: false, target: "production", mode: "delta", deps: t.deps })).outcome, "complete");
+  assert.equal(r2.get(replaced).body.toString(), "replaced on the site");
+  assert.ok(r2.has(dropped));
+  assert.equal(t.calls.r2Puts, 1);
+  assert.ok(t.log.includes("delta: 1 file(s) put, 1 already in the bucket kept as they are"));
+  assert.ok(t.log.includes("media: export 2, r2 2 (kept 1), in r2 yes"));
+});
+
 test("delta statements never update a row that is there", () => {
   const sql = upsertStatement("counties", { id: "c", slug: "s", name: "n", short_name: "sn" }, undefined, undefined, { insertOnly: true });
   assert.match(sql, /ON CONFLICT \("id"\) DO NOTHING;$/);

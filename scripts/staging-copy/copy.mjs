@@ -671,10 +671,21 @@ export async function run({ dryRun, target, mode = "full", deps }) {
     log(`loaded file ${n} of ${files.length} (tables: ${file.tables.join(", ")})`);
   }
   log(`loaded ${n} SQL file(s)`);
+  // Delta: a file already in the bucket is kept as it is (an admin may have replaced it on the site), like a row.
+  const kept = new Set();
   for (const m of media) {
+    if (delta) {
+      const f = join(dir, "exists.bin");
+      rmSync(f, { force: true });
+      if (r2Get(m.key, f).ok) {
+        kept.add(m.key);
+        continue;
+      }
+    }
     const p = r2Put(m.key, m.file, m.type);
     if (!p.ok) throw new CopyError(p.denied ? "refused: the token may not write R2" : `a file could not be put into the ${label} bucket`);
   }
+  if (delta) log(`delta: ${media.length - kept.size} file(s) put, ${kept.size} already in the bucket kept as they are`);
 
   // (e) verify both sides: the keys of every row, not only the counts. Full: equal. Delta: every export key is in D1.
   const back = await readKeysBack(d1Query, names);
@@ -695,11 +706,13 @@ export async function run({ dryRun, target, mode = "full", deps }) {
   for (const m of media) {
     const f = join(dir, "readback.bin");
     rmSync(f, { force: true });
-    if (r2Get(m.key, f).ok && existsSync(f) && shaFile(f) === m.sha256) filesEqual++;
+    const got = r2Get(m.key, f).ok && existsSync(f);
+    // Delta: a kept file only has to be there; every file put has to equal the export.
+    if (got && (kept.has(m.key) || shaFile(f) === m.sha256)) filesEqual++;
   }
   const mediaMatch = filesEqual === media.length;
   if (!mediaMatch) bad++;
-  log(`media: export ${media.length}, r2 ${filesEqual}, match ${mediaMatch ? "yes" : "no"}`);
+  log(`media: export ${media.length}, r2 ${filesEqual}${delta ? ` (kept ${kept.size})` : ""}, ${delta ? "in r2" : "match"} ${mediaMatch ? "yes" : "no"}`);
 
   if (bad) throw new CopyError(`verify failed: ${bad} check(s) did not match`);
   if (!strict) log(`copy fixture: ${names.length} tables match, ${auth.users.length} users, ${media.length} files`);
