@@ -286,7 +286,7 @@ export function V3LeadForm({
   return (
     <form
       id={id}
-      onSubmit={form.handleSubmit(onSubmit)}
+      onSubmit={(e) => void form.handleSubmit(onSubmit)(e)}
       method="post"
       noValidate
       style={{ display: "grid", gap: 14, ...formStyle }}
