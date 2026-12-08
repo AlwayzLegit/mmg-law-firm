@@ -9,8 +9,11 @@ name: Lighthouse
 # Supabase-hosted images won't load and data falls back to in-code seeds):
 #   NEXT_PUBLIC_SUPABASE_URL, NEXT_PUBLIC_SUPABASE_ANON_KEY
 #
-# Budgets are "warn" (informational) so a flaky run never blocks a PR; tighten
-# to "error" in the .lighthouserc.*.json files once scores are stable.
+# Budgets are "warn" (informational) on most pages so a flaky run never blocks
+# a PR. Audit MMG-M13: on the three pages that bring enquiries (home, contact,
+# car accidents) performance and accessibility below the spec's targets
+# (0.90 and 0.95) are "error" and fail this job. See assertMatrix in the
+# .lighthouserc.mobile.json and .lighthouserc.desktop.json files.
 
 on:
   workflow_dispatch:

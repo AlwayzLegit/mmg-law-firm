@@ -17,12 +17,24 @@
       "numberOfRuns": 3
     },
     "assert": {
-      "assertions": {
-        "categories:performance": ["warn", { "minScore": 0.9 }],
-        "categories:accessibility": ["warn", { "minScore": 0.95 }],
-        "categories:best-practices": ["warn", { "minScore": 0.95 }],
-        "categories:seo": ["warn", { "minScore": 1.0 }]
-      }
+      "assertMatrix": [
+        {
+          "matchingUrlPattern": ".*",
+          "assertions": {
+            "categories:performance": ["warn", { "minScore": 0.9 }],
+            "categories:accessibility": ["warn", { "minScore": 0.95 }],
+            "categories:best-practices": ["warn", { "minScore": 0.95 }],
+            "categories:seo": ["warn", { "minScore": 1.0 }]
+          }
+        },
+        {
+          "matchingUrlPattern": "^http://localhost:3000/((contact|practice-areas/car-accidents)/?)?$",
+          "assertions": {
+            "categories:performance": ["error", { "minScore": 0.9 }],
+            "categories:accessibility": ["error", { "minScore": 0.95 }]
+          }
+        }
+      ]
     },
     "upload": { "target": "temporary-public-storage" }
   }

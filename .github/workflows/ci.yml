@@ -54,6 +54,10 @@ jobs:
       - name: Tests
         run: pnpm test
 
+      # Audit MMG-M13: lint was clean but nothing ran it. Warnings do not fail.
+      - name: Lint
+        run: pnpm lint
+
       # OPS-430: the Supabase safety export (scripts/supabase-export), run against fakes.
       # node:test, not vitest: the vitest include is src/**/*.test.ts only. No secret.
       - name: Export tests
