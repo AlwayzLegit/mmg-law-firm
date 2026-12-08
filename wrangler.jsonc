@@ -34,6 +34,22 @@
     {
       "binding": "NEXT_INC_CACHE_R2_BUCKET",
       "bucket_name": "mmg-law-firm-cache"
+    },
+    // OPS-367: the site's media (uploads, headshots) on R2, read through
+    // STORAGE_PROVIDER=r2 (src/lib/storage/provider.ts).
+    {
+      "binding": "MEDIA",
+      "bucket_name": "mmg-law-media"
+    }
+  ],
+  // OPS-367: production's own D1 database, read through DATA_PROVIDER=d1 and
+  // AUTH_PROVIDER=better-auth. Loaded from the Supabase safety export by
+  // "Staging copy (MMG Law)" with target production (DEPLOY.md, "Production cutover").
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "mmg-law-production",
+      "database_id": "7c63b7eb-1e81-4db8-9f50-052c1ec0f072"
     }
   ],
   "durable_objects": {
@@ -55,8 +71,13 @@
   // thousands of stale pages into a flood of database reads. At most 2 queue
   // shards x 2 refreshes at once = 4 (OpenNext default: 10 x 5 = 50), and 2
   // retries per failed refresh (default 6). Raising them is the way back.
+  // OPS-367: the three provider switches, as on staging. To go back to
+  // Supabase, remove these three (and deploy): DEPLOY.md, "Production cutover".
   "vars": {
     "NEXT_PUBLIC_SITE_URL": "https://www.mmg-lawfirm.com",
+    "DATA_PROVIDER": "d1",
+    "AUTH_PROVIDER": "better-auth",
+    "STORAGE_PROVIDER": "r2",
     "MAX_REVALIDATE_CONCURRENCY": "2",
     "NEXT_CACHE_DO_QUEUE_MAX_REVALIDATION": "2",
     "NEXT_CACHE_DO_QUEUE_MAX_RETRIES": "2"
@@ -74,7 +95,7 @@
   // (DATA_PROVIDER=d1, AUTH_PROVIDER=better-auth, STORAGE_PROVIDER=r2); it no
   // longer shares the production Supabase project. Crons stay off: scheduled jobs
   // (breach alerts, agenda email, publish) run only from production. Production
-  // (the top level above) is unchanged and still reads Supabase. Deploy with
+  // (the top level above) has its own D1 and media bucket since OPS-367. Deploy with
   // `wrangler deploy --env staging`. Bindings are repeated here on purpose:
   // wrangler does not inherit them into envs. To flip staging back to Supabase,
   // remove the three provider vars below (DEPLOY.md, "Staging on D1").
