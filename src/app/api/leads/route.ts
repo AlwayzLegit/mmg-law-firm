@@ -62,9 +62,51 @@ function leadRowsHtml(
   `;
 }
 
+// MMG-M10: how far back an identical enquiry counts as the same one sent twice.
+const DUPLICATE_WINDOW_MS = 10 * 60 * 1000;
+
+/**
+ * The id of a lead with the same name, phone and description, stored in the
+ * last 10 minutes, or null. Best effort: any error, an unknown query method or
+ * no answer reads as "none", so the enquiry is stored as usual.
+ */
+async function findRecentDuplicate(
+  supabase: ReturnType<typeof getServiceSupabase>,
+  fullName: string,
+  phone: string,
+  description: string | null,
+): Promise<string | null> {
+  try {
+    const since = new Date(Date.now() - DUPLICATE_WINDOW_MS).toISOString();
+    const { data, error } = await supabase
+      .from("leads")
+      .select("id, full_name, description")
+      .eq("phone", phone)
+      .gte("created_at", since)
+      .limit(5);
+    if (error || !Array.isArray(data)) return null;
+    const rows = data as {
+      id?: unknown;
+      full_name?: unknown;
+      description?: unknown;
+    }[];
+    const same = rows.find(
+      (r) =>
+        typeof r.id === "string" &&
+        r.full_name === fullName &&
+        (r.description ?? null) === description,
+    );
+    return same ? (same.id as string) : null;
+  } catch {
+    return null;
+  }
+}
+
 // MMG-M8: attempts of any kind, and checked enquiries, per address and hour.
 const ATTEMPTS_PER_HOUR = 20;
 const ENQUIRIES_PER_HOUR = 5;
+// MMG-M10: the action the v3 form's widget sets (src/components/v3/v3-lead-form.tsx).
+const LEAD_FORM_TURNSTILE_ACTION = "lead-form";
 
 function rateLimited(retryAfterSeconds: number) {
   return NextResponse.json(
@@ -112,7 +154,11 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const turnstile = await verifyTurnstile(parsed.data.turnstileToken, ip);
+  const turnstile = await verifyTurnstile(
+    parsed.data.turnstileToken,
+    ip,
+    LEAD_FORM_TURNSTILE_ACTION,
+  );
   if (!turnstile.ok) {
     // Log the Cloudflare error code (not the token/IP) so a misconfigured
     // widget is diagnosable from the Vercel runtime logs. Common reasons:
@@ -120,8 +166,9 @@ export async function POST(request: NextRequest) {
     // (widget failed client-side — usually a hostname not allow-listed for the
     // site key), "invalid-input-secret" (secret/site-key pair mismatch).
     console.warn(`[leads] turnstile verification failed: ${turnstile.reason}`);
+    // MMG-M10: the reason stays in the log above; the visitor (or a script) is not told why.
     return NextResponse.json(
-      { ok: false, error: "turnstile-failed", reason: turnstile.reason },
+      { ok: false, error: "turnstile-failed" },
       { status: 400 },
     );
   }
@@ -195,6 +242,19 @@ export async function POST(request: NextRequest) {
           cityId = data?.id ?? null;
         }
 
+        // MMG-M10: a double click, or a retry after a slow answer, sends the
+        // same enquiry twice. The same name, phone and description within 10
+        // minutes is answered as stored, without a second row or email.
+        const duplicateOf = await findRecentDuplicate(
+          supabase,
+          parsed.data.full_name,
+          parsed.data.phone,
+          parsed.data.description ?? null,
+        );
+        if (duplicateOf) {
+          return { supabase, leadId: duplicateOf, duplicate: true as const };
+        }
+
         const insertResult = await supabase
           .from("leads")
           .insert({
@@ -232,7 +292,11 @@ export async function POST(request: NextRequest) {
           console.warn("[leads] insert error:", insertResult.error.message);
           return null;
         }
-        return { supabase, leadId: insertResult.data?.id ?? null };
+        return {
+          supabase,
+          leadId: insertResult.data?.id ?? null,
+          duplicate: false as const,
+        };
       } catch {
         // No message: an error object can carry a row. The deadline and the
         // insert error above are the only signals the route needs.
@@ -308,6 +372,12 @@ export async function POST(request: NextRequest) {
 
     const { supabase, leadId } = stored;
     persisted = Boolean(leadId);
+
+    // MMG-M10: the first copy already notified the firm and wrote the audit row.
+    if (stored.duplicate) {
+      console.info("[leads] same enquiry again within 10 minutes, not stored twice");
+      return NextResponse.json({ ok: true, persisted: true });
+    }
 
     // Audit log entry. Best-effort, after the response; never fails the
     // request. runAfterResponse keeps it alive on Cloudflare Workers.

@@ -140,6 +140,13 @@ describe("lead persistence acknowledgement (all transports mocked)", () => {
     expect((await POST(request())).status).toBe(400);
     expect(mocks.limit.mock.calls.map((c) => String(c[0]).split(":")[0])).toEqual(["leads-attempt"]);
   });
+  it("does not tell the client why the verification failed, and asks for the form's action (MMG-M10)", async () => {
+    mocks.turnstile.mockResolvedValueOnce({ ok: false, reason: "invalid-input-secret" });
+    const response = await POST(request());
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ ok: false, error: "turnstile-failed" });
+    expect(mocks.turnstile.mock.calls[0][2]).toBe("lead-form");
+  });
   it("counts a checked enquiry toward the limit of 5 and answers 429 when it is used up (MMG-M8)", async () => {
     await POST(request());
     expect(mocks.limit.mock.calls.map((c) => [String(c[0]).split(":")[0], c[1]])).toEqual([
