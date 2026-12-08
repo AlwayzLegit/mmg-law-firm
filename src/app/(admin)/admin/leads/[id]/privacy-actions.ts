@@ -67,5 +67,14 @@ export async function deleteLeadPersonalData(
   revalidatePath(`/admin/leads/${leadId}`);
   revalidatePath("/admin/leads");
   revalidatePath("/admin");
+  // The stored reply draft can still show the person's words: say so, and let
+  // the owner run it again (blanking an already blank lead changes nothing).
+  if (!draftDeleted) {
+    return {
+      ok: false,
+      error:
+        "The lead's details are deleted, but its saved reply draft could not be removed. Try again.",
+    };
+  }
   return { ok: true };
 }

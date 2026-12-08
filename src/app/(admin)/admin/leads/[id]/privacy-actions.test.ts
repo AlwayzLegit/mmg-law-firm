@@ -77,6 +77,14 @@ describe("deleteLeadPersonalData", () => {
     expect(mocks.revalidate).toHaveBeenCalledWith(`/admin/leads/${LEAD_ID}`);
   });
 
+  it("tells the owner when the saved draft could not be removed, so they can try again", async () => {
+    mocks.deleteDraft.mockResolvedValue(false);
+    const res = await deleteLeadPersonalData(form());
+    expect(res.ok).toBe(false);
+    expect(res.ok ? "" : res.error).toContain("draft could not be removed");
+    expect(mocks.audit.mock.calls[0][0].diff).toMatchObject({ draft_deleted: false });
+  });
+
   it("reports a failed update and writes no audit row", async () => {
     mocks.anonymize.mockResolvedValue({ ok: false, error: "leads: refused" });
     expect(await deleteLeadPersonalData(form())).toEqual({

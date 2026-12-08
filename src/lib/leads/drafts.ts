@@ -308,6 +308,9 @@ export async function deleteDraftWith(
   }
 }
 
+/** True once no draft is left: deleted, or no bucket here, so none was ever stored. */
 export async function deleteStoredDraft(leadId: string): Promise<boolean> {
-  return deleteDraftWith(await realDraftBucket(), leadId);
+  const bucket = await realDraftBucket();
+  if (!bucket) return true;
+  return deleteDraftWith(bucket, leadId);
 }
