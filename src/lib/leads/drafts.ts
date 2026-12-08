@@ -48,6 +48,8 @@ export type DraftBucket = {
     options?: { httpMetadata?: { contentType?: string } },
   ): Promise<unknown>;
   get(key: string): Promise<{ text(): Promise<string> } | null>;
+  /** R2 has it; optional so a fake bucket without it still fits. */
+  delete?(key: string): Promise<unknown>;
 };
 
 export type DraftsBinding = {
@@ -290,4 +292,22 @@ export async function readOpenDraft(
 
 export async function markOpenDraftUsed(leadId: string): Promise<boolean> {
   return markDraftUsedWith(await realDraftBucket(), leadId);
+}
+
+/** Deletes a lead's stored draft (audit MMG-M19). True when the delete ran. Never throws. */
+export async function deleteDraftWith(
+  bucket: DraftBucket | null,
+  leadId: string,
+): Promise<boolean> {
+  try {
+    if (!bucket?.delete || !ID.test(leadId)) return false;
+    await within(Promise.resolve(bucket.delete(draftKey(leadId))), BUCKET_TIMEOUT_MS);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function deleteStoredDraft(leadId: string): Promise<boolean> {
+  return deleteDraftWith(await realDraftBucket(), leadId);
 }
