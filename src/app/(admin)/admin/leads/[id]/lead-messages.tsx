@@ -14,7 +14,7 @@ import {
 } from "@/lib/data/message-templates";
 import { FIRM } from "@/lib/constants";
 
-import { dismissDraft, applyDraft } from "./draft-actions";
+import { dropDraft, sendDraft } from "./draft-actions";
 import { sendLeadMessage } from "./message-actions";
 
 export type LeadMessage = {
@@ -57,6 +57,10 @@ export default function LeadMessages({
   const [body, setBody] = React.useState("");
   const [pending, startTransition] = React.useTransition();
   const [draftOpen, setDraftOpen] = React.useState(Boolean(draft));
+  // OPS-496: true once "Edit then send" filled the compose box from the draft; the next successful
+  // send then retires the draft and records that it was edited or not.
+  const [fromDraft, setFromDraft] = React.useState(false);
+  const [confirmSend, setConfirmSend] = React.useState(false);
 
   const templates = allTemplates.filter((t) => t.channel === channel);
   const channelDisabled = channel === "sms" ? !hasPhone : !hasEmail;
@@ -70,18 +74,30 @@ export default function LeadMessages({
     }
   }
 
-  // OPS-379: "Use draft" fills the compose box like a template does. The attorney edits it and
-  // presses the existing Send; nothing is sent from here. Dismiss only retires the stored draft.
-  function onDraft(kind: "use" | "dismiss") {
+  // OPS-496: three presses. "Send draft" emails the stored draft after a confirm step; "Edit then
+  // send" only fills the compose box (the draft stays until a message is really sent); "Drop"
+  // retires the draft without sending. Nothing is sent without one of the presses.
+  function onEdit() {
     if (!draft) return;
+    if (hasEmail) setChannel("email");
+    setBody(draft.body);
+    setFromDraft(true);
+    setConfirmSend(false);
+  }
+
+  function onDecide(kind: "send" | "drop") {
     const fd = new FormData();
     fd.set("leadId", leadId);
-    if (kind === "use") setBody(draft.body);
-    setDraftOpen(false);
+    setConfirmSend(false);
     startTransition(async () => {
-      const res =
-        kind === "use" ? await applyDraft(fd) : await dismissDraft(fd);
-      if (!res.ok) toast.error(res.error);
+      const res = kind === "send" ? await sendDraft(fd) : await dropDraft(fd);
+      if (res.ok) {
+        setDraftOpen(false);
+        setFromDraft(false);
+        toast.success(kind === "send" ? "Email sent." : "Draft dropped.");
+      } else {
+        toast.error(res.error);
+      }
     });
   }
 
@@ -94,6 +110,10 @@ export default function LeadMessages({
         toast.success(channel === "sms" ? "Text sent." : "Email sent.");
         setBody("");
         setSubject("");
+        if (fromDraft) {
+          setFromDraft(false);
+          setDraftOpen(false);
+        }
       } else {
         toast.error(res.error);
       }
@@ -130,35 +150,88 @@ export default function LeadMessages({
 
       {draft && draftOpen ? (
         <section
+          id="reply-draft"
           aria-label="Draft reply"
           className="border-border bg-secondary/50 space-y-2 rounded-lg border p-3"
         >
           <p className="flex items-center gap-1.5 text-xs font-semibold">
             <Sparkles className="h-3.5 w-3.5" aria-hidden />
-            Draft reply (written by the intake assistant, read before sending)
+            Written by the intake assistant,{" "}
+            {new Date(draft.createdAt).toLocaleString("en-US", {
+              timeZone: FIRM.timeZone,
+              month: "short",
+              day: "numeric",
+              hour: "numeric",
+              minute: "2-digit",
+            })}
+            . Read it before sending.
           </p>
           <p className="text-sm whitespace-pre-line">{draft.body}</p>
-          <div className="flex gap-2">
-            <Button
-              type="button"
-              size="sm"
-              onClick={() => onDraft("use")}
-              disabled={pending}
+          {confirmSend ? (
+            <div
+              role="alertdialog"
+              aria-label="Confirm sending the draft"
+              className="space-y-2"
             >
-              Use draft
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              onClick={() => onDraft("dismiss")}
-              disabled={pending}
-            >
-              Dismiss
-            </Button>
-          </div>
+              <p className="text-sm font-medium">
+                Send this text by email to the client?
+              </p>
+              <div className="flex gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => onDecide("send")}
+                  disabled={pending}
+                >
+                  Send
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setConfirmSend(false)}
+                  disabled={pending}
+                >
+                  Cancel
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <div className="flex flex-wrap gap-2">
+              {hasEmail ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => setConfirmSend(true)}
+                  disabled={pending}
+                >
+                  Send draft
+                </Button>
+              ) : null}
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={onEdit}
+                disabled={pending}
+              >
+                Edit then send
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => onDecide("drop")}
+                disabled={pending}
+              >
+                Drop
+              </Button>
+            </div>
+          )}
           <p className="text-muted-foreground text-xs">
-            Nothing is sent until you press Send below.
+            {hasEmail
+              ? "Nothing is sent until you press Send draft, or Send below after Edit then send."
+              : "This lead has no email on file, so the draft cannot be emailed as it is. Use Edit then send for a text, or Drop."}
           </p>
         </section>
       ) : null}
@@ -166,6 +239,7 @@ export default function LeadMessages({
       <form onSubmit={onSend} className="space-y-3">
         <input type="hidden" name="leadId" value={leadId} />
         <input type="hidden" name="channel" value={channel} />
+        {fromDraft ? <input type="hidden" name="fromDraft" value="1" /> : null}
 
         {/* Template picker */}
         {templates.length > 0 ? (

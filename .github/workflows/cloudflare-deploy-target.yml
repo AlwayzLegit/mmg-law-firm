@@ -554,6 +554,23 @@ jobs:
             echo "reply draft selftest: failed $(echo "$body" | jq -r '.reason // "no answer"' 2>/dev/null) (status ${status:-none})"
           fi
 
+      # OPS-496: rehearses the approval of a reply draft on staging. Made-up drafts go through the
+      # real decision code with a sender that only counts: nothing is sent to anyone. The line must
+      # read: draft approval selftest: before press 0, send 1 same yes, again 0, edit 1 edited yes,
+      # drop 0, audit 3. Like the steps above it gates nothing. The route answers 404 unless
+      # LEADS_REHEARSAL is 1, which only the staging Worker sets.
+      - name: Draft approval selftest
+        if: inputs.target == 'staging'
+        continue-on-error: true
+        run: |
+          res=$(curl -s --max-time 60 -X POST -H 'content-type: application/json' -d '{"case":"draft-approval"}' -w '\n%{http_code}' "$SITE_URL/api/cron/lead-pointer-selftest" || true)
+          status=$(echo "$res" | tail -1); body=$(echo "$res" | head -n -1)
+          if [ "$status" = 200 ] && [ "$(echo "$body" | jq -r '.ok')" = true ]; then
+            echo "$body" | jq -r '"draft approval selftest: before press \(.before), send \(.send) same \(if .same then "yes" else "no" end), again \(.again), edit \(.edit) edited \(if .edited then "yes" else "no" end), drop \(.drop), audit \(.audit)"'
+          else
+            echo "draft approval selftest: failed $(echo "$body" | jq -r '.reason // "no answer"' 2>/dev/null) (status ${status:-none})"
+          fi
+
   # Reads the live site from outside after the deploy (black box, GET only,
   # no secret, no environment; the one POST is stopped by Turnstile before any
   # insert, OPS-410). The caller's production job needs this job of

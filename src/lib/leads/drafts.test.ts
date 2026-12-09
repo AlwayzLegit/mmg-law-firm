@@ -7,7 +7,7 @@ import {
   deleteDraftWith,
   draftKey,
   draftWith,
-  markDraftUsedWith,
+  retireDraftWith,
   openDraftWith,
   readDraftStream,
   readStoredDraftWith,
@@ -213,14 +213,48 @@ describe("reading and retiring a draft", () => {
     expect(await openDraftWith(bucket, LEAD)).toBeNull();
     await draftWith(d, { leadId: LEAD, facts: "f" });
     expect((await openDraftWith(bucket, LEAD))?.body).toBe(GOOD);
-    expect(await markDraftUsedWith(bucket, LEAD)).toBe(true);
+    expect(
+      await retireDraftWith(bucket, LEAD, { by: "admin-1", outcome: "sent" }),
+    ).toBe(true);
     expect(await openDraftWith(bucket, LEAD)).toBeNull();
-    expect((await readStoredDraftWith(bucket, LEAD))?.usedAt).not.toBeNull();
-    expect(await markDraftUsedWith(bucket, LEAD)).toBe(false);
+    const kept = await readStoredDraftWith(bucket, LEAD);
+    expect(kept?.usedAt).not.toBeNull();
+    expect(kept).toMatchObject({ usedBy: "admin-1", outcome: "sent" });
+    expect(
+      await retireDraftWith(bucket, LEAD, {
+        by: "admin-2",
+        outcome: "dropped",
+      }),
+    ).toBe(false);
+    expect((await readStoredDraftWith(bucket, LEAD))?.usedBy).toBe("admin-1");
+  });
+  it("reads a draft stored before OPS-496 (no usedBy, no outcome) as open with null fields", async () => {
+    const bucket = memoryBucket();
+    bucket.store.set(
+      draftKey(LEAD),
+      JSON.stringify({ body: GOOD, createdAt: "t", usedAt: null }),
+    );
+    expect(await openDraftWith(bucket, LEAD)).toMatchObject({
+      body: GOOD,
+      usedBy: null,
+      outcome: null,
+    });
+    bucket.store.set(
+      draftKey(LEAD),
+      JSON.stringify({
+        body: GOOD,
+        createdAt: "t",
+        usedAt: "u",
+        outcome: "weird",
+      }),
+    );
+    expect((await readStoredDraftWith(bucket, LEAD))?.outcome).toBeNull();
   });
   it("answers null or false, never throws, without a bucket, with a bad id or an unreadable object", async () => {
     expect(await openDraftWith(null, LEAD)).toBeNull();
-    expect(await markDraftUsedWith(null, LEAD)).toBe(false);
+    expect(
+      await retireDraftWith(null, LEAD, { by: "a", outcome: "dropped" }),
+    ).toBe(false);
     const bucket = memoryBucket();
     expect(await readStoredDraftWith(bucket, "../x")).toBeNull();
     bucket.store.set(draftKey(LEAD), "not json");
@@ -232,7 +266,10 @@ describe("reading and retiring a draft", () => {
 describe("deleting a draft", () => {
   it("deletes the lead's object, and answers false without a bucket, a delete or a good id", async () => {
     const bucket = memoryBucket();
-    bucket.store.set(draftKey(LEAD), JSON.stringify({ body: GOOD, createdAt: "t", usedAt: null }));
+    bucket.store.set(
+      draftKey(LEAD),
+      JSON.stringify({ body: GOOD, createdAt: "t", usedAt: null }),
+    );
     expect(await deleteDraftWith(bucket, LEAD)).toBe(false); // this fake has no delete
     const withDelete = Object.assign(bucket, {
       delete: vi.fn(async (k: string) => {

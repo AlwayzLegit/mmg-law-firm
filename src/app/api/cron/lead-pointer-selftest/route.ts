@@ -1,7 +1,16 @@
 import { NextResponse } from "next/server";
 
 import { buildDraftFacts } from "@/lib/leads/draft-rules";
-import { draftWith, realDraftDeps } from "@/lib/leads/drafts";
+import {
+  decideDraftWith,
+  type DraftAuditEntry,
+} from "@/lib/leads/draft-decision";
+import {
+  draftKey,
+  draftWith,
+  realDraftDeps,
+  storeDraftWith,
+} from "@/lib/leads/drafts";
 import { buildLeadInput, realDeps } from "@/lib/leads/pointer";
 import { checkRateLimit } from "@/lib/rate-limit";
 
@@ -24,28 +33,38 @@ export const dynamic = "force-dynamic";
  * to the staging bucket as lead-drafts/selftest-[8 hex].json, then that same row moved to Draft
  * ready. It answers { ok, pageId, chars } or { ok: false, reason }, so the deploy workflow can
  * print "reply draft selftest: ok page [id], [n] characters". It has its own cap of 3 an hour.
- * Any other or missing body keeps the pointer case above. Nothing is ever sent to a visitor.
+ *
+ * With the body {"case":"draft-approval"} (OPS-496) it rehearses the approval of a reply draft: no
+ * pointer and no database row, three made-up drafts written to the staging bucket as
+ * lead-drafts/selftest-[8 hex].json, and the real decision code (decideDraftWith) run with a sender
+ * and an audit that only count. It answers { ok, before, send, same, again, edit, edited, drop,
+ * audit }, so the deploy workflow can print "draft approval selftest: before press 0, send 1 same
+ * yes, again 0, edit 1 edited yes, drop 0, audit 3". ok is true only when every value is that
+ * expected one. It has its own cap of 3 an hour. Any other or missing body keeps the pointer case
+ * above. Nothing is ever sent to a visitor.
  */
 export async function POST(request: Request) {
   const deps = realDeps();
   if (!deps.rehearsal) return new NextResponse(null, { status: 404 });
 
-  let kase: "pointer" | "reply-draft" = "pointer";
+  let kase: "pointer" | "reply-draft" | "draft-approval" = "pointer";
   try {
     const body: unknown = await request.json();
-    if (
-      body &&
-      typeof body === "object" &&
-      (body as { case?: unknown }).case === "reply-draft"
-    ) {
-      kase = "reply-draft";
-    }
+    const asked =
+      body && typeof body === "object"
+        ? (body as { case?: unknown }).case
+        : undefined;
+    if (asked === "reply-draft" || asked === "draft-approval") kase = asked;
   } catch {
     // no body or not JSON: the pointer case
   }
 
   const limit = await checkRateLimit(
-    kase === "reply-draft" ? "reply-draft-selftest" : "lead-pointer-selftest",
+    kase === "reply-draft"
+      ? "reply-draft-selftest"
+      : kase === "draft-approval"
+        ? "draft-approval-selftest"
+        : "lead-pointer-selftest",
     3,
   );
   if (!limit.allowed) {
@@ -54,6 +73,7 @@ export async function POST(request: Request) {
       { status: 429 },
     );
   }
+  if (kase === "draft-approval") return draftApprovalCase();
   if (!deps.binding) {
     return NextResponse.json(
       { ok: false, reason: "no LEADS binding" },
@@ -111,5 +131,111 @@ export async function POST(request: Request) {
       { ok: false, reason: "pointer failed" },
       { status: 502 },
     );
+  }
+}
+
+/**
+ * The OPS-496 rehearsal. Three made-up drafts (no person, no database row) go through the real
+ * decideDraftWith with a counting sender: a press on the unchanged draft sends it once, a second
+ * press sends nothing, an edited text is what goes out, and a drop sends nothing. The objects are
+ * deleted at the end.
+ */
+async function draftApprovalCase(): Promise<NextResponse> {
+  const bucket = (await realDraftDeps()).bucket;
+  if (!bucket) {
+    return NextResponse.json(
+      { ok: false, reason: "no bucket" },
+      { status: 503 },
+    );
+  }
+  const hex = () => crypto.randomUUID().replace(/-/g, "").slice(0, 8);
+  const ids = [`selftest-${hex()}`, `selftest-${hex()}`, `selftest-${hex()}`];
+  const storedText = "Rehearsal draft. Nobody is waiting for this reply.";
+  const editedText = "Rehearsal draft, edited by the deploy check.";
+  try {
+    const sent: string[] = [];
+    const audits: DraftAuditEntry[] = [];
+    const deps = {
+      bucket,
+      send: async (_leadId: string, body: string) => {
+        sent.push(body);
+        return { ok: true as const };
+      },
+      audit: (e: DraftAuditEntry) => {
+        audits.push(e);
+      },
+    };
+    for (const id of ids) await storeDraftWith(bucket, id, storedText);
+
+    const before = sent.length;
+    await decideDraftWith(deps, {
+      leadId: ids[0],
+      actorId: "selftest",
+      action: "send",
+    });
+    const send = sent.length - before;
+    const same = sent[0] === storedText;
+    const afterFirst = sent.length;
+    await decideDraftWith(deps, {
+      leadId: ids[0],
+      actorId: "selftest",
+      action: "send",
+    });
+    const again = sent.length - afterFirst;
+    const afterSecond = sent.length;
+    await decideDraftWith(deps, {
+      leadId: ids[1],
+      actorId: "selftest",
+      action: "send",
+      editedBody: editedText,
+    });
+    const edit = sent.length - afterSecond;
+    const edited = sent[sent.length - 1] === editedText;
+    const afterThird = sent.length;
+    await decideDraftWith(deps, {
+      leadId: ids[2],
+      actorId: "selftest",
+      action: "dropped",
+    });
+    const drop = sent.length - afterThird;
+
+    const answer = {
+      before,
+      send,
+      same,
+      again,
+      edit,
+      edited,
+      drop,
+      audit: audits.length,
+    };
+    const expected =
+      before === 0 &&
+      send === 1 &&
+      same &&
+      again === 0 &&
+      edit === 1 &&
+      edited &&
+      drop === 0 &&
+      audits.length === 3;
+    return NextResponse.json(
+      expected
+        ? { ok: true, ...answer }
+        : { ok: false, reason: "unexpected", ...answer },
+      { status: expected ? 200 : 502 },
+    );
+  } catch {
+    return NextResponse.json(
+      { ok: false, reason: "approval failed" },
+      { status: 502 },
+    );
+  } finally {
+    for (const id of ids) {
+      try {
+        await bucket.delete?.(draftKey(id));
+      } catch {
+        // a leftover selftest object is harmless
+      }
+    }
   }
 }
