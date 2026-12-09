@@ -2,8 +2,8 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 // OPS-467: staging runs on its own D1 database and media bucket, flipped to d1,
-// better-auth and r2. Production is not touched by that row: it keeps Supabase
-// until the cutover (OPS-367). These tests pin both halves.
+// better-auth and r2. OPS-367 did the same for production with its own database
+// and bucket. These tests pin both halves.
 
 type Config = {
   vars?: Record<string, string>;
@@ -50,14 +50,24 @@ describe("wrangler.jsonc, staging and production (OPS-467)", () => {
     expect(staging?.triggers?.crons).toEqual([]);
   });
 
-  it("production names no D1 database, no MEDIA bucket and no provider variable", () => {
-    expect(wrangler.d1_databases).toBeUndefined();
-    expect(
-      wrangler.r2_buckets?.some((b) => b.binding === "MEDIA") ?? false,
-    ).toBe(false);
-    for (const key of ["DATA_PROVIDER", "AUTH_PROVIDER", "STORAGE_PROVIDER"]) {
-      expect(wrangler.vars?.[key]).toBeUndefined();
-    }
+  it("production binds its own D1 database and media bucket and flips the three switches (OPS-367)", () => {
+    expect(wrangler.d1_databases).toEqual([
+      {
+        binding: "DB",
+        database_name: "mmg-law-production",
+        database_id: "7c63b7eb-1e81-4db8-9f50-052c1ec0f072",
+      },
+    ]);
+    const media = wrangler.r2_buckets?.find((b) => b.binding === "MEDIA");
+    expect(media?.bucket_name).toBe("mmg-law-media");
+    expect(wrangler.vars).toMatchObject({
+      DATA_PROVIDER: "d1",
+      AUTH_PROVIDER: "better-auth",
+      STORAGE_PROVIDER: "r2",
+    });
+    // never staging's
+    expect(wrangler.d1_databases?.[0]?.database_id).not.toBe(staging?.d1_databases?.[0]?.database_id);
+    expect(media?.bucket_name).not.toBe("mmg-law-media-staging");
   });
 
   it("the deploy workflow takes the build's providers from wrangler.jsonc, per target (OPS-367)", () => {

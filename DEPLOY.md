@@ -874,7 +874,8 @@ prints `copy fixture: 3 tables match, 2 users, 2 files`.
 ## Staging on D1 (OPS-467, part 4C of OPS-366)
 
 Staging runs on its own database and its own media bucket, with Better Auth for the
-admin. Production is not touched: it keeps Supabase until the cutover (OPS-367).
+admin. Production does the same with its own database and bucket since the cutover
+(OPS-367).
 
 **What is flipped (staging only).**
 
@@ -1053,7 +1054,7 @@ for 30 quiet days after the switch.
   before the deploy. No person and no log sees it; an existing one is kept.
 - `cloudflare/worker.ts`: the 5xx counter writes to D1 when `DATA_PROVIDER=d1`.
 
-**The switch** is one pull request that gives the top level of `wrangler.jsonc` the D1
+**The switch** (in `wrangler.jsonc` since its pull request) is one pull request that gives the top level of `wrangler.jsonc` the D1
 binding `DB` (`mmg-law-production`), the R2 binding `MEDIA` (`mmg-law-media`) and the
 variables `DATA_PROVIDER=d1`, `AUTH_PROVIDER=better-auth`, `STORAGE_PROVIDER=r2`, and
 updates `src/lib/db/stagingConfig.test.ts`.
