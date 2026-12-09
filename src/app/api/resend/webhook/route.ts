@@ -1,44 +1,11 @@
-import crypto from "node:crypto";
 import { NextResponse } from "next/server";
 
 import { env } from "@/lib/env";
+import { verifyResendSignature } from "@/lib/email/resend-webhook";
 import { getServiceSupabase } from "@/lib/supabase/admin";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-
-/**
- * Verify a Resend (Svix) webhook signature. The signed content is
- * `${svix-id}.${svix-timestamp}.${body}`, HMAC-SHA256 with the base64-decoded
- * portion of the `whsec_…` secret, base64-encoded. The `svix-signature` header
- * is a space-separated list of `v1,<sig>` entries.
- */
-function verifySignature(
-  secret: string,
-  id: string,
-  timestamp: string,
-  body: string,
-  signatureHeader: string,
-): boolean {
-  if (!secret || !id || !timestamp || !signatureHeader) return false;
-  const key = secret.startsWith("whsec_") ? secret.slice(6) : secret;
-  const expected = crypto
-    .createHmac("sha256", Buffer.from(key, "base64"))
-    .update(`${id}.${timestamp}.${body}`)
-    .digest("base64");
-  const expectedBuf = Buffer.from(expected);
-  return signatureHeader
-    .split(" ")
-    .map((part) => part.split(",")[1])
-    .filter(Boolean)
-    .some((sig) => {
-      const b = Buffer.from(sig);
-      return (
-        expectedBuf.length === b.length &&
-        crypto.timingSafeEqual(expectedBuf, b)
-      );
-    });
-}
 
 /**
  * Resend webhook. Receives email lifecycle events (delivered, opened, bounced,
@@ -52,7 +19,8 @@ export async function POST(request: Request) {
   }
 
   const raw = await request.text();
-  const ok = verifySignature(
+  // MMG-L4: also refuses a signed request older or newer than five minutes.
+  const ok = verifyResendSignature(
     env.RESEND_WEBHOOK_SECRET,
     request.headers.get("svix-id") ?? "",
     request.headers.get("svix-timestamp") ?? "",

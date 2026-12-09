@@ -70,12 +70,18 @@ jobs:
           node-version-file: .nvmrc
           cache: pnpm
 
-      - name: Guard
-        # OPS-467: the same three expressions as the Build Worker step, so the
-        # guard below reads what that step will get.
+      # OPS-367: the data, sign-in and file store of this target, read from
+      # wrangler.jsonc (env.staging, or the top level for production), so the
+      # build below and the Worker always agree. Refuses a config that cannot
+      # work (a switch without its binding, better-auth without d1, production
+      # on staging's database). Production flips by changing wrangler.jsonc.
+      - name: Providers
+        id: providers
+        run: node scripts/deploy/providers.mjs
         env:
-          DATA_PROVIDER: ${{ inputs.target == 'staging' && 'd1' || '' }}
-          STORAGE_PROVIDER: ${{ inputs.target == 'staging' && 'r2' || '' }}
+          TARGET: ${{ inputs.target }}
+
+      - name: Guard
         run: |
           # The target, Worker name, wrangler env flag and site URL must agree.
           # Staging shares the production database, so it never runs the
@@ -94,11 +100,6 @@ jobs:
           fi
           if [ "${{ inputs.target }}" = production ] && [ "${{ inputs.rehearsal }}" = true ]; then
             echo "::error::a rehearsal never reaches production"; exit 1
-          fi
-          # OPS-467: production still reads Supabase. A provider switch in the
-          # job's environment would flip its build to D1, so refuse it there.
-          if [ "${{ inputs.target }}" = production ] && { [ -n "${DATA_PROVIDER:-}" ] || [ -n "${STORAGE_PROVIDER:-}" ]; }; then
-            echo "::error::production must not set DATA_PROVIDER or STORAGE_PROVIDER (OPS-467)"; exit 1
           fi
           echo "deploying ${{ inputs.target }} -> $FRONT -> $WORKER ($SITE_URL) flag='$ENV_FLAG' CRON_ENABLED:$CRON_ENABLED"
 
@@ -140,16 +141,17 @@ jobs:
           # request (src/lib/auth/provider.ts), the Worker gets it from wrangler.jsonc,
           # and with it set the build's prerender of an admin page asks for the DB
           # binding that a build does not have (staging run 47749088106).
-          # Staging builds read its own D1 database (mmg-law-staging),
-          # read only, over Cloudflare's D1 HTTP API (src/lib/db/d1Http.ts), with
-          # this job's own Cloudflare secrets: no new key. The non-empty value is on
-          # the && side. Production gets empty strings, so its build is unchanged.
-          DATA_PROVIDER: ${{ inputs.target == 'staging' && 'd1' || '' }}
-          STORAGE_PROVIDER: ${{ inputs.target == 'staging' && 'r2' || '' }}
-          BUILD_D1_ACCOUNT_ID: ${{ inputs.target == 'staging' && secrets.CLOUDFLARE_ACCOUNT_ID || '' }}
-          BUILD_D1_API_TOKEN: ${{ inputs.target == 'staging' && secrets.CLOUDFLARE_API_TOKEN || '' }}
-          BUILD_D1_DATABASE_ID: ${{ inputs.target == 'staging' && 'ff1cc3aa-4c6e-44b2-9a8a-3a1adb7d78ef' || '' }}
-          BUILD_D1_DATABASE_NAME: ${{ inputs.target == 'staging' && 'mmg-law-staging' || '' }}
+          # OPS-367: the providers come from the Providers step (wrangler.jsonc).
+          # A target on D1 builds from its own database, read only, over
+          # Cloudflare's D1 HTTP API (src/lib/db/d1Http.ts), with this job's own
+          # Cloudflare secrets: no new key. A target still on Supabase gets empty
+          # strings, so its build is unchanged. The non-empty value is on the && side.
+          DATA_PROVIDER: ${{ steps.providers.outputs.data }}
+          STORAGE_PROVIDER: ${{ steps.providers.outputs.storage }}
+          BUILD_D1_ACCOUNT_ID: ${{ steps.providers.outputs.data == 'd1' && secrets.CLOUDFLARE_ACCOUNT_ID || '' }}
+          BUILD_D1_API_TOKEN: ${{ steps.providers.outputs.data == 'd1' && secrets.CLOUDFLARE_API_TOKEN || '' }}
+          BUILD_D1_DATABASE_ID: ${{ steps.providers.outputs.d1_id }}
+          BUILD_D1_DATABASE_NAME: ${{ steps.providers.outputs.d1_name }}
 
       # Next's build id tags every page the app renders (x-build-id). The
       # front Worker stores only pages of the build it was deployed with, so
@@ -191,6 +193,32 @@ jobs:
             [ "$attempt" = 2 ] || { echo "retrying in 20s"; sleep 20; }
           done
           exit 1
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
+      # OPS-367: Better Auth signs its session cookie with BETTER_AUTH_SECRET and
+      # refuses to start without it. When this target signs in with Better Auth
+      # and its Worker has no such secret yet, one is made here on the runner
+      # (48 random bytes) and put straight onto the Worker: no person and no log
+      # ever sees it. An existing secret is never replaced (that would sign
+      # everyone out). Runs before Deploy, so the new code never starts without it.
+      - name: Sign-in secret
+        if: ${{ !inputs.front_only && steps.providers.outputs.auth == 'better-auth' }}
+        run: |
+          names() { pnpm exec wrangler secret list $ENV_FLAG 2>/dev/null | grep -o '"name": *"[^"]*"' | sed 's/.*"\([^"]*\)"$/\1/'; }
+          have=$(names)
+          if [ -z "$have" ]; then
+            echo "::warning::could not read $WORKER's secret list, so BETTER_AUTH_SECRET was not checked. Check by hand (wrangler secret list $ENV_FLAG)."
+            exit 0
+          fi
+          if printf '%s\n' "$have" | grep -qx BETTER_AUTH_SECRET; then
+            echo "BETTER_AUTH_SECRET: already set on $WORKER, kept"
+            exit 0
+          fi
+          openssl rand -base64 48 | tr -d '\n' | pnpm exec wrangler secret put BETTER_AUTH_SECRET $ENV_FLAG > /dev/null
+          names | grep -qx BETTER_AUTH_SECRET || { echo "::error::BETTER_AUTH_SECRET is still missing on $WORKER"; exit 1; }
+          echo "BETTER_AUTH_SECRET: made on the runner and set on $WORKER (value never shown)"
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

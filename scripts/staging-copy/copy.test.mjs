@@ -12,13 +12,20 @@ import {
   D1_MAX_COMPOUND,
   EXPECTED_TABLES,
   GENERATED_COLUMNS,
+  MODES,
+  PRODUCTION_BUCKET,
+  PRODUCTION_DB,
+  SCHEMA_FILES,
   STAGING_BUCKET,
   STAGING_DB,
+  TARGETS,
   contentTypeOf,
   d1Cause,
   encodeValue,
   generatedColumnsOf,
   loadOrder,
+  MASKED_TABLES,
+  maskRow,
   packStatements,
   getWithRetry,
   pkQuery,
@@ -154,11 +161,19 @@ test("keys: the media bucket as it is, any other bucket prefixed; content types"
   assert.equal(contentTypeOf("a.unknown"), "application/octet-stream");
 });
 
-test("any target but staging is refused", async () => {
-  await assert.rejects(run({ dryRun: true, target: "production", deps: {} }), /refused: staging only/);
-  await assert.rejects(run({ dryRun: true, target: "supabase", deps: {} }), /refused: staging only/);
+test("an unknown target or mode is refused; each target is a fixed database and bucket (OPS-367)", async () => {
+  await assert.rejects(run({ dryRun: true, target: "supabase", deps: {} }), /refused: unknown target/);
+  await assert.rejects(run({ dryRun: true, target: "__proto__", deps: {} }), /refused: unknown target/);
+  await assert.rejects(run({ dryRun: true, target: "staging", mode: "replace", deps: {} }), /refused: unknown mode/);
+  assert.throws(() => realDeps("/tmp", "supabase", {}), /refused: unknown target/);
   assert.equal(STAGING_DB, "mmg-law-staging");
   assert.equal(STAGING_BUCKET, "mmg-law-media-staging");
+  assert.equal(PRODUCTION_DB, "mmg-law-production");
+  assert.equal(PRODUCTION_BUCKET, "mmg-law-media");
+  assert.deepEqual(MODES, ["full", "delta"]);
+  assert.equal(TARGETS.staging.mask, true);
+  assert.equal(TARGETS.production.mask, false);
+  assert.equal(TARGETS["local-fixture"].mask, true);
 });
 
 test("a dry run reads and checks everything and writes nothing", async () => {
@@ -665,4 +680,203 @@ test("a rerun after a failed file loads the same rows as one clean run (OPS-550)
   await run({ dryRun: false, target: "local-fixture", deps: again.deps });
   for (const tb of ["counties", "cities", "redirects", "auth_users"]) assert.equal(count(db, tb), count(cleanDb, tb));
   assert.deepEqual(again.log.filter((l) => /^(table |auth users|media|copy)/.test(l)), clean.log.filter((l) => /^(table |auth users|media|copy)/.test(l)));
+});
+
+// ---- MMG-M5: people's details are masked on the way into staging ------------------------------------------------
+
+const LEAD = {
+  id: "l-1", full_name: "Real Person", email: "real.person@example.com", phone: "+13105551234",
+  description: "I was hit at the corner of Main and 1st.", consent_contact: true, consent_ip: "203.0.113.9",
+  user_agent: "Mozilla/5.0 real", referrer: "https://search.example/?q=lawyer", gclid: "real-gclid",
+  rejection_reason: null, intake: { injuries: "real answer" }, status: "new", tags: ["car"],
+  created_at: "2026-11-01T00:00:00.000Z", updated_at: "2026-11-01T00:00:00.000Z",
+}; // prettier-ignore
+
+test("maskRow replaces people's details, keeps ids, NULLs and content tables as they are", () => {
+  assert.deepEqual(MASKED_TABLES, ["leads", "lead_notes", "lead_messages", "tasks", "audit_log"]);
+  const m = maskRow("leads", LEAD);
+  assert.equal(m.id, "l-1");
+  assert.equal(m.status, "new");
+  assert.deepEqual(m.tags, ["car"]);
+  assert.equal(m.rejection_reason, null);
+  assert.match(m.full_name, /^Test Lead [0-9a-f]{6}$/);
+  assert.match(m.email, /^lead-[0-9a-f]{8}@example\.invalid$/);
+  assert.match(m.phone, /^\+18185550[1][0-9]{2}$/);
+  assert.equal(m.consent_ip, "192.0.2.1");
+  assert.deepEqual(m.intake, {});
+  const text = JSON.stringify(m);
+  for (const real of ["Real Person", "real.person", "5551234", "Main and 1st", "203.0.113.9", "real answer", "real-gclid", "search.example"])
+    assert.ok(!text.includes(real), real);
+  // the same row masks the same way on every run
+  assert.deepEqual(maskRow("leads", LEAD), m);
+  assert.equal(maskRow("lead_notes", { id: "n", lead_id: "l-1", body: "private" }).body, "Masked note.");
+  const msg = maskRow("lead_messages", { id: "m", lead_id: "l-1", body: "private", subject: null });
+  assert.equal(msg.body, "Masked message.");
+  assert.equal(msg.subject, null);
+  const audit = maskRow("audit_log", { id: "a", entity: "leads", action: "update", diff: { full_name: "Real Person" }, ip: "203.0.113.9" });
+  assert.equal(audit.diff, null);
+  assert.equal(audit.ip, "192.0.2.1");
+  const task = maskRow("tasks", { id: "t", lead_id: "l-1", title: "Call Real Person about the crash", done: 0 });
+  assert.equal(task.title, "Masked task.");
+  assert.equal(task.lead_id, "l-1");
+  const taskAudit = maskRow("audit_log", { id: "t2", entity: "tasks", action: "create", diff: { title: "Call Real Person" }, ip: null });
+  assert.equal(taskAudit.diff, null);
+  const content = maskRow("audit_log", { id: "b", entity: "blog_posts", action: "update", diff: { title: "T" }, ip: null });
+  assert.deepEqual(content.diff, { title: "T" });
+  assert.equal(content.ip, null);
+  const county = { id: "c", name: "Real County" };
+  assert.equal(maskRow("counties", county), county);
+});
+
+test("a write run loads masked leads, notes and messages that D1's rules accept", async () => {
+  const { root } = buildFixtureExport(undefined, {
+    leads: [LEAD],
+    lead_notes: [{ id: "n-1", lead_id: "l-1", body: "Client said private things" }],
+    lead_messages: [{ id: "m-1", lead_id: "l-1", channel: "email", direction: "outbound", subject: "About your case", body: "Dear Real Person" }],
+    audit_log: [{ id: "a-1", entity: "leads", entity_id: "l-1", action: "create", diff: { phone: "+13105551234" }, ip: "203.0.113.9" }],
+  });
+  const db = memoryD1();
+  const t = makeDeps({ root, db });
+  const res = await run({ dryRun: false, target: "local-fixture", deps: t.deps });
+  assert.equal(res.outcome, "complete");
+  assert.ok(t.log.includes("masked for staging: audit_log 1, leads 1, lead_messages 1, lead_notes 1"));
+  assert.ok(t.log.includes("table leads: export 1, d1 1, match yes"));
+  const dump = JSON.stringify([
+    db.prepare("SELECT * FROM leads").all(),
+    db.prepare("SELECT * FROM lead_notes").all(),
+    db.prepare("SELECT * FROM lead_messages").all(),
+    db.prepare("SELECT * FROM audit_log").all(),
+  ]);
+  for (const real of ["Real Person", "real.person", "5551234", "Main and 1st", "203.0.113.9", "private things", "About your case"])
+    assert.ok(!dump.includes(real), real);
+  assert.ok(!t.log.join("\n").includes("Real Person"));
+});
+
+// ---- the production target and the delta mode (OPS-367) -------------------------------------------------------
+
+/** All 27 expected tables (production is strict like staging): the fixture's three, these rows, the rest empty. */
+function fullExport(rows = {}) {
+  const extra = Object.fromEntries(EXPECTED_TABLES.filter((t) => !["counties", "cities", "redirects"].includes(t)).map((t) => [t, []]));
+  return buildFixtureExport(undefined, { ...extra, ...rows });
+}
+
+test("the schema files are migrations/d1 in order", () => {
+  assert.deepEqual(SCHEMA_FILES.map((f) => f.split(/[\\/]/).at(-1)), ["0001_schema.sql", "0002_auth.sql"]);
+});
+
+test("production dry run on an empty database says the schema comes first and writes nothing", async () => {
+  const { root } = fullExport({ leads: [LEAD] });
+  const db = new DatabaseSync(":memory:");
+  const t = makeDeps({ root, db });
+  const res = await run({ dryRun: true, target: "production", deps: t.deps });
+  assert.equal(res.outcome, "dry run");
+  assert.equal(t.calls.d1Files, 0);
+  assert.equal(t.calls.r2Puts, 0);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM sqlite_master").get().n, 0);
+  assert.ok(t.log.includes("target: mmg-law-production and mmg-law-media, full, dry run"));
+  assert.ok(t.log.includes("dry run: production D1 lacks 28 table(s), a write run applies the schema first (2 files)"));
+  assert.ok(t.log.includes("not masked: production gets the rows as they are"));
+  assert.ok(t.log.some((l) => /would write 5 rows in 27 tables, 2 users and 2 files/.test(l)));
+});
+
+test("production write on an empty database applies the schema, loads the rows unmasked and verifies", async () => {
+  const { root } = fullExport({ leads: [LEAD] });
+  const db = new DatabaseSync(":memory:");
+  db.exec("PRAGMA foreign_keys = ON");
+  const t = makeDeps({ root, db });
+  const res = await run({ dryRun: false, target: "production", deps: t.deps });
+  assert.equal(res.outcome, "complete");
+  assert.ok(t.log.includes("applied the schema: 2 files"));
+  assert.equal(db.prepare("SELECT full_name FROM leads").get().full_name, "Real Person");
+  assert.equal(count(db, "counties"), 2);
+  assert.equal(count(db, "auth_users"), 2);
+  assert.ok(t.log.includes("table leads: export 1, d1 1, match yes"));
+  assert.ok(t.log.includes("media: export 2, r2 2, match yes"));
+  assert.ok(!t.log.some((l) => /masked for staging/.test(l)));
+  assert.ok(!t.log.join("\n").includes("Real Person"), "a value never reaches the log, masked or not");
+  assert.equal(t.log.at(-1), "copy complete");
+  // a second full run before the switch changes nothing
+  const t2 = makeDeps({ root, db, r2: t.r2 });
+  assert.equal((await run({ dryRun: false, target: "production", deps: t2.deps })).outcome, "complete");
+  assert.ok(!t2.log.includes("applied the schema: 2 files"), "the schema is applied only to an empty database");
+});
+
+test("production full is refused once the site has written a row the export lacks; nothing is written", async () => {
+  const { root } = fullExport({ leads: [LEAD] });
+  const db = memoryD1();
+  await run({ dryRun: false, target: "production", deps: makeDeps({ root, db }).deps });
+  db.exec(`INSERT INTO leads (id, full_name, email, phone, description, consent_contact) VALUES ('l-new', 'Site Lead', 's@example.test', '+13105550000', 'x', 1)`);
+  db.exec(`UPDATE counties SET name = 'Edited on the site' WHERE id = 'c-1'`);
+  const t = makeDeps({ root, db });
+  await assert.rejects(run({ dryRun: false, target: "production", deps: t.deps }), /already holds rows the export lacks, the site has written to it; use mode delta/);
+  assert.equal(t.calls.d1Files, 0);
+  assert.equal(t.calls.r2Puts, 0);
+  assert.equal(db.prepare("SELECT name FROM counties WHERE id = 'c-1'").get().name, "Edited on the site");
+  assert.ok(t.log.includes("D1 holds keys the export lacks: leads 1"));
+});
+
+test("delta inserts only the rows D1 lacks and keeps what the site wrote", async () => {
+  const first = fullExport({ leads: [LEAD] });
+  const db = memoryD1();
+  await run({ dryRun: false, target: "production", deps: makeDeps({ root: first.root, db }).deps });
+  // after the switch: the site edits a county and takes a lead; Supabase took one more lead before the switch
+  db.exec(`UPDATE counties SET name = 'Edited on the site' WHERE id = 'c-1'`);
+  db.exec(`INSERT INTO leads (id, full_name, email, phone, description, consent_contact) VALUES ('l-site', 'Site Lead', 's@example.test', '+13105550000', 'x', 1)`);
+  const late = { ...LEAD, id: "l-late", full_name: "Late Person", email: "late@example.com" };
+  const { root } = fullExport({ leads: [LEAD, late] });
+
+  const dry = makeDeps({ root, db });
+  assert.equal((await run({ dryRun: true, target: "production", mode: "delta", deps: dry.deps })).outcome, "dry run");
+  assert.ok(dry.log.includes("delta: 1 row(s) of the export are not in D1 yet, the rest are kept as they are"));
+  assert.ok(dry.log.some((l) => /would insert 1 rows in 27 tables/.test(l)));
+  assert.equal(count(db, "leads"), 2);
+
+  const t = makeDeps({ root, db });
+  const res = await run({ dryRun: false, target: "production", mode: "delta", deps: t.deps });
+  assert.equal(res.outcome, "complete");
+  assert.equal(count(db, "leads"), 3);
+  assert.equal(db.prepare("SELECT full_name FROM leads WHERE id = 'l-late'").get().full_name, "Late Person");
+  assert.equal(db.prepare("SELECT name FROM counties WHERE id = 'c-1'").get().name, "Edited on the site");
+  assert.ok(t.log.includes("table leads: export 2, d1 3, in d1 yes, d1 only 1"));
+  assert.ok(t.log.includes("table counties: export 2, d1 2, in d1 yes, d1 only 0"));
+  assert.equal(t.log.at(-1), "copy complete");
+});
+
+test("delta keeps a file the site replaced and puts only the files the bucket lacks", async () => {
+  const first = fullExport({ leads: [LEAD] });
+  const db = memoryD1();
+  const r2 = new Map();
+  await run({ dryRun: false, target: "production", deps: makeDeps({ root: first.root, db, r2 }).deps });
+  const [replaced, dropped] = [...r2.keys()];
+  // after the switch: an admin replaces one image under the same name; the other is gone from the bucket
+  r2.set(replaced, { body: Buffer.from("replaced on the site"), type: "image/png" });
+  r2.delete(dropped);
+
+  const t = makeDeps({ root: first.root, db, r2 });
+  assert.equal((await run({ dryRun: false, target: "production", mode: "delta", deps: t.deps })).outcome, "complete");
+  assert.equal(r2.get(replaced).body.toString(), "replaced on the site");
+  assert.ok(r2.has(dropped));
+  assert.equal(t.calls.r2Puts, 1);
+  assert.ok(t.log.includes("delta: 1 file(s) put, 1 already in the bucket kept as they are"));
+  assert.ok(t.log.includes("media: export 2, r2 2 (kept 1), in r2 yes"));
+});
+
+test("delta statements never update a row that is there", () => {
+  const sql = upsertStatement("counties", { id: "c", slug: "s", name: "n", short_name: "sn" }, undefined, undefined, { insertOnly: true });
+  assert.match(sql, /ON CONFLICT \("id"\) DO NOTHING;$/);
+  assert.doesNotMatch(sql, /DO UPDATE/);
+});
+
+test("realDeps for production names mmg-law-production and mmg-law-media, never staging", () => {
+  const dir = mkdtempSync(join(tmpdir(), "copy-prod-"));
+  const log = join(dir, "args.jsonl");
+  const fake = join(dir, "fake-wrangler.cjs");
+  writeFileSync(fake, `require("node:fs").appendFileSync(${JSON.stringify(log)}, JSON.stringify(process.argv.slice(2)) + "\\n");`);
+  const real = realDeps(dir, "production", {}, { wrangler: [process.execPath, fake] });
+  real.d1File(join(dir, "x.sql"));
+  real.r2Put("a.png", join(dir, "x.sql"), "image/png");
+  const calls = readFileSync(log, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  assert.deepEqual(calls[0].slice(0, 4), ["d1", "execute", "mmg-law-production", "--remote"]);
+  assert.deepEqual(calls[1].slice(0, 4), ["r2", "object", "put", "mmg-law-media/a.png"]);
+  assert.ok(!JSON.stringify(calls).includes("staging"));
 });

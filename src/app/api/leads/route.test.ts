@@ -129,6 +129,39 @@ describe("lead persistence acknowledgement (all transports mocked)", () => {
     expect(response.status).toBe(429);
     expect(mocks.insert).not.toHaveBeenCalled();
   });
+  it("counts a failed attempt only toward the wide attempt limit, never toward the 5 enquiries (MMG-M8)", async () => {
+    const res = await POST(request({ ...fixture, phone: "12" }));
+    expect(res.status).toBe(400);
+    expect(mocks.limit.mock.calls.map((c) => [String(c[0]).split(":")[0], c[1]])).toEqual([
+      ["leads-attempt", 20],
+    ]);
+    mocks.limit.mockClear();
+    mocks.turnstile.mockResolvedValueOnce({ ok: false, reason: "invalid-input-response" });
+    expect((await POST(request())).status).toBe(400);
+    expect(mocks.limit.mock.calls.map((c) => String(c[0]).split(":")[0])).toEqual(["leads-attempt"]);
+  });
+  it("does not tell the client why the verification failed, and asks for the form's action (MMG-M10)", async () => {
+    mocks.turnstile.mockResolvedValueOnce({ ok: false, reason: "invalid-input-secret" });
+    const response = await POST(request());
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ ok: false, error: "turnstile-failed" });
+    expect(mocks.turnstile.mock.calls[0][2]).toBe("lead-form");
+  });
+  it("counts a checked enquiry toward the limit of 5 and answers 429 when it is used up (MMG-M8)", async () => {
+    await POST(request());
+    expect(mocks.limit.mock.calls.map((c) => [String(c[0]).split(":")[0], c[1]])).toEqual([
+      ["leads-attempt", 20],
+      ["leads", 5],
+    ]);
+    mocks.limit.mockImplementation(async (key: string) =>
+      key.startsWith("leads:") ? { allowed: false, retryAfterSeconds: 1200 } : { allowed: true },
+    );
+    mocks.insert.mockClear();
+    const response = await POST(request());
+    expect(response.status).toBe(429);
+    expect(response.headers.get("retry-after")).toBe("1200");
+    expect(mocks.insert).not.toHaveBeenCalled();
+  });
   it("stores the real consent choice: unticked is accepted and stored as false", async () => {
     const response = await POST(
       request({ ...fixture, consent_contact: false }),

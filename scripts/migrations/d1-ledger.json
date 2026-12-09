@@ -1,0 +1,7 @@
+{
+  "_note": "Audit MMG-M17. Every file in supabase/migrations must be listed here with the migrations/d1 file that carries the same change, or null when the change needs nothing in D1 (say why in reasons). ledger.test.mjs fails otherwise. Postgres schema changes are frozen until the cutover (CLAUDE.md).",
+  "portedThrough": "0040",
+  "portedInto": "0001_schema.sql",
+  "after": {},
+  "reasons": {}
+}

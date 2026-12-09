@@ -89,24 +89,12 @@ describe("detectSpam", () => {
     expect(submittedTooFast(Number.NaN)).toBe(false);
   });
 
-  it("flags a URL in the name field", () => {
-    expect(detectSpam({ fullName: "http://spam.example" })).toBe(true);
-  });
-
-  it("flags 3+ URLs in the description", () => {
+  it("leaves links to the schema, which refuses them with a message (MMG-M10)", () => {
+    expect(detectSpam({ fullName: "http://spam.example" })).toBe(false);
     expect(
       detectSpam({
         fullName: "Jane Doe",
         description: "https://a.com https://b.com www.c.com",
-      }),
-    ).toBe(true);
-  });
-
-  it("allows exactly 2 URLs (threshold is 3)", () => {
-    expect(
-      detectSpam({
-        fullName: "Jane Doe",
-        description: "see https://a.com and https://b.com",
       }),
     ).toBe(false);
   });

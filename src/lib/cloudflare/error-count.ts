@@ -3,7 +3,8 @@
  *
  * The Worker entry (cloudflare/worker.ts) calls this for every response with a
  * 5xx status. It stores a count per environment, route group and hour in the
- * database (supabase/migrations/0040_error_counts.sql) and nothing else: no
+ * database (supabase/migrations/0040_error_counts.sql, or the D1 table of
+ * migrations/d1/0001_schema.sql when the Worker runs on D1) and nothing else: no
  * path, no query string, no address, no header, nothing a visitor typed. The
  * route group is cut down to at most two lowercase words.
  *
@@ -108,7 +109,25 @@ export function envName(siteUrl: string | undefined): ErrorCountEnv {
   }
 }
 
+/** The D1 binding as far as the counter needs it (a subset of D1Database). */
+export type CounterD1 = {
+  prepare(sql: string): { bind(...values: unknown[]): unknown };
+  batch(statements: unknown[]): Promise<unknown>;
+};
+
+/** Same SQL as bump_error_count in src/lib/db/d1Rpcs.ts: add one, drop rows older than 30 days, one batch. */
+const D1_BUMP = `INSERT INTO error_counts (env, route, hour, count)
+  VALUES (?, ?, strftime('%Y-%m-%dT%H:00:00.000Z', 'now'), 1)
+  ON CONFLICT (env, route, hour) DO UPDATE SET count = error_counts.count + 1`;
+const D1_PRUNE = `DELETE FROM error_counts WHERE hour < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-30 days')`;
+
 export type CounterOptions = {
+  /**
+   * The D1 database (binding DB). When it is given the count goes there and the
+   * Supabase address and key are not used (the Worker passes it only when
+   * DATA_PROVIDER is d1, OPS-367).
+   */
+  db?: CounterD1;
   /** The Supabase project address (NEXT_PUBLIC_SUPABASE_URL). */
   url?: string;
   /** The service role key (SUPABASE_SERVICE_ROLE_KEY). Only ever sent to that address. */
@@ -124,7 +143,7 @@ export type Counter = {
 };
 
 export function makeCounter(options: CounterOptions): Counter {
-  const { url, key, env } = options;
+  const { db, url, key, env } = options;
   const fetchImpl = options.fetchImpl ?? fetch;
   const now = options.now ?? Date.now;
   let windowStart = 0;
@@ -132,7 +151,7 @@ export function makeCounter(options: CounterOptions): Counter {
 
   return {
     async count(pathname: string): Promise<void> {
-      if (!url || !key) return;
+      if (!db && (!url || !key)) return;
       const t = now();
       if (t - windowStart >= 60_000) {
         windowStart = t;
@@ -141,6 +160,15 @@ export function makeCounter(options: CounterOptions): Counter {
       // Above this many a minute the alarm has long been on: drop the rest.
       if (inWindow >= MAX_COUNTS_PER_MINUTE) return;
       inWindow += 1;
+      if (db) {
+        try {
+          await db.batch([db.prepare(D1_BUMP).bind(env, routeGroup(pathname)), db.prepare(D1_PRUNE).bind()]);
+        } catch {
+          // Dropped on purpose, as below.
+        }
+        return;
+      }
+      if (!url || !key) return;
       try {
         const res = await fetchImpl(
           `${url.replace(/\/+$/, "")}/rest/v1/rpc/bump_error_count`,

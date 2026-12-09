@@ -42,6 +42,16 @@ export const MAX_ERRORS_3H = 10;
 // first appear in /api/health.
 export const ERRORS_QUIET_UNTIL = "2026-11-18T08:00:00Z";
 
+// MMG-L1: /api/health also shows heldLeadsStale, the number of enquiries the
+// front Worker has held for more than two hours. The replay puts a held
+// enquiry into leads within minutes once a database answers, so one older than
+// two hours means the replay is off or failing, and R2 deletes held enquiries
+// after 7 days. Any such enquiry fails the run. A new alarm starts quiet, as
+// the two above: until this time it prints a warning and the run stays green.
+// Tuesday 2026-12-15 00:00 PST; keep it at least 24 hours after the number
+// first appears in /api/health.
+export const HELD_QUIET_UNTIL = "2026-12-15T08:00:00Z";
+
 export class CheckFailed extends Error {
   constructor(path, reason) {
     super(`${path}: ${String(reason).slice(0, 200)}`);
@@ -110,6 +120,24 @@ export function checkErrors(body, { max = MAX_ERRORS_3H, now = Date.now(), log =
   return `errors: ${e3} in 3h, ${e24} in 24h`;
 }
 
+// Held enquiries older than two hours (MMG-L1). Returns the line to print. No
+// number (an app without the field yet, or R2 could not be listed) is not a
+// failure; a stale count above 0 fails the run, except in the quiet time.
+export function checkHeld(body, { now = Date.now(), log = () => {} } = {}) {
+  const stale = body?.heldLeadsStale;
+  const held = body?.heldLeads;
+  if (!isCount(stale)) return "held: not counted";
+  const line = `held: ${isCount(held) ? held : "?"} waiting, ${stale} over 2h`;
+  if (stale > 0) {
+    if (now < Date.parse(HELD_QUIET_UNTIL)) {
+      log(`::warning::health monitor (quiet): ${stale} held enquiries are older than 2 hours`);
+      return `${line} (quiet)`;
+    }
+    throw new CheckFailed("/api/health held", `${stale} held enquiries are older than 2 hours (is the replay running?)`);
+  }
+  return line;
+}
+
 // Runs the checks once. Returns the lines it printed (for tests); throws
 // CheckFailed on the first failure.
 export async function runChecks(get, { log = () => {}, withHealth = false, now = Date.now(), maxErrors3h = MAX_ERRORS_3H } = {}) {
@@ -161,6 +189,7 @@ export async function runChecks(get, { log = () => {}, withHealth = false, now =
       say("database: ok");
       // The last check of the run: a server error count never hides a page or database failure.
       say(checkErrors(body, { max: maxErrors3h, now, log }));
+      say(checkHeld(body, { now, log }));
     }
   }
 

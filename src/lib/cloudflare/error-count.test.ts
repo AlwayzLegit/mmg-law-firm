@@ -277,6 +277,63 @@ describe("makeCounter", () => {
   });
 });
 
+describe("makeCounter on D1 (OPS-367)", () => {
+  function fakeDb(fail = false) {
+    const calls: { sql: string; values: unknown[] }[] = [];
+    const batches: unknown[][] = [];
+    const db = {
+      prepare(sql: string) {
+        return {
+          bind(...values: unknown[]) {
+            const stmt = { sql, values };
+            calls.push(stmt);
+            return stmt;
+          },
+        };
+      },
+      async batch(statements: unknown[]) {
+        batches.push(statements);
+        if (fail) throw new Error(`boom ${KEY}`);
+        return [];
+      },
+    };
+    return { db, calls, batches };
+  }
+
+  it("writes the count to D1 in one batch and sends nothing to Supabase", async () => {
+    const { db, calls, batches } = fakeDb();
+    const fetchImpl = vi.fn<typeof fetch>(async () => new Response("", { status: 200 }));
+    await makeCounter({ db, url: URL_, key: KEY, env: "production", fetchImpl }).count(
+      "/api/leads?email=a@b.c",
+    );
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(batches).toHaveLength(1);
+    expect(calls).toHaveLength(2);
+    expect(calls[0]!.sql).toMatch(/^INSERT INTO error_counts \(env, route, hour, count\)/);
+    expect(calls[0]!.sql).toMatch(/ON CONFLICT \(env, route, hour\) DO UPDATE SET count = error_counts\.count \+ 1/);
+    expect(calls[0]!.values).toEqual(["production", "/api/leads"]);
+    expect(calls[1]!.sql).toMatch(/^DELETE FROM error_counts WHERE hour < /);
+    expect(calls[1]!.values).toEqual([]);
+    expect(JSON.stringify(calls)).not.toMatch(/email|a@b\.c/);
+  });
+
+  it("counts on D1 without a Supabase address or key", async () => {
+    const { db, calls } = fakeDb();
+    await makeCounter({ db, env: "staging" }).count("/admin/leads/123");
+    expect(calls[0]!.values).toEqual(["staging", "/admin"]);
+  });
+
+  it("swallows a failed batch and keeps the 20 a minute limit", async () => {
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { db, batches } = fakeDb(true);
+    const counter = makeCounter({ db, env: "production", now: () => 5_000_000 });
+    for (let i = 0; i < 30; i++) await expect(counter.count("/page")).resolves.toBeUndefined();
+    expect(batches).toHaveLength(MAX_COUNTS_PER_MINUTE);
+    expect(spy).not.toHaveBeenCalled();
+    spy.mockRestore();
+  });
+});
+
 describe("withErrorCount", () => {
   it("returns the very same response and records a 5xx once", async () => {
     const res = new Response("oops", { status: 503 });

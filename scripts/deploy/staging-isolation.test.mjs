@@ -116,8 +116,8 @@ test("the real wrangler.jsonc parses, and the answer for it is one of the two kn
   // Before OPS-467 merges staging has no D1 of its own; after it, no reason is left.
   assert.ok(Array.isArray(reasons));
   if (reasons.length > 0) assert.ok(reasons.includes("env.staging has no D1 binding DB"), reasons.join("; "));
-  // Production (the top level) must never be switched by this file.
-  assert.equal(config.vars?.DATA_PROVIDER, undefined);
+  // Since OPS-367 production has its own D1 and media bucket; staging still shares neither.
+  assert.deepEqual(reasons, []);
 });
 
 test("the deploy workflow withholds exactly the listed keys", () => {

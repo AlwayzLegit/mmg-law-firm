@@ -4,6 +4,7 @@ import { FIRM } from "@/lib/constants";
 
 import {
   DRAFT_PREFIX,
+  deleteDraftWith,
   draftKey,
   draftWith,
   markDraftUsedWith,
@@ -224,5 +225,24 @@ describe("reading and retiring a draft", () => {
     expect(await readStoredDraftWith(bucket, "../x")).toBeNull();
     bucket.store.set(draftKey(LEAD), "not json");
     expect(await readStoredDraftWith(bucket, LEAD)).toBeNull();
+  });
+});
+
+// Audit MMG-M19: "delete personal data" also removes the stored draft reply.
+describe("deleting a draft", () => {
+  it("deletes the lead's object, and answers false without a bucket, a delete or a good id", async () => {
+    const bucket = memoryBucket();
+    bucket.store.set(draftKey(LEAD), JSON.stringify({ body: GOOD, createdAt: "t", usedAt: null }));
+    expect(await deleteDraftWith(bucket, LEAD)).toBe(false); // this fake has no delete
+    const withDelete = Object.assign(bucket, {
+      delete: vi.fn(async (k: string) => {
+        bucket.store.delete(k);
+      }),
+    });
+    expect(await deleteDraftWith(withDelete, "../x")).toBe(false);
+    expect(await deleteDraftWith(null, LEAD)).toBe(false);
+    expect(await deleteDraftWith(withDelete, LEAD)).toBe(true);
+    expect(withDelete.delete).toHaveBeenCalledWith(draftKey(LEAD));
+    expect(await readStoredDraftWith(withDelete, LEAD)).toBeNull();
   });
 });
