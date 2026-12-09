@@ -65,14 +65,43 @@ function uniqueUrls(urls: ReadonlyArray<string | null | undefined>): string[] {
   return out;
 }
 
+/** Hosts whose URL the admin manages in firm_settings. A saved value
+ *  replaces the built-in profile for that host instead of sitting beside it. */
+const DB_MANAGED_HOSTS = {
+  yelp_url: "yelp.com",
+  super_lawyers_url: "superlawyers.com",
+} as const;
+
+function hostOf(url: string): string {
+  try {
+    return new URL(url).hostname.toLowerCase();
+  } catch {
+    return "";
+  }
+}
+
+function onHost(url: string, host: string): boolean {
+  const h = hostOf(url);
+  return h === host || h.endsWith(`.${host}`);
+}
+
 /** Build the firm-level sameAs array used in the LegalService JSON-LD:
  *  the DB-managed Yelp and Super Lawyers URLs first, then the firm's other
- *  public profiles. Empty values and repeats are dropped. */
+ *  public profiles. A DB value overrides the built-in profile on the same
+ *  host. Empty values and repeats are dropped. */
 export function firmSameAs(settings: FirmSettings): string[] {
+  const overridden = (Object.keys(DB_MANAGED_HOSTS) as Array<
+    keyof typeof DB_MANAGED_HOSTS
+  >)
+    .filter((key) => Boolean(settings[key]?.trim()))
+    .map((key) => DB_MANAGED_HOSTS[key]);
+  const builtIn = FIRM_PROFILES.firm.filter(
+    (url) => !overridden.some((host) => onHost(url, host)),
+  );
   return uniqueUrls([
     settings.yelp_url,
     settings.super_lawyers_url,
-    ...FIRM_PROFILES.firm,
+    ...builtIn,
   ]);
 }
 

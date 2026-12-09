@@ -25,6 +25,21 @@ describe("JSON-LD sameAs", () => {
     expect(urls).toHaveLength(FIRM_PROFILES.firm.length);
   });
 
+  it("lets an admin-saved Yelp or Super Lawyers URL replace the built-in one", () => {
+    const urls = firmSameAs({
+      ...base,
+      yelp_url: "https://www.yelp.com/biz/mmg-law-firm-new",
+      super_lawyers_url: "https://profiles.superlawyers.com/firm/new.html",
+    });
+    expect(urls.filter((u) => u.includes("yelp.com"))).toEqual([
+      "https://www.yelp.com/biz/mmg-law-firm-new",
+    ]);
+    expect(urls.filter((u) => u.includes("superlawyers.com"))).toEqual([
+      "https://profiles.superlawyers.com/firm/new.html",
+    ]);
+    expect(urls).toContain("https://maps.google.com/?cid=1984579729672956329");
+  });
+
   it("keeps the attorney's own profiles on the Person node", () => {
     const urls = attorneySameAs();
     expect(urls).toContain(
