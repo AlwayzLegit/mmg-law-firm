@@ -14,6 +14,7 @@ import {
   routeGroup,
   withErrorCount,
   type Counter,
+  type CounterD1,
 } from "../src/lib/cloudflare/error-count";
 import { cachedImage, isImageRequest } from "../src/lib/cloudflare/image-cache";
 import { isCacheableDocumentRequest } from "../src/lib/cloudflare/page-cache";
@@ -37,6 +38,9 @@ type Env = {
   /** Worker secrets (deploy workflow). Used only to count server errors (OPS-21). */
   NEXT_PUBLIC_SUPABASE_URL?: string;
   SUPABASE_SERVICE_ROLE_KEY?: string;
+  /** "d1" when the site's data is on D1 (src/lib/db/provider.ts); the counter then writes to DB (OPS-367). */
+  DATA_PROVIDER?: string;
+  DB?: CounterD1;
   /** Next build id (deploy workflow); marks pages so the front Worker stores only this build's. */
   BUILD_ID?: string;
 };
@@ -53,6 +57,7 @@ function withBuildId(res: Response, buildId: string | undefined): Response {
 let errorCounter: Counter | undefined;
 function counterFor(env: Env): Counter {
   errorCounter ??= makeCounter({
+    db: env.DATA_PROVIDER === "d1" ? env.DB : undefined,
     url: env.NEXT_PUBLIC_SUPABASE_URL,
     key: env.SUPABASE_SERVICE_ROLE_KEY,
     env: envName(env.NEXT_PUBLIC_SITE_URL),

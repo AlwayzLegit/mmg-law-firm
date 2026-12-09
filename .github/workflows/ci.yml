@@ -54,6 +54,10 @@ jobs:
       - name: Tests
         run: pnpm test
 
+      # Audit MMG-M13: lint was clean but nothing ran it. Warnings do not fail.
+      - name: Lint
+        run: pnpm lint
+
       # OPS-430: the Supabase safety export (scripts/supabase-export), run against fakes.
       # node:test, not vitest: the vitest include is src/**/*.test.ts only. No secret.
       - name: Export tests
@@ -63,6 +67,11 @@ jobs:
       # fake R2 calls. node:test, no secret.
       - name: Staging copy tests
         run: node --test scripts/staging-copy/copy.test.mjs
+
+      # Audit MMG-M17: a new supabase/migrations file must name its D1 counterpart
+      # in scripts/migrations/d1-ledger.json. node:test, no secret.
+      - name: Migration ledger
+        run: node --test scripts/migrations/ledger.test.mjs
 
   # OPS-362 (part 1 of OPS-353): the D1 data layer against a real D1 engine.
   # The "Tests" step above already runs the client and schema tests in Node's

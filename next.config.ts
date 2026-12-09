@@ -2,6 +2,12 @@ import type { NextConfig } from "next";
 import createMDX from "@next/mdx";
 import { withSentryConfig } from "@sentry/nextjs";
 
+import { supabaseHost } from "./src/lib/supabase/host";
+
+// MMG-L7: only this site's own Supabase project, never *.supabase.co. No
+// project URL at build time (D1 with media on R2) means no Supabase host.
+const SUPABASE_HOST = supabaseHost();
+
 /** Next sets TURBOPACK before loading this file when Turbopack builds. */
 function isWebpackBuild(): boolean {
   const turbopack = process.env.TURBOPACK;
@@ -57,13 +63,15 @@ const nextConfig: NextConfig = {
     // attorney photos and hero art are effectively static, so re-optimizing
     // them per request is wasted work.
     minimumCacheTTL: 60 * 60 * 24 * 30,
-    remotePatterns: [
-      {
-        protocol: "https",
-        hostname: "*.supabase.co",
-        pathname: "/storage/v1/object/public/**",
-      },
-    ],
+    remotePatterns: SUPABASE_HOST
+      ? [
+          {
+            protocol: "https",
+            hostname: SUPABASE_HOST,
+            pathname: "/storage/v1/object/public/**",
+          },
+        ]
+      : [],
   },
   async redirects() {
     // 301s from legacy Squarespace URLs to their new homes, preserving the

@@ -8,10 +8,12 @@ import {
   FALLBACK_MARKER,
   FALLBACK_QUIET_UNTIL,
   FORM_MARKERS,
+  HELD_QUIET_UNTIL,
   MAX_ERRORS_3H,
   PRODUCTION_URL,
   USER_AGENT,
   checkErrors,
+  checkHeld,
   makeGet,
   applyEnv,
   parseArgs,
@@ -380,4 +382,40 @@ test("applyEnv leaves /api/health out only when PROBE_SKIP_HEALTH is 1 (OPS-398)
   assert.equal(applyEnv(opts, { PROBE_SKIP_HEALTH: "0" }).withHealth, true);
   assert.equal(applyEnv(opts, { PROBE_SKIP_HEALTH: "1" }).withHealth, false);
   assert.equal(applyEnv(parseArgs([]), { PROBE_SKIP_HEALTH: "1" }).withHealth, false);
+});
+
+// MMG-L1: held enquiries older than two hours.
+const H_AFTER = Date.parse(HELD_QUIET_UNTIL) + 60_000;
+const H_BEFORE = Date.parse(HELD_QUIET_UNTIL) - 60_000;
+const heldBody = (heldLeads, heldLeadsStale) =>
+  JSON.stringify({ ok: true, status: "healthy", env: "production", failing: [], errors24h: 0, errors3h: 0, heldLeads, heldLeadsStale });
+
+test("held enquiries none over 2 hours pass and print the numbers after the error line", async () => {
+  const r = await withErrors(heldBody(3, 0), { now: H_AFTER });
+  assert.equal(r.error, undefined);
+  assert.ok(r.lines.includes("held: 3 waiting, 0 over 2h"));
+  assert.ok(r.lines.indexOf("held: 3 waiting, 0 over 2h") > r.lines.indexOf("errors: 0 in 3h, 0 in 24h"));
+  assert.equal(r.lines.at(-1), "health: OK");
+});
+
+test("a held enquiry over 2 hours fails the run after the quiet date", async () => {
+  const r = await withErrors(heldBody(2, 1), { now: H_AFTER });
+  assert.match(r.error, /^\/api\/health held: 1 held enquiries are older than 2 hours/);
+});
+
+test("before the held quiet date a stale count is a quiet warning", async () => {
+  const r = await withErrors(heldBody(2, 2), { now: H_BEFORE });
+  assert.equal(r.error, undefined);
+  assert.ok(r.logged.includes("::warning::health monitor (quiet): 2 held enquiries are older than 2 hours"));
+  assert.ok(r.lines.includes("held: 2 waiting, 2 over 2h (quiet)"));
+});
+
+test("no stale number (older app, or R2 not listed) is not a failure", async () => {
+  for (const body of [heldBody(null, null), HEALTHY]) {
+    const r = await withErrors(body, { now: H_AFTER });
+    assert.equal(r.error, undefined);
+    assert.ok(r.lines.includes("held: not counted"));
+  }
+  assert.equal(checkHeld({ heldLeadsStale: "1" }), "held: not counted");
+  assert.ok(Number.isFinite(Date.parse(HELD_QUIET_UNTIL)));
 });

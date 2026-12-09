@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { countHeldLeads } from "./held-count";
+import { HELD_STALE_MS, countHeldLeads, readHeldLeads } from "./held-count";
 
 describe("countHeldLeads", () => {
   it("counts held objects and leaves selftest objects out", async () => {
@@ -54,5 +54,34 @@ describe("countHeldLeads", () => {
         },
       }),
     ).toBeNull();
+  });
+
+  it("counts held objects older than two hours as stale, selftest left out (MMG-L1)", async () => {
+    const now = Date.parse("2026-12-08T12:00:00Z");
+    const bucket = {
+      list: async () => ({
+        objects: [
+          { key: "held-leads/d/a.json", uploaded: new Date(now - HELD_STALE_MS - 1) },
+          { key: "held-leads/d/b.json", uploaded: new Date(now - HELD_STALE_MS + 60_000) },
+          { key: "held-leads/d/c.json", uploaded: "2026-12-01T00:00:00Z" },
+          { key: "held-leads/d/d.json" },
+          { key: "held-leads/selftest/e.json", uploaded: new Date(0) },
+        ],
+        truncated: false,
+      }),
+    };
+    expect(HELD_STALE_MS).toBe(2 * 60 * 60 * 1000);
+    expect(await readHeldLeads(bucket, now)).toEqual({ count: 4, stale: 2 });
+  });
+
+  it("gives null for both numbers when there is no bucket or the list throws", async () => {
+    expect(await readHeldLeads(null)).toEqual({ count: null, stale: null });
+    expect(
+      await readHeldLeads({
+        list: async () => {
+          throw new Error("r2 down");
+        },
+      }),
+    ).toEqual({ count: null, stale: null });
   });
 });

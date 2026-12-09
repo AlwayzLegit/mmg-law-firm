@@ -306,7 +306,7 @@ export function LeadForm({
 
       <Form {...form}>
         <form
-          onSubmit={form.handleSubmit(onSubmit)}
+          onSubmit={(e) => void form.handleSubmit(onSubmit)(e)}
           // Load the validation chunk as soon as the visitor engages.
           onFocus={() => void preloadLeadValidation().catch(() => {})}
           method="post"

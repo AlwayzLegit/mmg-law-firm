@@ -188,7 +188,7 @@ export function V3LeadForm({
         <p style={{ fontSize: 26, lineHeight: 1.25, color: "#131a20" }}>{fmt(copy.successTitle, { name: sent })}</p>
         <p style={{ marginTop: 12, fontSize: 16.5, lineHeight: 1.6, color: "#3a434a" }}>
           {copy.successBody}{" "}
-          <a href={`tel:${FIRM.phoneTel}`} style={{ color: "#987022" }}>
+          <a href={`tel:${FIRM.phoneTel}`} style={{ color: "#8a5a1c" }}>
             {FIRM.phone}
           </a>
           .
@@ -209,6 +209,8 @@ export function V3LeadForm({
     ...textareaStyle,
   };
   const errStyle: CSSProperties = { marginTop: 4, fontSize: 13.5, color: "#a12a1d" };
+  // MMG-L6: each error paragraph has an id and its field
+  // points to it with aria-describedby, so a screen reader says why, not only "invalid".
   // English pages keep the schema's specific wording; localized pages show
   // the dictionary's per-field text (the Zod schema is English-only).
   const fieldError = (field: keyof LeadFormCopy["fieldErrors"]): string | undefined =>
@@ -226,24 +228,24 @@ export function V3LeadForm({
       return (
         <div key={f.name} style={{ minWidth: 0 }}>
           {sr}
-          <input id={fid} type="text" autoComplete="name" placeholder={f.placeholder} style={input} className="v3-field" aria-invalid={!!errors.full_name} {...form.register("full_name")} />
-          {errors.full_name ? <p style={errStyle}>{fieldError("full_name")}</p> : null}
+          <input id={fid} type="text" autoComplete="name" placeholder={f.placeholder} style={input} className="v3-field" aria-invalid={!!errors.full_name} aria-describedby={errors.full_name ? `${fid}-err` : undefined} {...form.register("full_name")} />
+          {errors.full_name ? <p id={`${fid}-err`} style={errStyle}>{fieldError("full_name")}</p> : null}
         </div>
       );
     if (f.name === "phone")
       return (
         <div key={f.name} style={{ minWidth: 0 }}>
           {sr}
-          <input id={fid} type="tel" autoComplete="tel" placeholder={f.placeholder} style={input} className="v3-field" aria-invalid={!!errors.phone} {...form.register("phone")} />
-          {errors.phone ? <p style={errStyle}>{fieldError("phone")}</p> : null}
+          <input id={fid} type="tel" autoComplete="tel" placeholder={f.placeholder} style={input} className="v3-field" aria-invalid={!!errors.phone} aria-describedby={errors.phone ? `${fid}-err` : undefined} {...form.register("phone")} />
+          {errors.phone ? <p id={`${fid}-err`} style={errStyle}>{fieldError("phone")}</p> : null}
         </div>
       );
     if (f.name === "email")
       return (
         <div key={f.name} style={{ minWidth: 0 }}>
           {sr}
-          <input id={fid} type="email" autoComplete="email" placeholder={f.placeholder} style={input} className="v3-field" aria-invalid={!!errors.email} {...form.register("email")} />
-          {errors.email ? <p style={errStyle}>{fieldError("email")}</p> : null}
+          <input id={fid} type="email" autoComplete="email" placeholder={f.placeholder} style={input} className="v3-field" aria-invalid={!!errors.email} aria-describedby={errors.email ? `${fid}-err` : undefined} {...form.register("email")} />
+          {errors.email ? <p id={`${fid}-err`} style={errStyle}>{fieldError("email")}</p> : null}
         </div>
       );
     if (f.tag === "select")
@@ -272,8 +274,8 @@ export function V3LeadForm({
     return (
       <div key={f.name} style={{ minWidth: 0 }}>
         {sr}
-        <textarea id={fid} rows={3} maxLength={DESCRIPTION_MAX} placeholder={f.placeholder} style={textarea} className="v3-field" aria-invalid={!!errors.description} {...form.register("description")} />
-        {errors.description ? <p style={errStyle}>{fieldError("description")}</p> : null}
+        <textarea id={fid} rows={3} maxLength={DESCRIPTION_MAX} placeholder={f.placeholder} style={textarea} className="v3-field" aria-invalid={!!errors.description} aria-describedby={errors.description ? `${fid}-err` : undefined} {...form.register("description")} />
+        {errors.description ? <p id={`${fid}-err`} style={errStyle}>{fieldError("description")}</p> : null}
       </div>
     );
   };
@@ -284,7 +286,7 @@ export function V3LeadForm({
   return (
     <form
       id={id}
-      onSubmit={form.handleSubmit(onSubmit)}
+      onSubmit={(e) => void form.handleSubmit(onSubmit)(e)}
       method="post"
       noValidate
       style={{ display: "grid", gap: 14, ...formStyle }}
@@ -301,10 +303,10 @@ export function V3LeadForm({
       {rest.map(renderField)}
 
       <label style={{ display: "grid", gridTemplateColumns: "20px 1fr", gap: 10, alignItems: "start", fontSize: 13, lineHeight: 1.5, color: "#3a434a", cursor: "pointer" }}>
-        <input type="checkbox" style={{ width: 18, height: 18, marginTop: 2, accentColor: "#987022" }} aria-invalid={!!errors.consent_contact} {...form.register("consent_contact")} />
+        <input type="checkbox" style={{ width: 18, height: 18, marginTop: 2, accentColor: "#987022" }} aria-invalid={!!errors.consent_contact} aria-describedby={errors.consent_contact ? `${uid}-consent-err` : undefined} {...form.register("consent_contact")} />
         <span>{copy.consent}</span>
       </label>
-      {errors.consent_contact ? <p style={errStyle}>{fieldError("consent_contact")}</p> : null}
+      {errors.consent_contact ? <p id={`${uid}-consent-err`} style={errStyle}>{fieldError("consent_contact")}</p> : null}
 
       <Turnstile siteKey={process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY ?? ""} onToken={onToken} action="lead-form" />
       {errors.turnstileToken ? <p style={errStyle}>{fieldError("turnstileToken")}</p> : null}

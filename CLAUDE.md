@@ -1,14 +1,56 @@
-# MMG Law Firm — Build Handoff
+# MMG Law Firm: working notes for agents
 
-> **You are Claude Code.** This document is the single source of truth for the build. The full original handoff lives at the bottom of this file in the **Original Spec** section. The top of the file captures decisions and deviations made during the build.
+> **You are Claude Code.** Read "Current state" first: it is how the site runs today and wins wherever the older sections below disagree. The **Original spec** at the bottom is the October 2026 build handoff. Its non-negotiable constraints and hard rules (§0, §17) still bind every change. Deploy and operating detail lives in `DEPLOY.md`.
 
 @AGENTS.md
 
 ---
 
+## Current state (December 2026, audit MMG-M14)
+
+### Hosting: two Cloudflare Workers, no Vercel
+
+- **Front Worker** `mmg-law-firm-front` (`cloudflare/front.ts`, `wrangler.front.jsonc`) owns `www.mmg-lawfirm.com` and the apex. It serves stored pages from the R2 bucket `mmg-law-firm-cache` and calls the app Worker through a service binding.
+- **App Worker** `mmg-law-firm` (`cloudflare/worker.ts`, `wrangler.jsonc`) is the Next.js app built by OpenNext. Crons are declared in `wrangler.jsonc` and mirrored in `src/lib/cron/schedules.ts` (a test keeps them equal); they run on production only.
+- Deploys go through `.github/workflows/cloudflare-deploy.yml` and `cloudflare-deploy-target.yml`: staging first, a probe, then production behind the owner's approval click. Deploy only through these workflows, and never a branch to production.
+- Vercel is retired (its rollback window ended Nov 24, 2026). Do not add anything that depends on it.
+
+### Three provider switches
+
+Unset means Supabase. Each is read through one module, never directly:
+
+| Variable | Value that flips it | Module |
+|---|---|---|
+| `DATA_PROVIDER` | `d1` | `src/lib/db/provider.ts` |
+| `AUTH_PROVIDER` | `better-auth` (needs `DATA_PROVIDER=d1`) | `src/lib/auth/provider.ts` |
+| `STORAGE_PROVIDER` | `r2` | `src/lib/storage/provider.ts` |
+
+- **Production** has all three unset and reads Supabase until the cutover (OPS-367). The deploy step "Providers" (`scripts/deploy/providers.mjs`) reads each target's providers from `wrangler.jsonc`, so the switch is one reviewed change there; `src/lib/db/stagingConfig.test.ts` fails if the top level of `wrangler.jsonc` names them before that change. The cutover steps are in `DEPLOY.md`, "Production cutover (OPS-367)".
+- **Staging** (`mmg-law-firm-staging` behind `mmg-law-firm-front-staging`, `https://staging.mmg-lawfirm.com`) runs all three: its own D1 `mmg-law-staging` and media bucket `mmg-law-media-staging`, no crons.
+- Code must work in both modes. Where you need "can I query", call `isDataConfigured()` from `src/lib/db/configured.ts`, not `isSupabaseConfigured()`.
+
+### Enquiries: never lost, never silent
+
+- `POST /api/leads` validates, checks Turnstile and the rate limit, stores the lead, then emails the firm (retried, MMG-M9), sends a pointer to the Leads board (OPS-372) and asks for a draft reply (OPS-379), all after the response.
+- When the insert fails, the enquiry goes to the firm by a "NOT STORED" email instead (OPS-347).
+- When the app fails or is slow, the front Worker holds the enquiry in R2 under `held-leads/` (OPS-398) and a cron replays it into `leads` (OPS-399). Held copies expire after 7 days. `GET /api/health` reports `heldLeads` and `heldLeadsStale`.
+- The health monitor (`scripts/health/`) reads the live site from outside and alarms on failures.
+
+### Staging rules
+
+- Staging is being cut off from the production database and keys (audit MMG-17, repository variable `STAGING_ISOLATED`). Add nothing that gives staging production data or keys.
+- The staging copy (`scripts/staging-copy/`) loads a production export with client data masked (MMG-M5). Never load real enquiries into staging another way.
+- A rehearsal never reaches production.
+
+### Database schema: frozen on Postgres
+
+Postgres (`supabase/migrations/`) schema changes are frozen until the cutover. A change that cannot wait goes into `migrations/d1/` in the same pull request, and `scripts/migrations/ledger.test.mjs` fails when a new Postgres migration has no D1 entry in its ledger (MMG-M17). Never write to a production database from a session.
+
+---
+
 ## Critical platform notes (read every session)
 
-### Next.js 16 (this scaffold uses 16.2.6, not 15)
+### Next.js 16 (16.4.6, not 15)
 
 The scaffold landed on Next.js 16, which the spec did not anticipate. Important breaking changes from Next.js 15 that this codebase honors:
 
@@ -48,7 +90,7 @@ The repo root is `C:\Users\jetni\Desktop\MMG Law` (the directory name has a spac
 
 ## v3 redesign (Oct 2026) — overrides §11 design system for public pages
 
-Branch `redesign-v3` implements the Claude Design handoff "Redesign v3":
+The public site is the Claude Design handoff "Redesign v3" (merged, live):
 
 - **Brand (public site only):** charcoal `#12171b`, gold `#e8c384` / bronze `#8a5a1c`, ivory `#f8f4ed`; Georgia → Libre Baskerville serif, Lato for eyebrows. Tokens are scoped to `.theme-v3` (marketing layout) in `src/components/v3/v3.css`; the admin keeps the original navy palette.
 - **Specialties:** car, truck, motorcycle accidents lead the nav (`src/lib/v3/nav.ts`).
@@ -56,21 +98,13 @@ Branch `redesign-v3` implements the Claude Design handoff "Redesign v3":
 - **Approved by the user:** the AI portrait rendition of Mihran in the design, and the claim "No recovery, no attorney fees or case expenses."
 - Page copy from the handoff carries `TODO(human): attorney review required`.
 
-## Build cadence
+## Build history
 
-Build in groups (see §8 of the original spec). Commit after each group. If a decision affects more than one group, stop and ask the human before proceeding.
-
-- **Group A**: foundation — root layout, marketing layout, header, footer, error/not-found, legal pages **← in progress**
-- **Group B**: homepage
-- **Group C**: attorney bio + practice areas
-- **Group D**: locations (counties, cities, city × practice)
-- **Group E**: trust pages, blog, contact, admin
-
-Build well. Take the time.
+Groups A to E of the original spec (§8) are built and live. New work goes through a pull request to `main`; if a decision affects more than one area, stop and ask the human before proceeding.
 
 ---
 
-## Original spec (authoritative — read all of it)
+## Original spec (October 2026; the current state above wins where they differ, the hard rules still bind)
 
 ### 0. Project context
 

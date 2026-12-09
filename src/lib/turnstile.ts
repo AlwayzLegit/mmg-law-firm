@@ -13,6 +13,10 @@ const VERIFY_URL = "https://challenges.cloudflare.com/turnstile/v0/siteverify";
 export async function verifyTurnstile(
   token: string,
   remoteIp?: string,
+  // MMG-M10: the widget action this form sets ("lead-form"). A token made by a
+  // widget with another action is refused. A token with no action (the older
+  // form, which sets none) is still accepted.
+  expectedAction?: string,
 ): Promise<{ ok: true } | { ok: false; reason: string }> {
   const secret = env.TURNSTILE_SECRET_KEY;
   if (!secret) {
@@ -52,6 +56,7 @@ export async function verifyTurnstile(
   const data = (await response.json()) as {
     success: boolean;
     "error-codes"?: string[];
+    action?: string;
   };
 
   if (!data.success) {
@@ -59,6 +64,14 @@ export async function verifyTurnstile(
       ok: false,
       reason: (data["error-codes"] ?? ["unknown"]).join(","),
     };
+  }
+  if (
+    expectedAction &&
+    typeof data.action === "string" &&
+    data.action !== "" &&
+    data.action !== expectedAction
+  ) {
+    return { ok: false, reason: "action-mismatch" };
   }
   return { ok: true };
 }

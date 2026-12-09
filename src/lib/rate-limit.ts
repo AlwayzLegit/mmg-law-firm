@@ -12,6 +12,15 @@ const WINDOW_SECONDS = 60 * 60; // 1 hour
 // long the RPC counts as failed and the in-memory bucket decides.
 const RPC_DEADLINE_MS = 3000;
 
+// MMG-M8: after a timed-out RPC, the in-memory bucket decides for this long.
+export const RPC_PAUSE_MS = 30_000;
+let rpcPausedUntil = 0;
+
+/** Tests only: forget a pause after a timed-out RPC. */
+export function resetRateLimitPause(): void {
+  rpcPausedUntil = 0;
+}
+
 /**
  * The part of a rate limit key that is safe to log: the text before the first
  * colon ("leads", "pw-reset", "api"). The part after it can be a visitor's IP
@@ -52,6 +61,11 @@ export async function checkRateLimit(
     return checkInMemory(key, limit);
   }
 
+  // MMG-M8: the lead route now checks two counters. After an RPC that timed
+  // out, the next calls in this isolate skip the RPC for a short while, so a
+  // database that does not answer costs one 3 second wait, not one per counter.
+  if (Date.now() < rpcPausedUntil) return checkInMemory(key, limit);
+
   try {
     const supabase = getServiceSupabase();
     const answer = await withDeadline(
@@ -68,6 +82,7 @@ export async function checkRateLimit(
       console.warn(
         `[rate-limit] RPC timed out for scope=${rateLimitScope(key)}`,
       );
+      rpcPausedUntil = Date.now() + RPC_PAUSE_MS;
       return checkInMemory(key, limit);
     }
     const { data, error } = answer;

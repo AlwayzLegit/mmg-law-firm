@@ -34,6 +34,7 @@ import { readOpenDraft } from "@/lib/leads/drafts";
 import LeadActivity, { type ActivityEvent } from "./lead-activity";
 import LeadMessages, { type LeadMessage } from "./lead-messages";
 import MergeButton from "./merge-button";
+import PrivacyControl from "./privacy-control";
 import NoteCompose from "./note-compose";
 import NoteItem from "./note-item";
 import QuickLog from "./quick-log";
@@ -381,11 +382,13 @@ export default async function LeadDetailPage({ params, searchParams }: Props) {
               <CardTitle className="text-base">Contact</CardTitle>
             </CardHeader>
             <CardContent className="grid gap-3 text-sm">
-              <ContactRow
-                icon={<Phone className="text-primary h-4 w-4" aria-hidden />}
-                value={lead.phone}
-                href={`tel:${lead.phone}`}
-              />
+              {lead.phone ? (
+                <ContactRow
+                  icon={<Phone className="text-primary h-4 w-4" aria-hidden />}
+                  value={lead.phone}
+                  href={`tel:${lead.phone}`}
+                />
+              ) : null}
               {lead.email ? (
                 <ContactRow
                   icon={<Mail className="text-primary h-4 w-4" aria-hidden />}
@@ -665,6 +668,17 @@ export default async function LeadDetailPage({ params, searchParams }: Props) {
               <LeadActivity events={activity} />
             </CardContent>
           </Card>
+
+          {profile.role === "owner" ? (
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-base">Personal data</CardTitle>
+              </CardHeader>
+              <CardContent>
+                <PrivacyControl leadId={lead.id} />
+              </CardContent>
+            </Card>
+          ) : null}
         </div>
       </div>
     </div>
