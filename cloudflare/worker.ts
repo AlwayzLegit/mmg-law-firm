@@ -17,6 +17,7 @@ import {
   type CounterD1,
 } from "../src/lib/cloudflare/error-count";
 import { cachedImage, isImageRequest } from "../src/lib/cloudflare/image-cache";
+import { withMediaAssets, type AssetsLike, type MediaBucketLike } from "../src/lib/cloudflare/media-assets";
 import { isCacheableDocumentRequest } from "../src/lib/cloudflare/page-cache";
 import { BUILD_HEADER } from "../src/lib/cloudflare/page-store";
 import { setPageRenderer } from "../src/lib/cloudflare/page-warm";
@@ -43,6 +44,10 @@ type Env = {
   DB?: CounterD1;
   /** Next build id (deploy workflow); marks pages so the front Worker stores only this build's. */
   BUILD_ID?: string;
+  /** Static files; the image optimizer reads local images through it. */
+  ASSETS?: AssetsLike;
+  /** Media bucket (STORAGE_PROVIDER=r2); /media/ images for the optimizer come from here (OPS-367). */
+  MEDIA?: MediaBucketLike;
 };
 
 /** Tag a page with the build that rendered it (see src/lib/cloudflare/page-store.ts). */
@@ -97,7 +102,11 @@ async function respond(request: Request, env: Env, ctx: ExecutionContext): Promi
   const waitUntil = (p: Promise<unknown>) => ctx.waitUntil(p);
   // Lets a publish re-store the pages it dropped (src/lib/cloudflare/page-warm.ts).
   setPageRenderer((req) => render(req).then((res: Response) => withBuildId(res, env.BUILD_ID)));
-  if (isImageRequest(request)) return cachedImage(request, caches.default, render, waitUntil);
+  // The optimizer reads local images through ASSETS; /media/ files live in R2 (src/lib/cloudflare/media-assets.ts).
+  if (isImageRequest(request)) {
+    const imageEnv = withMediaAssets(env);
+    return cachedImage(request, caches.default, (req) => handler.fetch(req, imageEnv, ctx), waitUntil);
+  }
   // Pages are cached by the front Worker alone: a second copy here would hand
   // it old pages to re-store as new, and purging could not reach that copy.
   if (isCacheableDocumentRequest(request)) {
