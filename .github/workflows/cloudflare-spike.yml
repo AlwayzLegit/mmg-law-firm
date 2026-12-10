@@ -61,9 +61,17 @@ jobs:
           echo '```' >> "$GITHUB_STEP_SUMMARY"
           echo "Workers limit: 3 MB gzipped (free) / 10 MB gzipped (paid)." >> "$GITHUB_STEP_SUMMARY"
 
+      # OPS-367: production's wrangler.jsonc reads D1, R2 and Better Auth, which in
+      # wrangler dev are empty local stand-ins. The smoke checks real content
+      # (posts, the redirects table), so it pins the three switches to Supabase,
+      # the same rows the production copy loads into D1. The D1 path itself is
+      # checked by the job "D1 data layer" and by every staging deploy.
       - name: Start wrangler dev
         run: |
           nohup pnpm exec wrangler dev --port 8787 --test-scheduled \
+            --var DATA_PROVIDER:supabase \
+            --var AUTH_PROVIDER:supabase \
+            --var STORAGE_PROVIDER:supabase \
             --var NEXT_PUBLIC_SITE_URL:https://www.mmg-lawfirm.com \
             --var CRON_SECRET:spike-secret \
             --var CRON_ENABLED:1 \

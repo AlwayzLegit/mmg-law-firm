@@ -141,11 +141,16 @@ describe("private analytics boundary", () => {
 });
 
 describe("Google bootstrap (isolated; never sends network traffic)", () => {
-  function init(path: string, referrer = "") {
-    const win: Record<string, unknown> = { location: new URL(path, origin) };
+  function init(
+    path: string,
+    referrer = "",
+    extra: Record<string, unknown> = {},
+    doc: Record<string, unknown> = {},
+  ) {
+    const win: Record<string, unknown> = { location: new URL(path, origin), ...extra };
     runInNewContext(googleAnalyticsInit("G-TESTONLY"), {
       window: win,
-      document: { referrer },
+      document: { referrer, ...doc },
       URL,
     });
     return {
@@ -161,23 +166,69 @@ describe("Google bootstrap (isolated; never sends network traffic)", () => {
     expect(commands).toEqual([]);
     expect(win["ga-disable-G-TESTONLY"]).toBe(true);
   });
+  const configOf = (commands: unknown[][]) => commands.find((c) => c[0] === "config");
   it("preserves one initial pageview and existing public attribution", () => {
     const { commands } = init("/contact", "https://search.example/?q=public");
-    expect(commands.length).toBe(2);
-    expect(commands[1]).toEqual([
+    expect(commands.filter((c) => c[0] === "config")).toHaveLength(1);
+    expect(configOf(commands)).toEqual([
       "config",
       "G-TESTONLY",
-      { send_page_view: true, allow_google_signals: false },
+      { send_page_view: true, allow_google_signals: false, allow_ad_personalization_signals: false },
+    ]);
+  });
+  it("sets Consent Mode defaults before js and config, with advertising denied", () => {
+    const { commands } = init("/contact");
+    expect(commands.map((c) => c[0])).toEqual(["consent", "consent", "set", "js", "config"]);
+    expect(commands[0]).toEqual([
+      "consent",
+      "default",
+      { ad_storage: "denied", ad_user_data: "denied", ad_personalization: "denied", analytics_storage: "granted" },
+    ]);
+    const regional = commands[1][2] as { analytics_storage: string; region: string[] };
+    expect(regional.analytics_storage).toBe("denied");
+    expect(regional.region).toEqual(expect.arrayContaining(["DE", "GB", "CH"]));
+    expect(commands[2]).toEqual(["set", "ads_data_redaction", true]);
+  });
+  it("sends nothing when the browser sends Global Privacy Control or opted out", () => {
+    const gpc = init("/contact", "", { navigator: { globalPrivacyControl: true } });
+    expect(gpc.commands).toEqual([]);
+    expect(gpc.win.gtag).toBeUndefined();
+    const optOut = init("/contact", "", {
+      localStorage: { getItem: (k: string) => (k === "ga-opt-out" ? "1" : null) },
+    });
+    expect(optOut.commands).toEqual([]);
+  });
+  it("turns tel and mailto clicks into GA events without the number or address", () => {
+    let onClick: ((e: unknown) => void) | undefined;
+    const { win } = init("/contact", "", {}, {
+      addEventListener: (name: string, fn: (e: unknown) => void) => {
+        if (name === "click") onClick = fn;
+      },
+    });
+    const click = (href: string) =>
+      onClick?.({ target: { closest: () => ({ getAttribute: () => href }) } });
+    click("tel:+18185550100");
+    click("mailto:intake@example.com");
+    click("/contact");
+    const commands = (win.dataLayer as IArguments[]).map((args) => Array.from(args));
+    expect(commands.filter((c) => c[0] === "event")).toEqual([
+      ["event", "phone_call_click", { link_location: "/contact" }],
+      ["event", "email_click", { link_location: "/contact" }],
     ]);
   });
   it.each([
     origin + "/admin/leads?q=dummy",
     "https://mmg-lawfirm.com/login?next=dummy",
   ])("drops an internal referrer %s", (referrer) => {
-    expect(init("/contact", referrer).commands[1]).toEqual([
+    expect(configOf(init("/contact", referrer).commands)).toEqual([
       "config",
       "G-TESTONLY",
-      { send_page_view: true, allow_google_signals: false, page_referrer: "" },
+      {
+        send_page_view: true,
+        allow_google_signals: false,
+        allow_ad_personalization_signals: false,
+        page_referrer: "",
+      },
     ]);
   });
   function loadHarness() {

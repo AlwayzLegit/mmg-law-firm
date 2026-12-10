@@ -25,7 +25,7 @@ Unset means Supabase. Each is read through one module, never directly:
 | `AUTH_PROVIDER` | `better-auth` (needs `DATA_PROVIDER=d1`) | `src/lib/auth/provider.ts` |
 | `STORAGE_PROVIDER` | `r2` | `src/lib/storage/provider.ts` |
 
-- **Production** has all three unset and reads Supabase until the cutover (OPS-367). The deploy step "Providers" (`scripts/deploy/providers.mjs`) reads each target's providers from `wrangler.jsonc`, so the switch is one reviewed change there; `src/lib/db/stagingConfig.test.ts` fails if the top level of `wrangler.jsonc` names them before that change. The cutover steps are in `DEPLOY.md`, "Production cutover (OPS-367)".
+- **Production** has all three set since the cutover (OPS-367): its own D1 `mmg-law-production` and media bucket `mmg-law-media`, bound at the top level of `wrangler.jsonc`. The deploy step "Providers" (`scripts/deploy/providers.mjs`) reads each target's providers from there and refuses production on staging's database or bucket. Supabase stays untouched for 30 quiet days as the way back; the cutover and the way back are in `DEPLOY.md`, "Production cutover (OPS-367)".
 - **Staging** (`mmg-law-firm-staging` behind `mmg-law-firm-front-staging`, `https://staging.mmg-lawfirm.com`) runs all three: its own D1 `mmg-law-staging` and media bucket `mmg-law-media-staging`, no crons.
 - Code must work in both modes. Where you need "can I query", call `isDataConfigured()` from `src/lib/db/configured.ts`, not `isSupabaseConfigured()`.
 
