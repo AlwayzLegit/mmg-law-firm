@@ -106,7 +106,7 @@ export async function buildOrganizationGraph(): Promise<GraphNode> {
     "@context": "https://schema.org",
     "@graph": [
       legalServiceNode(firmSameAs(settings)),
-      attorneyNode(attorneySameAs(settings)),
+      attorneyNode(attorneySameAs()),
       websiteNode(),
     ],
   };
