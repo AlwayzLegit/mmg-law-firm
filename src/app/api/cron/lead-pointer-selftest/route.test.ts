@@ -6,10 +6,17 @@ const mocks = vi.hoisted(() => ({
   draftWith: vi.fn(),
   draftDeps: vi.fn(),
 }));
-vi.mock("@/lib/leads/drafts", () => ({
-  draftWith: mocks.draftWith,
-  realDraftDeps: mocks.draftDeps,
-}));
+vi.mock("@/lib/leads/drafts", async () => {
+  const actual =
+    await vi.importActual<typeof import("@/lib/leads/drafts")>(
+      "@/lib/leads/drafts",
+    );
+  return {
+    ...actual,
+    draftWith: mocks.draftWith,
+    realDraftDeps: mocks.draftDeps,
+  };
+});
 vi.mock("@/lib/leads/pointer", async () => {
   const actual = await vi.importActual<typeof import("@/lib/leads/pointer")>(
     "@/lib/leads/pointer",
@@ -179,6 +186,78 @@ describe("POST /api/cron/lead-pointer-selftest", () => {
 
       mocks.deps.mockReturnValue(deps(vi.fn(), false));
       expect((await POST(draftRequest())).status).toBe(404);
+    });
+  });
+
+  describe("the draft-approval case (OPS-496)", () => {
+    const approvalRequest = () =>
+      new Request(
+        "https://staging.mmg-lawfirm.com/api/cron/lead-pointer-selftest",
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ case: "draft-approval" }),
+        },
+      );
+    function bucket() {
+      const store = new Map<string, string>();
+      return {
+        store,
+        put: vi.fn(async (k: string, v: string) => {
+          store.set(k, v);
+        }),
+        get: vi.fn(async (k: string) =>
+          store.has(k) ? { text: async () => store.get(k) as string } : null,
+        ),
+        delete: vi.fn(async (k: string) => {
+          store.delete(k);
+        }),
+      };
+    }
+
+    it("runs the real decision code with a counting sender and answers the 8 values", async () => {
+      const createLead = vi.fn();
+      mocks.deps.mockReturnValue(deps(createLead));
+      mocks.rate.mockResolvedValue({ allowed: true });
+      const b = bucket();
+      mocks.draftDeps.mockResolvedValue({ bucket: b });
+      const res = await POST(approvalRequest());
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({
+        ok: true,
+        before: 0,
+        send: 1,
+        same: true,
+        again: 0,
+        edit: 1,
+        edited: true,
+        drop: 0,
+        audit: 3,
+      });
+      expect(mocks.rate).toHaveBeenCalledWith("draft-approval-selftest", 3);
+      // no pointer, no model call, and the three made-up objects are deleted again
+      expect(createLead).not.toHaveBeenCalled();
+      expect(mocks.draftWith).not.toHaveBeenCalled();
+      expect(b.store.size).toBe(0);
+      expect(b.delete).toHaveBeenCalledTimes(3);
+      for (const [k] of b.put.mock.calls) {
+        expect(k).toMatch(/^lead-drafts\/selftest-[0-9a-f]{8}\.json$/);
+      }
+    });
+
+    it("answers 404 off staging, 429 over the cap and 503 without a bucket", async () => {
+      mocks.deps.mockReturnValue(deps(vi.fn(), false));
+      expect((await POST(approvalRequest())).status).toBe(404);
+
+      mocks.deps.mockReturnValue(deps(vi.fn()));
+      mocks.rate.mockResolvedValue({ allowed: false });
+      expect((await POST(approvalRequest())).status).toBe(429);
+
+      mocks.rate.mockResolvedValue({ allowed: true });
+      mocks.draftDeps.mockResolvedValue({ bucket: null });
+      const res = await POST(approvalRequest());
+      expect(res.status).toBe(503);
+      expect(await res.json()).toEqual({ ok: false, reason: "no bucket" });
     });
   });
 });

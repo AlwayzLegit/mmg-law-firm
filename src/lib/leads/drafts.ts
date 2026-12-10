@@ -2,8 +2,9 @@
  * Reply drafts (OPS-379, Leads desk Phase 2). After a stored, non-spam enquiry's pointer has reached
  * the Leads board, the site asks the Crew's shared AI Worker (crew-ai, entry point MmgLawDrafts) for
  * ONE draft reply and keeps it in the private R2 bucket the app already binds, as
- * lead-drafts/[leadId].json: { body, createdAt, usedAt }. The admin shows it on the lead's page with
- * "Use draft" (fills the existing compose box; the attorney edits and presses Send) and "Dismiss".
+ * lead-drafts/[leadId].json: { body, createdAt, usedAt, usedBy, outcome }. The admin shows it on the
+ * lead's page with "Send draft", "Edit then send" and "Drop" (OPS-496: a draft is retired only when
+ * a message is really sent or it is dropped, and the file records who and how).
  * NOTHING in this file ever sends a message to a visitor.
  *
  * Why R2 and not a table: the database is Supabase, failing part of the day (OPS-345) and on its
@@ -68,10 +69,17 @@ export type DraftDeps = {
   leads: { binding: LeadsBinding | null };
 };
 
+/** How a draft ended (OPS-496): sent as written, sent after an edit, or dropped. */
+export type DraftOutcome = "sent" | "sent-edited" | "dropped";
+
 export type StoredDraft = {
   body: string;
   createdAt: string;
   usedAt: string | null;
+  /** The admin user who sent or dropped it (OPS-496). Null on drafts retired before that. */
+  usedBy: string | null;
+  /** How it ended (OPS-496). Null while open and on drafts retired before that. */
+  outcome: DraftOutcome | null;
 };
 
 export type DraftResult =
@@ -119,6 +127,30 @@ export async function readDraftStream(
   return body;
 }
 
+/** Writes one open draft for a lead (also used by the staging selftest of OPS-496). */
+export async function storeDraftWith(
+  bucket: DraftBucket,
+  leadId: string,
+  body: string,
+  now: Date = new Date(),
+): Promise<void> {
+  const stored: StoredDraft = {
+    body,
+    createdAt: now.toISOString(),
+    usedAt: null,
+    usedBy: null,
+    outcome: null,
+  };
+  await within(
+    Promise.resolve(
+      bucket.put(draftKey(leadId), JSON.stringify(stored), {
+        httpMetadata: { contentType: "application/json" },
+      }),
+    ),
+    BUCKET_TIMEOUT_MS,
+  );
+}
+
 function fail(reason: string): DraftResult {
   console.warn(`[drafts] no draft: ${reason}`);
   return { ok: false, reason };
@@ -156,19 +188,7 @@ export async function draftWith(
     const broken = draftViolation(text);
     if (broken) return fail(`rule: ${broken}`);
 
-    const stored: StoredDraft = {
-      body: text,
-      createdAt: now.toISOString(),
-      usedAt: null,
-    };
-    await within(
-      Promise.resolve(
-        bucket.put(draftKey(subject.leadId), JSON.stringify(stored), {
-          httpMetadata: { contentType: "application/json" },
-        }),
-      ),
-      BUCKET_TIMEOUT_MS,
-    );
+    await storeDraftWith(bucket, subject.leadId, text, now);
     await markDraftReadyWith(deps.leads, subject.leadId);
     return { ok: true, chars: text.length };
   } catch (err) {
@@ -191,10 +211,17 @@ export async function readStoredDraftWith(
     const parsed = JSON.parse(await obj.text()) as Partial<StoredDraft>;
     if (typeof parsed.body !== "string" || typeof parsed.createdAt !== "string")
       return null;
+    const outcome = parsed.outcome;
     return {
       body: parsed.body,
       createdAt: parsed.createdAt,
       usedAt: typeof parsed.usedAt === "string" ? parsed.usedAt : null,
+      // Drafts stored before OPS-496 carry neither field: they read as null.
+      usedBy: typeof parsed.usedBy === "string" ? parsed.usedBy : null,
+      outcome:
+        outcome === "sent" || outcome === "sent-edited" || outcome === "dropped"
+          ? outcome
+          : null,
     };
   } catch {
     return null;
@@ -210,22 +237,30 @@ export async function openDraftWith(
   return d && d.usedAt === null ? d : null;
 }
 
-/** Marks a draft used or dismissed, once. True when this call changed it. */
-export async function markDraftUsedWith(
+/**
+ * Retires a draft once, recording who ended it and how (OPS-496). True when this call changed it,
+ * false when it was already used, missing or the write failed.
+ */
+export async function retireDraftWith(
   bucket: DraftBucket | null,
   leadId: string,
+  ended: { by: string; outcome: DraftOutcome },
   at: Date = new Date(),
 ): Promise<boolean> {
   try {
     const d = await readStoredDraftWith(bucket, leadId);
     if (!bucket || !d || d.usedAt !== null) return false;
+    const next: StoredDraft = {
+      ...d,
+      usedAt: at.toISOString(),
+      usedBy: ended.by,
+      outcome: ended.outcome,
+    };
     await within(
       Promise.resolve(
-        bucket.put(
-          draftKey(leadId),
-          JSON.stringify({ ...d, usedAt: at.toISOString() }),
-          { httpMetadata: { contentType: "application/json" } },
-        ),
+        bucket.put(draftKey(leadId), JSON.stringify(next), {
+          httpMetadata: { contentType: "application/json" },
+        }),
       ),
       BUCKET_TIMEOUT_MS,
     );
@@ -290,10 +325,6 @@ export async function readOpenDraft(
   return openDraftWith(await realDraftBucket(), leadId);
 }
 
-export async function markOpenDraftUsed(leadId: string): Promise<boolean> {
-  return markDraftUsedWith(await realDraftBucket(), leadId);
-}
-
 /** Deletes a lead's stored draft (audit MMG-M19). True when the delete ran. Never throws. */
 export async function deleteDraftWith(
   bucket: DraftBucket | null,
@@ -301,7 +332,10 @@ export async function deleteDraftWith(
 ): Promise<boolean> {
   try {
     if (!bucket?.delete || !ID.test(leadId)) return false;
-    await within(Promise.resolve(bucket.delete(draftKey(leadId))), BUCKET_TIMEOUT_MS);
+    await within(
+      Promise.resolve(bucket.delete(draftKey(leadId))),
+      BUCKET_TIMEOUT_MS,
+    );
     return true;
   } catch {
     return false;
