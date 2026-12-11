@@ -105,7 +105,13 @@ describe("home hero preload", () => {
   it("sends the hero as a Link preload on the home document only", async () => {
     const doc = { "sec-fetch-dest": "document", accept: "text/html,*/*;q=0.8" };
     const home = await proxy(new NextRequest("https://www.mmg-lawfirm.com/", { headers: doc }));
-    expect(home.headers.get("link")).toContain("homepage-law-library-background.webp>; rel=preload; as=image");
+    // Two preloads, split by media like the CSS: desktop candidates, and the
+    // lighter 1200px AVIF for phones (OPS-590).
+    const link = home.headers.get("link") ?? "";
+    expect(link).toContain("homepage-law-library-background.webp&w=3840&q=65>; rel=preload; as=image; imagesrcset=");
+    expect(link).toContain('media="(min-width: 768px)"');
+    expect(link).toContain("homepage-law-library-background.webp&w=1200&q=65>; rel=preload; as=image; media=\"(max-width: 767px)\"");
+    expect(link).not.toContain("<//v3/backgrounds/");
     // Clients without Sec-Fetch-* fall back to Accept.
     const legacy = await proxy(new NextRequest("https://www.mmg-lawfirm.com/", { headers: { accept: "text/html" } }));
     expect(legacy.headers.get("link")).not.toBeNull();

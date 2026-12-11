@@ -36,3 +36,9 @@ export const TRUCK_HERO = optimizedBackground(
   1920,
   640,
 );
+
+export const HOME_HERO = optimizedBackground(
+  "/v3/backgrounds/homepage-law-library-background.webp",
+  1920,
+  879,
+);
