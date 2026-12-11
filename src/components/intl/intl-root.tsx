@@ -27,7 +27,7 @@ export function IntlRoot({
   children,
 }: {
   locale: RoutedLocale;
-  /** Locale-only font variables (Armenian: see armenian-font.ts). */
+  /** Locale-only font variables (none now: Armenian is in intl.css). */
   fontClassName?: string;
   children: ReactNode;
 }) {

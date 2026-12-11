@@ -10,3 +10,8 @@
 # then served from cache while the browser revalidates in the background.
 /v3/*
   Cache-Control: public, max-age=86400, stale-while-revalidate=604800
+
+# Self-hosted fonts keep their names (OPS-590): a day fresh, then served from
+# cache while the browser revalidates in the background.
+/fonts/*
+  Cache-Control: public, max-age=86400, stale-while-revalidate=604800
