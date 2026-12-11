@@ -34,10 +34,8 @@ const fraunces = Fraunces({
 // Public-site typefaces (v3 design): Georgia first with Libre Baskerville
 // as the web fallback for systems without Georgia (Android, Linux), and Lato
 // for small uppercase eyebrows. Libre is only a stand-in for Georgia, so it
-// uses display "optional": used if it's ready at first paint, otherwise that
-// visit keeps the metric-matched fallback. Not preloaded (OPS-590): a preload
-// of two ~35 KB files competed with the home hero image, the page's LCP, on a
-// phone connection, for a font that most devices do not render. With "swap", a late
+// uses display "optional" (preloaded): used if it's ready at first paint,
+// otherwise that visit keeps the metric-matched fallback. With "swap", a late
 // Libre re-wrapped phone-width text after first paint (CLS 0.17 on the car
 // hub on Android-like devices). Devices with Georgia download ~34 KB they
 // don't render.
@@ -46,7 +44,6 @@ const libre = Libre_Baskerville({
   weight: ["400", "700"],
   variable: "--font-libre",
   display: "optional",
-  preload: false,
 });
 
 const lato = Lato({
