@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
@@ -8,36 +8,33 @@ const SOURCE = readFileSync(
   "utf8",
 );
 
-describe("Libre Baskerville is self-hosted (OPS-590)", () => {
-  it("no longer comes from next/font/google", () => {
-    expect(SOURCE).not.toMatch(/Libre_Baskerville/);
-    expect(SOURCE).toContain('from "next/font/local"');
+// OPS-590 step 5 self-hosted the two Libre Baskerville weights as static
+// files (41.6 KB together). Google serves one variable file (34 KB) for both
+// weights, so fewer bytes before first paint win and step 5 was undone. This
+// guards the state that stayed.
+describe("Libre Baskerville comes from next/font/google as one file (OPS-590)", () => {
+  it("is called from next/font/google, not next/font/local", () => {
+    expect(SOURCE).toMatch(
+      /import \{[^}]*Libre_Baskerville[^}]*\} from "next\/font\/google"/,
+    );
+    expect(SOURCE).not.toContain("next/font/local");
+    expect(SOURCE).toContain("Libre_Baskerville({");
   });
 
-  it("keeps the --font-libre variable, display optional and preload on", () => {
+  it("keeps the --font-libre variable, both weights, display optional and preload on", () => {
     expect(SOURCE).toContain('variable: "--font-libre"');
+    expect(SOURCE).toContain('weight: ["400", "700"]');
     expect(SOURCE).toContain('display: "optional"');
-    expect(SOURCE).toContain("preload: true");
-    expect(SOURCE).toContain('adjustFontFallback: "Times New Roman"');
+    expect(SOURCE).not.toMatch(/Libre_Baskerville\(\{[^}]*preload: false/);
   });
 
-  it.each([
-    ["libre-baskerville-latin-400-normal.woff2", "400"],
-    ["libre-baskerville-latin-700-normal.woff2", "700"],
-  ])(
-    "ships %s for weight %s, smaller than the 34 KB variable file",
-    (file, weight) => {
-      const path = join(ROOT, "src/app/fonts", file);
-      expect(existsSync(path)).toBe(true);
-      expect(SOURCE).toContain(`app/fonts/${file}`);
-      expect(SOURCE).toContain(`weight: "${weight}"`);
-      expect(statSync(path).size).toBeLessThan(33_852);
-    },
-  );
-
-  it("keeps the font licence beside the files", () => {
-    const licence = join(ROOT, "src/app/fonts/LibreBaskerville-OFL.txt");
-    expect(existsSync(licence)).toBe(true);
-    expect(readFileSync(licence, "utf8")).toContain("SIL Open Font License");
+  it("leaves no self-hosted Libre file under src/app/fonts", () => {
+    for (const f of [
+      "libre-baskerville-latin-400-normal.woff2",
+      "libre-baskerville-latin-700-normal.woff2",
+      "LibreBaskerville-OFL.txt",
+    ]) {
+      expect(existsSync(join(ROOT, "src/app/fonts", f))).toBe(false);
+    }
   });
 });
