@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
-import { Inter, Fraunces, Lato, Libre_Baskerville } from "next/font/google";
+import { Inter, Fraunces, Lato } from "next/font/google";
+import localFont from "next/font/local";
 
 import { PublicAnalytics } from "@/components/analytics/public-analytics";
 import { SchemaGraph } from "@/components/seo/schema-graph";
@@ -39,11 +40,28 @@ const fraunces = Fraunces({
 // Libre re-wrapped phone-width text after first paint (CLS 0.17 on the car
 // hub on Android-like devices). Devices with Georgia download ~34 KB they
 // don't render.
-const libre = Libre_Baskerville({
-  subsets: ["latin"],
-  weight: ["400", "700"],
+// Self-hosted: Google serves the 34 KB variable font for each weight, the
+// static 2.005 instances (@fontsource/libre-baskerville 5.3.1, OFL, licence
+// beside them) are 20 KB with the same glyphs and metrics (read 2026-12-11,
+// OPS-590). Times New Roman is the size-adjust reference, as for Google's
+// serif fonts.
+const libre = localFont({
+  src: [
+    {
+      path: "../../app/fonts/libre-baskerville-latin-400-normal.woff2",
+      weight: "400",
+      style: "normal",
+    },
+    {
+      path: "../../app/fonts/libre-baskerville-latin-700-normal.woff2",
+      weight: "700",
+      style: "normal",
+    },
+  ],
   variable: "--font-libre",
   display: "optional",
+  preload: true,
+  adjustFontFallback: "Times New Roman",
 });
 
 const lato = Lato({
