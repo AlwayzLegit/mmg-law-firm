@@ -67,4 +67,17 @@ describe("home hero delivery (OPS-590)", () => {
     expect(source).not.toContain("<HeroPreload");
     expect(source).not.toContain("preload(");
   });
+
+  it("does not preload Libre Baskerville, so it cannot compete with the hero (OPS-590)", () => {
+    const source = readFileSync(
+      "src/components/layout/root-document.tsx",
+      "utf8",
+    );
+    const libre = source.slice(
+      source.indexOf("Libre_Baskerville({"),
+      source.indexOf("const lato"),
+    );
+    expect(libre).toContain('display: "optional"');
+    expect(libre).toContain("preload: false");
+  });
 });
