@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { createServerClient } from "@supabase/ssr";
 
 import { SITE } from "@/lib/constants";
+import { HOME_HERO_PRELOAD } from "@/lib/home-hero-preload";
 import { env } from "@/lib/env";
 import { isPrivateAnalyticsPath } from "@/lib/analytics/private-routes";
 import { authProvider } from "@/lib/auth/provider";
@@ -130,9 +131,6 @@ function buildCsp(): string {
     `report-to csp-endpoint`,
   ].join("; ");
 }
-
-const HOME_HERO_PRELOAD =
-  "</v3/backgrounds/homepage-law-library-background.webp>; rel=preload; as=image; fetchpriority=high";
 
 /** A top-level page load, not a fetch() such as a Next router prefetch. */
 function isDocumentRequest(request: NextRequest): boolean {
