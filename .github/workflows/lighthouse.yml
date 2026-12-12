@@ -12,10 +12,11 @@ name: Lighthouse
 # Budgets are "warn" (informational) on most pages so a flaky run never blocks
 # a PR. Audit MMG-M13: on the three pages that bring enquiries (home, contact,
 # car accidents) accessibility below the spec's 0.95, or performance below a
-# floor of 0.80, is "error" and fails this job. Performance under the spec's
-# 0.90 stays a warning: the home page measures 0.85 to 0.88 on a CI runner,
-# so a 0.90 gate would fail on noise. Raise the floor as the pages get
-# faster. See assertMatrix in the
+# floor of 0.80, is "error" and fails this job. The home page's mobile
+# performance is an error below 0.90 on the median of the three runs (OPS-592,
+# after OPS-590 brought it to 0.91 to 0.93 on CI); a median, because the first
+# run of each set is always slow. Everything else under the spec's 0.90 stays a
+# warning. Raise the floor as the pages get faster. See assertMatrix in the
 # .lighthouserc.mobile.json and .lighthouserc.desktop.json files.
 
 on:
