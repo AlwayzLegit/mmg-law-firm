@@ -3,7 +3,21 @@
    English mega menu. */
 
 /* Armenian script: Georgia has no Armenian glyphs, so per-glyph fallback
-   lands on Noto Serif Armenian (loaded by IntlRoot) before the system font. */
+   lands on Noto Serif Armenian (preloaded by the /hy layout) before the
+   system font. Self-hosted so the preload can be scoped to /hy (OPS-590);
+   the file is @fontsource-variable/noto-serif-armenian 5.3.1, armenian
+   subset, OFL licence beside it. Fetched only when Armenian text renders. */
+@font-face {
+  font-family: "Noto Serif Armenian";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("/fonts/noto-serif-armenian-armenian-wght-normal.woff2") format("woff2");
+  unicode-range: U+308, U+530-58F, U+2010, U+2024, U+25CC, U+FB13-FB17;
+}
+.lang-hy {
+  --font-noto-armenian: "Noto Serif Armenian";
+}
 .lang-hy.theme-v3,
 .lang-hy .theme-v3 {
   --font-inter: Georgia, var(--font-noto-armenian), var(--font-libre), "Times New Roman", serif;
