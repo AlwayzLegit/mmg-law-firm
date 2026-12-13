@@ -12,6 +12,7 @@ import {
   type AnonymizeClient,
 } from "@/lib/leads/anonymize";
 import { deleteStoredDraft } from "@/lib/leads/drafts";
+import { deleteStoredPrep } from "@/lib/leads/intake-prep-store";
 import { getServerSupabase } from "@/lib/supabase/server";
 
 export type PrivacyActionResult = { ok: true } | { ok: false; error: string };
@@ -51,6 +52,8 @@ export async function deleteLeadPersonalData(
   if (!result.ok) return { ok: false, error: result.error };
 
   const draftDeleted = await deleteStoredDraft(leadId);
+  // OPS-497: the intake prep note quotes what the person wrote, so it goes with the draft.
+  const prepDeleted = await deleteStoredPrep(leadId);
 
   logAudit({
     actor_id: user.id,
@@ -61,6 +64,7 @@ export async function deleteLeadPersonalData(
       fields: Object.keys(ANONYMIZED_LEAD_FIELDS),
       leads: result.leads,
       draft_deleted: draftDeleted,
+      prep_deleted: prepDeleted,
     },
   });
 
@@ -69,11 +73,12 @@ export async function deleteLeadPersonalData(
   revalidatePath("/admin");
   // The stored reply draft can still show the person's words: say so, and let
   // the owner run it again (blanking an already blank lead changes nothing).
-  if (!draftDeleted) {
+  if (!draftDeleted || !prepDeleted) {
     return {
       ok: false,
-      error:
-        "The lead's details are deleted, but its saved reply draft could not be removed. Try again.",
+      error: draftDeleted
+        ? "The lead's details are deleted, but its saved intake prep note could not be removed. Try again."
+        : "The lead's details are deleted, but its saved reply draft could not be removed. Try again.",
     };
   }
   return { ok: true };

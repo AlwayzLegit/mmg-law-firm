@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   recordEvent: vi.fn(),
   recordLastStored: vi.fn(),
   draftForLead: vi.fn(),
+  prepForLead: vi.fn(),
 }));
 vi.mock("@/lib/supabase/server", () => ({
   isSupabaseConfigured: mocks.configured,
@@ -36,6 +37,9 @@ vi.mock("@/lib/after-response", () => ({
 }));
 vi.mock("@/lib/leads/pointer", () => ({ sendPointer: mocks.sendPointer }));
 vi.mock("@/lib/leads/drafts", () => ({ draftForLead: mocks.draftForLead }));
+vi.mock("@/lib/leads/intake-prep-store", () => ({
+  prepForLead: mocks.prepForLead,
+}));
 vi.mock("@/lib/leads/lead-events", () => ({
   recordLeadEvent: mocks.recordEvent,
   recordLastStored: mocks.recordLastStored,
@@ -77,6 +81,7 @@ describe("lead persistence acknowledgement (all transports mocked)", () => {
     }));
     mocks.sendPointer.mockResolvedValue("page");
     mocks.draftForLead.mockResolvedValue({ ok: true, chars: 100 });
+    mocks.prepForLead.mockResolvedValue({ ok: false, reason: "off" });
     mocks.recordEvent.mockResolvedValue(true);
     mocks.recordLastStored.mockResolvedValue(true);
     vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -287,6 +292,52 @@ describe("lead persistence acknowledgement (all transports mocked)", () => {
   });
   it("still answers 200 when the draft step fails", async () => {
     mocks.draftForLead.mockRejectedValue(new Error("crew-ai down"));
+    const response = await POST(request());
+    expect(response.status).toBe(200);
+  });
+  it("asks for the staff intake prep note from the submitted fields only, with no name, email or phone (OPS-497)", async () => {
+    await POST(
+      request({
+        ...fixture,
+        email: "visitor@example.test",
+        incident_date: "2026-11-02",
+        description: "Rear-ended on the 134",
+      }),
+    );
+    expect(mocks.prepForLead).toHaveBeenCalledTimes(1);
+    const [id, fields] = mocks.prepForLead.mock.calls[0] as [
+      string,
+      Record<string, unknown>,
+    ];
+    expect(id).toBe("private-stored-id");
+    expect(fields).toEqual({
+      incidentDate: "2026-11-02",
+      description: "Rear-ended on the 134",
+    });
+    const sent = JSON.stringify(fields);
+    expect(sent).not.toContain("visitor@example.test");
+    expect(sent).not.toContain("202-555-0123");
+    expect(sent).not.toContain("Test Fixture");
+  });
+  it("does not wait on the board pointer for the prep note, and makes none for spam or a failed store (OPS-497)", async () => {
+    mocks.sendPointer.mockResolvedValue(null);
+    await POST(request());
+    expect(mocks.prepForLead).toHaveBeenCalledTimes(1);
+
+    mocks.prepForLead.mockClear();
+    mocks.sendPointer.mockResolvedValue("page");
+    await POST(request({ ...fixture, company: "honeypot" }));
+    expect(mocks.prepForLead).not.toHaveBeenCalled();
+
+    mocks.single.mockResolvedValue({
+      data: null,
+      error: { message: "fixture failure" },
+    });
+    await POST(request());
+    expect(mocks.prepForLead).not.toHaveBeenCalled();
+  });
+  it("still answers 200 when the prep step fails (OPS-497)", async () => {
+    mocks.prepForLead.mockRejectedValue(new Error("crew-ai down"));
     const response = await POST(request());
     expect(response.status).toBe(200);
   });

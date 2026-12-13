@@ -261,3 +261,126 @@ describe("POST /api/cron/lead-pointer-selftest", () => {
     });
   });
 });
+
+// OPS-497: the intake prep rehearsal runs the real prepWith with a fake binding and bucket.
+describe("the intake-prep case (OPS-497)", () => {
+  const prepRequest = () =>
+    new Request(
+      "https://staging.mmg-lawfirm.com/api/cron/lead-pointer-selftest",
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ case: "intake-prep" }),
+      },
+    );
+  function bucket() {
+    const store = new Map<string, string>();
+    return {
+      store,
+      put: vi.fn(async (k: string, v: string) => {
+        store.set(k, v);
+      }),
+      get: vi.fn(async (k: string) =>
+        store.has(k) ? { text: async () => store.get(k) as string } : null,
+      ),
+      delete: vi.fn(async (k: string) => {
+        store.delete(k);
+      }),
+    };
+  }
+  /** A model that reads the one user message and quotes any date it can see, like a good model. */
+  function binding(makeUpDate = false) {
+    return {
+      chat: vi.fn(async (input: unknown) => {
+        const text = (input as { messages: { content: string }[] }).messages[0]
+          .content;
+        const dates: { quote: string; kind: string }[] = [];
+        if (text.includes("2026-11-02"))
+          dates.push({ quote: "2026-11-02", kind: "incident" });
+        if (text.includes("December 20"))
+          dates.push({ quote: "December 20", kind: "deadline they mention" });
+        if (makeUpDate) dates.push({ quote: "June 5, 2025", kind: "incident" });
+        const lines = [
+          {
+            t: "tool",
+            name: "intake_prep",
+            input: { likely_area: "car-accidents", dates },
+          },
+          { t: "end" },
+        ];
+        return {
+          ok: true as const,
+          stream: new Response(lines.map((l) => JSON.stringify(l)).join("\n"))
+            .body as ReadableStream<Uint8Array>,
+        };
+      }),
+    };
+  }
+
+  it("rehearses two made-up enquiries, reads them back, deletes them and answers the values", async () => {
+    mocks.deps.mockReturnValue(deps(vi.fn()));
+    mocks.rate.mockResolvedValue({ allowed: true });
+    const b = bucket();
+    const bind = binding();
+    mocks.draftDeps.mockResolvedValue({ bucket: b, binding: bind });
+    const res = await POST(prepRequest());
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({
+      ok: true,
+      likelyA: "car-accidents",
+      datesA: 2,
+      verbatimA: true,
+      datesB: 0,
+      openItems: 6,
+      stored: true,
+      deleted: true,
+    });
+    expect(mocks.rate).toHaveBeenCalledWith("intake-prep-selftest", 3);
+    expect(bind.chat).toHaveBeenCalledTimes(2);
+    expect(b.store.size).toBe(0);
+    for (const [k] of b.put.mock.calls) {
+      expect(k).toMatch(/^lead-prep\/selftest-[0-9a-f]{8}\.json$/);
+    }
+    // no pointer and no reply draft
+    expect(mocks.draftWith).not.toHaveBeenCalled();
+  });
+
+  it("answers ok with datesB 0 even when a model invents a date, because the check drops it", async () => {
+    mocks.deps.mockReturnValue(deps(vi.fn()));
+    mocks.rate.mockResolvedValue({ allowed: true });
+    mocks.draftDeps.mockResolvedValue({
+      bucket: bucket(),
+      binding: binding(true),
+    });
+    const res = await POST(prepRequest());
+    expect(res.status).toBe(200);
+    expect((await res.json()).datesB).toBe(0);
+  });
+
+  it("answers 404 off staging, 429 over the cap, 503 without a bucket or binding, 502 when the model fails", async () => {
+    mocks.deps.mockReturnValue(deps(vi.fn(), false));
+    expect((await POST(prepRequest())).status).toBe(404);
+
+    mocks.deps.mockReturnValue(deps(vi.fn()));
+    mocks.rate.mockResolvedValue({ allowed: false });
+    expect((await POST(prepRequest())).status).toBe(429);
+
+    mocks.rate.mockResolvedValue({ allowed: true });
+    mocks.draftDeps.mockResolvedValue({ bucket: null, binding: binding() });
+    expect((await POST(prepRequest())).status).toBe(503);
+    mocks.draftDeps.mockResolvedValue({ bucket: bucket(), binding: null });
+    expect((await POST(prepRequest())).status).toBe(503);
+
+    const spy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const b = bucket();
+    mocks.draftDeps.mockResolvedValue({
+      bucket: b,
+      binding: { chat: async () => ({ ok: false as const, reason: "budget" }) },
+    });
+    const res = await POST(prepRequest());
+    spy.mockRestore();
+    expect(res.status).toBe(502);
+    expect(await res.json()).toEqual({ ok: false, reason: "budget" });
+    expect(b.store.size).toBe(0);
+  });
+});

@@ -677,6 +677,17 @@ For each new stored, non-spam enquiry the site asks the Crew's shared AI Worker 
 - **Before it works anywhere**, `crew-ai` must be deployed with the `MmgLawDrafts` entrypoint (AlwayzLegit-Crew OPS-378, Done). Until then the binding is missing and no draft is made.
 - **Way back.** Revert the commit and deploy. Objects under `lead-drafts/` can stay or be removed.
 
+## Intake prep (OPS-497)
+
+For each new stored, non-spam enquiry the site can ask `crew-ai` (the same `CREW_AI_DRAFTS` binding, its own 50 cent day) for ONE staff note and keep it in the private bucket as `lead-prep/[leadId].json`: `{ likelyArea, dates, createdAt }`. No table, no migration. The admin lead page shows it in an "Intake prep (staff only)" card: the matter the person picked (or, when they picked none, the model's read of what they wrote, marked "AI read, check it"), the dates they wrote as exact quotes, and the intake checklist items still open (this last part needs no AI and shows with the flag off). **It is never shown or sent to the person**, says nothing about whether there is a case, a value, a deadline or a law, and the attorney decides.
+
+- **Flag.** `LEAD_INTAKE_PREP` is `"1"` in the staging vars of `wrangler.jsonc` only. Production makes no call until the owner turns it on (one line at the top level, then a deploy).
+- **What goes to the model.** One user message of at most 1,000 characters (no name, email address or phone number) and one tool, `intake_prep`, so the model answers with an enum and quotes, never prose. `src/lib/leads/intake-prep.ts` holds the system text, the tool and `checkPrep`: a likely matter is kept only when the person picked none and it is one of the site's slugs, and a date is kept only when its quote is found word for word in what the person wrote.
+- **When.** In its own after-response task (`leads-intake-prep`), made from the values the form route already holds. A lead that already has a note is not asked again. Failures are soft: no note, a reason word in the log.
+- **Privacy.** The note is deleted with the lead's reply draft when the owner deletes a lead's personal data (`privacy-actions.ts`).
+- **Staging proof.** `POST /api/cron/lead-pointer-selftest` with `{"case":"intake-prep"}` (staging only, 3 an hour of its own) rehearses two made-up enquiries through the real code and binding, reads them back and deletes them. The staging deploy prints `intake prep selftest: likely A [slug], dates A [n] verbatim yes, dates B 0, open items 6, stored yes, deleted yes` (`continue-on-error`).
+- **Way back.** Set the flag to `"0"`, or revert the commit. Objects under `lead-prep/` can stay or be removed.
+
 ## Admin sign-in on Better Auth and D1 (OPS-365, part 3 of OPS-353)
 
 The admin sign-in can run on Better Auth with the sessions, users and one-time links in D1, as The Look's does. It changes nothing that runs: `AUTH_PROVIDER` is unset, so production and staging keep Supabase Auth, and `/api/auth/ba/*` answers 404.

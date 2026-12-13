@@ -11,6 +11,7 @@ import { LOCALE_LEAD_TAG, LOCALE_NAMES, type Locale } from "@/lib/i18n/config";
 import { detectSpam, escapeHtml, parseClientIp } from "@/lib/leads/intake";
 import { recordLastStored, recordLeadEvent } from "@/lib/leads/lead-events";
 import { draftForLead } from "@/lib/leads/drafts";
+import { prepForLead } from "@/lib/leads/intake-prep-store";
 import { sendPointer } from "@/lib/leads/pointer";
 import { forcedInsertFailure } from "@/lib/leads/staging-switch";
 import { checkRateLimit } from "@/lib/rate-limit";
@@ -421,6 +422,16 @@ export async function POST(request: NextRequest) {
           fullName: parsed.data.full_name,
           practiceArea: parsed.data.practice_area,
           city: parsed.data.city_slug,
+          incidentDate: parsed.data.incident_date,
+          description: parsed.data.description,
+        });
+      });
+      // OPS-497: one staff note (likely matter, dates they wrote). It does not wait on the board
+      // pointer, is made from the values held here, and does nothing while LEAD_INTAKE_PREP is not
+      // "1" (staging only until the owner turns it on). Never shown or sent to the person.
+      runAfterResponse("leads-intake-prep", async () => {
+        await prepForLead(pointerLeadId, {
+          practiceArea: parsed.data.practice_area,
           incidentDate: parsed.data.incident_date,
           description: parsed.data.description,
         });

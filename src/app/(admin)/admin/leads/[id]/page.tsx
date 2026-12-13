@@ -19,6 +19,7 @@ import ConflictCheckButton from "./conflict-check";
 import FollowUpControl from "./follow-up-control";
 import CaseControl from "./case-control";
 import IntakeControl from "./intake-control";
+import IntakePrepCard from "./intake-prep-card";
 import DeadlineBadge from "@/components/admin/deadline-badge";
 import {
   deadlineFor,
@@ -30,6 +31,7 @@ import {
   type MessageTemplate,
 } from "@/lib/data/message-templates";
 import { readOpenDraft } from "@/lib/leads/drafts";
+import { readPrep } from "@/lib/leads/intake-prep-store";
 
 import LeadActivity, { type ActivityEvent } from "./lead-activity";
 import LeadMessages, { type LeadMessage } from "./lead-messages";
@@ -219,6 +221,10 @@ export default async function LeadDetailPage({ params, searchParams }: Props) {
   const draft = openDraft
     ? { body: openDraft.body, createdAt: openDraft.createdAt }
     : null;
+
+  // The staff-only intake prep note (OPS-497), from the private bucket like the draft; null on any
+  // failure or with the flag off, then the card still shows the open checklist items.
+  const prep = await readPrep(id);
 
   // Open + recently-done tasks for this lead.
   const { data: taskRows } = await supabase
@@ -515,6 +521,8 @@ export default async function LeadDetailPage({ params, searchParams }: Props) {
               )}
             </CardContent>
           </Card>
+
+          <IntakePrepCard pickedArea={paSlug} prep={prep} intake={intake} />
 
           <Card>
             <CardHeader>
