@@ -1,0 +1,66 @@
+/*
+ * MMG Law design tokens, direction A (Chambers). OPS-640, spec on OPS-639.
+ *
+ * Generated from the values in src/lib/design/tokens.ts, which is the one source:
+ * contrast.test.ts fails when this file and tokens.ts differ. Edit tokens.ts
+ * first, then repeat the change here.
+ *
+ * Nothing in src reads a --mmg-* property yet, so no live page changes. Moving
+ * pages onto them is OPS-643. The admin keeps its own navy palette.
+ */
+.theme-v3 {
+  /* Colors */
+  --mmg-ink: #12171b;
+  --mmg-text: #2b343b;
+  --mmg-muted: #4a5157;
+  --mmg-ivory: #f8f4ed;
+  --mmg-card: #fffdf8;
+  --mmg-sand: #f1e6cf;
+  --mmg-line: #e3d6bb;
+  --mmg-field-border: #8c7a55;
+  --mmg-bronze: #8a5a1c;
+  --mmg-bronze-hover: #6f4512;
+  --mmg-gold: #e8c384;
+  --mmg-ivory-on-ink: #f8f4ed;
+  --mmg-muted-on-ink: #b9c0c4;
+  --mmg-error: #a12a1d;
+
+  /* Type scale */
+  --mmg-text-13: 13px;
+  --mmg-text-14: 14px;
+  --mmg-text-16: 16px;
+  --mmg-text-17: 17px;
+  --mmg-text-19: 19px;
+  --mmg-text-25: 25px;
+  --mmg-text-32: 32px;
+  --mmg-text-48: 48px;
+  --mmg-leading-body: 1.6;
+
+  /* Spacing */
+  --mmg-space-4: 4px;
+  --mmg-space-8: 8px;
+  --mmg-space-12: 12px;
+  --mmg-space-16: 16px;
+  --mmg-space-24: 24px;
+  --mmg-space-32: 32px;
+  --mmg-space-48: 48px;
+  --mmg-space-64: 64px;
+  --mmg-space-96: 96px;
+
+  /* Shape and controls */
+  --mmg-radius: 2px;
+  --mmg-field-border-width: 1.5px;
+  --mmg-focus-ring-width: 3px;
+  --mmg-button-height: 48px;
+  --mmg-button-height-small: 44px;
+  --mmg-field-height: 48px;
+
+  /* Fonts */
+  --mmg-font-heading: var(--font-libre), Georgia, "Times New Roman", serif;
+  --mmg-font-body: Georgia, "Times New Roman", serif;
+  --mmg-font-label: var(--font-lato), "Helvetica Neue", Arial, sans-serif;
+  --mmg-font-heading-armenian:
+    var(--font-noto-armenian), Georgia, "Times New Roman", serif;
+  --mmg-font-heading-russian: Georgia, "Times New Roman", serif;
+  --mmg-label-tracking: 0.14em;
+}
