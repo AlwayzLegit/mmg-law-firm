@@ -7,6 +7,7 @@ import { AttributionCapture } from "@/components/analytics/attribution-capture";
 
 import "@/components/v3/v3.css";
 import "@/components/v3/tokens.css";
+import "@/components/v3/ds.css";
 import "@/components/v3/v3-chrome.css";
 import "@/components/v3/v3-generated.css";
 
