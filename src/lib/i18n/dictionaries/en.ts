@@ -176,6 +176,7 @@ export const en = {
     disclosures: "Disclosures",
     accessibility: "Accessibility",
     rights: "All rights reserved.",
+    established: "Established {year}.",
   },
 } as const;
 

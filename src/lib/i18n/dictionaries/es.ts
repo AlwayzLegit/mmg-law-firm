@@ -174,5 +174,6 @@ export const es: Dictionary = {
     disclosures: "Divulgaciones",
     accessibility: "Accesibilidad",
     rights: "Todos los derechos reservados.",
+    established: "Fundada en {year}.",
   },
 };
