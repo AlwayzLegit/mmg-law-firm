@@ -26,6 +26,14 @@ describe("delivery truck page form (OPS-665)", () => {
     expect(count("{`Call `}"), rerun).toBe(1);
   });
 
+  it("gives the form button the kit's bronze, set as values", () => {
+    // Props cross from a server page to a client form, and that drops keys
+    // whose value is undefined, so the colours must be real values.
+    expect(count('background:"var(--mmg-bronze)",color:"var(--mmg-card)"'), rerun).toBe(1);
+    expect(count('buttonClassName="ds-button--primary-inline"'), rerun).toBe(1);
+    expect(count("background:undefined"), rerun).toBe(0);
+  });
+
   it("does not preload the footer skyline as if it were the hero image", () => {
     expect(count("ImagePreload"), rerun).toBe(0);
   });
