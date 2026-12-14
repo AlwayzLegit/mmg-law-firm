@@ -134,13 +134,14 @@ export function V3LeadForm({
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 20000);
     try {
+      const elapsedMs = shownAt.current ? Date.now() - shownAt.current : undefined;
       const res = await fetch("/api/leads", {
         method: "POST",
         headers: { "content-type": "application/json" },
         // MMG-11: time from the form appearing to this submit, a spam signal.
         body: JSON.stringify({
           ...values,
-          elapsed_ms: shownAt.current ? Date.now() - shownAt.current : undefined,
+          elapsed_ms: elapsedMs,
         }),
         signal: controller.signal,
       });
@@ -168,7 +169,7 @@ export function V3LeadForm({
         );
         return;
       }
-      void recordStoredLead(res);
+      void recordStoredLead(res, { honeypot: values[HONEYPOT_FIELD], elapsedMs });
       setSent(values.full_name.trim().split(/\s+/)[0] || "for reaching out");
       capture("lead_submitted", { variant: "v3", practice_area: values.practice_area || undefined });
       form.reset({ ...leadFormDefaults, practice_area: practiceArea, locale });

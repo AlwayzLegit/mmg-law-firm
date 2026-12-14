@@ -63,6 +63,48 @@ function leadRowsHtml(
   `;
 }
 
+/** Page path only: no query string, so no click id or other parameters. */
+function pagePath(url: string | null | undefined): string | null {
+  if (!url) return null;
+  try {
+    const u = new URL(url);
+    return u.origin + u.pathname;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Where a NOT STORED enquiry came from, so it can still be matched to its ad
+ * click when it is entered by hand (OPS-666). The click id is left out for a
+ * browser that sends Global Privacy Control.
+ */
+function sourceRowsHtml(
+  lead: {
+    landing_url?: string | null;
+    utm_source?: string | null;
+    utm_medium?: string | null;
+    utm_campaign?: string | null;
+    gclid?: string | null;
+  },
+  sharingOptedOut: boolean,
+): string {
+  const rows: [string, string | null | undefined][] = [
+    ["Landing page", pagePath(lead.landing_url)],
+    ["Source", lead.utm_source],
+    ["Medium", lead.utm_medium],
+    ["Campaign", lead.utm_campaign],
+    ["Google click id", sharingOptedOut ? null : lead.gclid],
+  ];
+  return rows
+    .filter(([, v]) => Boolean(v))
+    .map(
+      ([label, v]) =>
+        `<tr><td style="${ROW_LABEL}">${label}</td><td>${escapeHtml(String(v))}</td></tr>`,
+    )
+    .join("\n          ");
+}
+
 // MMG-M10: how far back an identical enquiry counts as the same one sent twice.
 const DUPLICATE_WINDOW_MS = 10 * 60 * 1000;
 
@@ -336,6 +378,7 @@ export async function POST(request: NextRequest) {
           <tr><td style="${ROW_LABEL}">Consent text</td><td>${escapeHtml(consentTextFor(locale))}</td></tr>
           <tr><td style="${ROW_LABEL}">Consent time</td><td>${escapeHtml(consentAt)}</td></tr>
           <tr><td style="${ROW_LABEL}">IP</td><td>${escapeHtml(ip)}</td></tr>
+          ${sourceRowsHtml(parsed.data, request.headers.get("sec-gpc") === "1")}
         </table>
         <hr style="margin: 24px 0; border: none; border-top: 1px solid #eee;" />
         <p style="font-family: ui-sans-serif, sans-serif; font-size: 12px; color: #888;">

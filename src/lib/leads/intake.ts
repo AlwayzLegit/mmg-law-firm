@@ -5,6 +5,7 @@
  */
 
 import { clientIpFrom } from "@/lib/client-ip";
+import { looksAutomated } from "./spam-signal";
 
 /**
  * Resolve a client IP from proxy headers through the shared helper
@@ -31,21 +32,7 @@ export function escapeHtml(s: string): string {
     .replace(/'/g, "&#39;");
 }
 
-/**
- * MMG-11: a form sent sooner than this after it appeared was not filled in by a
- * person (the Turnstile check alone takes about this long). Low on purpose: a
- * visitor whose browser autofills and who submits at once must not be caught.
- */
-export const MIN_SUBMIT_MS = 2000;
-
-/** True when the browser reported a time-to-submit below MIN_SUBMIT_MS. Absent is not too fast. */
-export function submittedTooFast(elapsedMs: number | null | undefined): boolean {
-  return (
-    typeof elapsedMs === "number" &&
-    Number.isFinite(elapsedMs) &&
-    elapsedMs < MIN_SUBMIT_MS
-  );
-}
+export { MIN_SUBMIT_MS, submittedTooFast } from "./spam-signal";
 
 /**
  * Server-side spam heuristic, applied after schema validation. Routes a
@@ -71,7 +58,5 @@ export function detectSpam(input: {
   company?: string | null;
   elapsedMs?: number | null;
 }): boolean {
-  const honeypotTripped =
-    (input.honeypot ?? "").trim() !== "" || (input.company ?? "").trim() !== "";
-  return honeypotTripped || submittedTooFast(input.elapsedMs);
+  return looksAutomated(input);
 }
