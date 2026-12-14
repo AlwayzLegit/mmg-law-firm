@@ -12,6 +12,7 @@ import { IntlHeader } from "./intl-header";
 
 import "@/components/v3/v3.css";
 import "@/components/v3/tokens.css";
+import "@/components/v3/ds.css";
 import "@/components/v3/v3-chrome.css";
 import "./intl.css";
 
