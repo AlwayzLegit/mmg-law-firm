@@ -73,6 +73,27 @@ describe("buildLeadInput", () => {
     });
   });
 
+  it("adds channel, and only channel, when the enquiry came from an ad (OPS-661)", () => {
+    const deps = { siteBase: "https://www.mmg-lawfirm.com/", rehearsal: false };
+    const input = buildLeadInput({ ...ARGS, channel: "Google Ads" }, deps);
+    expect(Object.keys(input).sort()).toEqual(
+      [
+        "adminUrl",
+        "channel",
+        "kind",
+        "receivedAt",
+        "rehearsal",
+        "replyDue",
+        "score",
+        "siteRef",
+        "source",
+        "status",
+      ].sort(),
+    );
+    expect(input.channel).toBe("Google Ads");
+    expect("channel" in buildLeadInput(ARGS, deps)).toBe(false);
+  });
+
   it("marks a rehearsal, and takes a Not stored status", () => {
     const input = buildLeadInput(
       { ...ARGS, status: "Not stored" },
