@@ -115,6 +115,12 @@
   background: var(--mmg-bronze-hover);
   border-color: var(--mmg-bronze-hover);
 }
+/* A primary button whose component sets its colours inline (V3LeadForm, used on
+ * the delivery page, OPS-665): the hover has to beat the inline background. */
+.theme-v3 .ds-button--primary-inline:hover,
+.theme-v3 .ds-button--primary-inline:focus-visible {
+  background: var(--mmg-bronze-hover) !important;
+}
 .theme-v3 .ds-button--secondary {
   background: transparent;
   border-color: var(--mmg-bronze);
