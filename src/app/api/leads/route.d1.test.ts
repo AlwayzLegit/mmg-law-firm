@@ -19,6 +19,7 @@ vi.mock("@opennextjs/cloudflare", () => ({
 }));
 
 const mocks = vi.hoisted(() => ({
+  notifyDesk: vi.fn(async () => null),
   limit: vi.fn(),
   turnstile: vi.fn(),
   sendPointer: vi.fn(),
@@ -40,7 +41,7 @@ vi.mock("@/lib/after-response", () => ({
   },
 }));
 vi.mock("@/lib/leads/pointer", () => ({ sendPointer: mocks.sendPointer }));
-vi.mock("@/lib/push/site", () => ({ notifyDesk: vi.fn(async () => "off") }));
+vi.mock("@/lib/push/site", () => ({ notifyDesk: mocks.notifyDesk }));
 vi.mock("@/lib/leads/lead-events", () => ({
   recordLeadEvent: mocks.recordEvent,
   recordLastStored: mocks.recordLastStored,
@@ -124,6 +125,8 @@ describe("lead route in D1 mode with no Supabase variables (MMG-9)", () => {
       (raw.prepare("SELECT COUNT(*) AS n FROM leads").get() as { n: number }).n;
     expect(count()).toBe(1);
     expect(mocks.sendPointer).toHaveBeenCalledTimes(1);
+    // OPS-495: one phone alert for the enquiry, none for the same enquiry again.
+    expect(mocks.notifyDesk).toHaveBeenCalledTimes(1);
 
     // Something different in it is a new enquiry.
     await POST(request({ ...fixture, description: "One more detail." }));
