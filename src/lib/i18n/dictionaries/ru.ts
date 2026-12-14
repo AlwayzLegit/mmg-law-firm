@@ -166,5 +166,6 @@ export const ru: Dictionary = {
     disclosures: "Раскрытие информации",
     accessibility: "Доступность",
     rights: "Все права защищены.",
+    established: "Основана в {year} году.",
   },
 };

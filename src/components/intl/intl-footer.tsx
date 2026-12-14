@@ -1,5 +1,6 @@
 import Link from "next/link";
 
+import { copyrightLine } from "@/components/intl/footer-line";
 import { V3Img } from "@/components/v3/v3-img";
 import { DISCLAIMERS, FIRM, FIRM_FULL_ADDRESS } from "@/lib/constants";
 import { getFirmSettings } from "@/lib/data/firm-settings";
@@ -91,9 +92,7 @@ export async function IntlFooter({ locale }: { locale: RoutedLocale }) {
         </div>
 
         <div className="v3f-bottom">
-          <p>
-            &copy; {new Date().getFullYear()} {FIRM.legalName}.{founded ? ` ${founded}.` : ""} {t.footer.rights}
-          </p>
+          <p>{copyrightLine(t, new Date().getFullYear(), founded, FIRM.legalName)}</p>
           <p>California State Bar #{FIRM.barNumber}</p>
         </div>
       </div>
