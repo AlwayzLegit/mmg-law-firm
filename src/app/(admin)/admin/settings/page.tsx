@@ -4,11 +4,14 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { requireAdmin } from "@/lib/auth/require-admin";
 import { FIRM, FIRM_FULL_ADDRESS } from "@/lib/constants";
 import { getFirmSettings } from "@/lib/data/firm-settings";
+import { deviceStore, pushAlertsOn, vapidPublicKey } from "@/lib/push/site";
+import { listForUser } from "@/lib/push/subscriptions";
 import { getServerSupabase } from "@/lib/supabase/server";
 
 import AdminRowActions from "./admin-row-actions";
 import DisplayNameForm from "./display-name-form";
 import InviteForm from "./invite-form";
+import PhoneAlertsCard, { type PhoneDevice } from "./phone-alerts-card";
 import SecurityCard from "./security-card";
 
 export default async function AdminSettingsPage() {
@@ -20,6 +23,11 @@ export default async function AdminSettingsPage() {
       .select("user_id, role, full_name, created_at, password_set")
       .order("created_at", { ascending: true }),
     getFirmSettings(),
+  ]);
+  const [publicKey, alertsOn, phoneDevices] = await Promise.all([
+    vapidPublicKey(),
+    pushAlertsOn(),
+    myPhoneDevices(user.id),
   ]);
 
   return (
@@ -68,6 +76,7 @@ export default async function AdminSettingsPage() {
 
       <div className="mt-6 grid gap-6 lg:grid-cols-2">
         <SecurityCard />
+        <PhoneAlertsCard publicKey={publicKey} alertsOn={alertsOn} devices={phoneDevices} />
         {profile.role === "owner" ? (
           <Card>
             <CardHeader>
@@ -197,4 +206,29 @@ function Row({ label, value }: { label: string; value: string }) {
       <span>{value}</span>
     </div>
   );
+}
+
+const PACIFIC: Intl.DateTimeFormatOptions = {
+  timeZone: "America/Los_Angeles",
+  dateStyle: "medium",
+  timeStyle: "short",
+};
+
+/** The signed-in admin's own alert devices (OPS-495): labels and times only, never the keys. */
+async function myPhoneDevices(userId: string): Promise<PhoneDevice[]> {
+  try {
+    const store = await deviceStore();
+    if (!store) return [];
+    const rows = await listForUser(store, userId);
+    const when = (iso: string | null) => (iso ? new Date(iso).toLocaleString("en-US", PACIFIC) : null);
+    return rows.map((r) => ({
+      id: r.id,
+      label: r.deviceLabel,
+      added: when(r.createdAt) ?? "",
+      lastOk: when(r.lastOkAt),
+      lastError: r.lastError,
+    }));
+  } catch {
+    return [];
+  }
 }

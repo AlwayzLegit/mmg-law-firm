@@ -4,6 +4,7 @@ const mocks = vi.hoisted(() => ({
   email: vi.fn(),
   sms: vi.fn(),
   insert: vi.fn(),
+  push: vi.fn(async () => "sent"),
 }));
 vi.mock("@/lib/env", () => ({
   env: {
@@ -13,6 +14,7 @@ vi.mock("@/lib/env", () => ({
 }));
 vi.mock("@/lib/email/resend", () => ({ sendEmail: mocks.email }));
 vi.mock("@/lib/sms/twilio", () => ({ sendSms: mocks.sms }));
+vi.mock("@/lib/push/site", () => ({ notifyDesk: mocks.push }));
 import { notifyReplayed, renderReplayEmail } from "./replay-notify";
 import type { InsertedLead, ReplayDb } from "./replay-held";
 
@@ -88,6 +90,10 @@ describe("replay notification", () => {
     });
     expect(mocks.email).toHaveBeenCalledTimes(1);
     expect(mocks.sms).toHaveBeenCalledTimes(1);
+    expect(mocks.push).toHaveBeenCalledTimes(1);
+    const note = JSON.stringify(mocks.push.mock.calls[0]);
+    expect(note).toContain("/admin/leads/lead-1");
+    expect(note).not.toMatch(/Person|2025550123|example\.test/);
   });
 
   it("audits a spam lead but never notifies", async () => {
@@ -95,6 +101,7 @@ describe("replay notification", () => {
     expect(mocks.insert).toHaveBeenCalledTimes(1);
     expect(mocks.email).not.toHaveBeenCalled();
     expect(mocks.sms).not.toHaveBeenCalled();
+    expect(mocks.push).not.toHaveBeenCalled();
   });
 
   it("never throws and logs no lead field when sending fails", async () => {

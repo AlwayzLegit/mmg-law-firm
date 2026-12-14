@@ -1,6 +1,8 @@
 import { NextResponse, type NextRequest } from "next/server";
 
 import { runAfterResponse } from "@/lib/after-response";
+import { leadNote } from "@/lib/push/notes";
+import { notifyDesk } from "@/lib/push/site";
 import { FIRM, FIRM_FULL_ADDRESS } from "@/lib/constants";
 import { withDeadline } from "@/lib/deadline";
 import { sendEmail } from "@/lib/email/resend";
@@ -408,22 +410,40 @@ export async function POST(request: NextRequest) {
       // OPS-379: the reply draft comes after the pointer, and only when the pointer reached the
       // board (updateLead on a siteRef with no board row fails). The draft is built from the values
       // held here, never from a second database read, and never holds an email address or phone.
+      // OPS-495: then ONE phone alert to the desk, after the draft try, so it can say a reply waits
+      // for approval. It goes whatever the pointer or draft did (finally), and carries the case type,
+      // the city and the call-back clock only, never a name, number or message.
+      const receivedAt = new Date();
       runAfterResponse("leads-pointer", async () => {
-        const pageId = await sendPointer({
-          subjectId: pointerLeadId,
-          source: "Form",
-          kind: "case evaluation",
-          receivedAt: new Date(),
-          adminPath: `/admin/leads/${pointerLeadId}`,
-        });
-        if (!pageId) return;
-        await draftForLead(pointerLeadId, {
-          fullName: parsed.data.full_name,
-          practiceArea: parsed.data.practice_area,
-          city: parsed.data.city_slug,
-          incidentDate: parsed.data.incident_date,
-          description: parsed.data.description,
-        });
+        let drafted = false;
+        try {
+          const pageId = await sendPointer({
+            subjectId: pointerLeadId,
+            source: "Form",
+            kind: "case evaluation",
+            receivedAt,
+            adminPath: `/admin/leads/${pointerLeadId}`,
+          });
+          if (!pageId) return;
+          const draft = await draftForLead(pointerLeadId, {
+            fullName: parsed.data.full_name,
+            practiceArea: parsed.data.practice_area,
+            city: parsed.data.city_slug,
+            incidentDate: parsed.data.incident_date,
+            description: parsed.data.description,
+          });
+          drafted = draft.ok;
+        } finally {
+          await notifyDesk(
+            leadNote({
+              id: pointerLeadId,
+              practiceArea: parsed.data.practice_area,
+              city: parsed.data.city_slug,
+              drafted,
+              receivedAt,
+            }),
+          );
+        }
       });
     }
 

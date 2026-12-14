@@ -40,6 +40,7 @@ vi.mock("@/lib/after-response", () => ({
   },
 }));
 vi.mock("@/lib/leads/pointer", () => ({ sendPointer: mocks.sendPointer }));
+vi.mock("@/lib/push/site", () => ({ notifyDesk: vi.fn(async () => "off") }));
 vi.mock("@/lib/leads/lead-events", () => ({
   recordLeadEvent: mocks.recordEvent,
   recordLastStored: mocks.recordLastStored,
