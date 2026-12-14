@@ -12,9 +12,19 @@
  * then submits the first touch alongside the page it was submitted from. A
  * later visit that carries campaign parameters replaces the stored touch
  * (last paid click wins), which is how ad platforms expect to be credited.
+ *
+ * The Google click id (gclid) is the one field that later leaves the site: the
+ * Google Ads lead feed (src/lib/ads/conversion-feed.ts) reports it back to
+ * Google for a stored enquiry. A browser that sends Global Privacy Control, or
+ * one that turned Google Analytics off here, has said no to that, so its click
+ * id is neither kept nor submitted (`omitClickId`), in its own field or inside
+ * the landing and submit page addresses. The channel is still known to the
+ * firm: the click id is folded into utm_source / utm_medium first.
  */
 
 export const ATTRIBUTION_STORAGE_KEY = "mmg_attribution_v1";
+/** Same key as GA_OPT_OUT_KEY in google-init.ts; a test keeps the two equal. */
+export const SHARING_OPT_OUT_KEY = "ga-opt-out";
 export const ATTRIBUTION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
 export const CAMPAIGN_PARAMS = [
@@ -93,6 +103,26 @@ export function campaignFromUrl(url: string): Partial<Record<CampaignParam, stri
   return out;
 }
 
+/** Google's click ids as they appear in a page address. */
+const GOOGLE_CLICK_PARAMS = ["gclid", "gbraid", "wbraid"] as const;
+
+/** The same address without Google's click ids. An unparsable one is returned as is. */
+export function withoutGoogleClickId(url: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return url;
+  }
+  let changed = false;
+  for (const p of GOOGLE_CLICK_PARAMS) {
+    if (!parsed.searchParams.has(p)) continue;
+    parsed.searchParams.delete(p);
+    changed = true;
+  }
+  return changed ? parsed.toString() : url;
+}
+
 function hasCampaign(c: Partial<Record<CampaignParam, string>>): boolean {
   return Boolean(c.utm_source || c.utm_medium || c.utm_campaign || c.gclid);
 }
@@ -131,14 +161,33 @@ export function captureFirstTouch(input: {
   referrer: string;
   storage: StorageLike;
   now?: number;
+  /** True for a visitor who opted out of sharing: the click id is not kept. */
+  omitClickId?: boolean;
 }): FirstTouch {
   const now = input.now ?? Date.now();
   const existing = readStored(input.storage, now);
   const campaign = campaignFromUrl(input.url);
+  if (input.omitClickId) delete campaign.gclid;
 
   // Keep the stored touch unless this visit carries campaign parameters
   // (a new paid click should be credited) or nothing is stored yet.
-  if (existing && !hasCampaign(campaign)) return existing;
+  if (existing && !hasCampaign(campaign)) {
+    const holdsClickId =
+      Boolean(existing.gclid) ||
+      (existing.landing_url !== undefined &&
+        withoutGoogleClickId(existing.landing_url) !== existing.landing_url);
+    if (!input.omitClickId || !holdsClickId) return existing;
+    // Stored before the visitor opted out: drop the click id, keep the rest.
+    const kept: FirstTouch = { ...existing };
+    delete kept.gclid;
+    if (kept.landing_url) kept.landing_url = withoutGoogleClickId(kept.landing_url);
+    try {
+      input.storage.setItem(ATTRIBUTION_STORAGE_KEY, JSON.stringify(kept));
+    } catch {
+      /* storage can be full or blocked; attribution is best-effort */
+    }
+    return kept;
+  }
 
   let host = "";
   try {
@@ -148,7 +197,10 @@ export function captureFirstTouch(input: {
   }
   const touch: FirstTouch = {
     ...campaign,
-    landing_url: input.url.slice(0, 2000),
+    landing_url: (input.omitClickId
+      ? withoutGoogleClickId(input.url)
+      : input.url
+    ).slice(0, 2000),
     captured_at: now,
   };
   if (isExternalReferrer(input.referrer, host)) {
@@ -171,6 +223,8 @@ export function resolveAttribution(input: {
   referrer: string;
   storage: StorageLike;
   now?: number;
+  /** True for a visitor who opted out of sharing: no click id is submitted. */
+  omitClickId?: boolean;
 }): Attribution {
   const now = input.now ?? Date.now();
   const stored = readStored(input.storage, now);
@@ -194,7 +248,42 @@ export function resolveAttribution(input: {
     out.referrer = input.referrer.slice(0, 2000);
   }
   if (!out.landing_url) out.landing_url = input.url.slice(0, 2000);
+  if (input.omitClickId) {
+    delete out.gclid;
+    if (out.source_url) out.source_url = withoutGoogleClickId(out.source_url);
+    if (out.landing_url) out.landing_url = withoutGoogleClickId(out.landing_url);
+  }
   return out;
+}
+
+/**
+ * Has this browser opted out of sharing with Google? The same two signals that
+ * turn Google Analytics off (google-init.ts): Global Privacy Control, or
+ * localStorage "ga-opt-out" = "1". Pure given its inputs.
+ */
+export function sharingOptedOut(input: {
+  globalPrivacyControl?: unknown;
+  storage?: Pick<StorageLike, "getItem"> | null;
+}): boolean {
+  if (input.globalPrivacyControl === true) return true;
+  try {
+    return input.storage?.getItem(SHARING_OPT_OUT_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function sharingOptedOutInBrowser(): boolean {
+  const globalPrivacyControl = (
+    window.navigator as Navigator & { globalPrivacyControl?: unknown }
+  ).globalPrivacyControl;
+  let storage: Storage | null = null;
+  try {
+    storage = window.localStorage;
+  } catch {
+    /* storage blocked: Global Privacy Control alone decides */
+  }
+  return sharingOptedOut({ globalPrivacyControl, storage });
 }
 
 /** Browser convenience: capture on landing. No-op outside a browser. */
@@ -205,6 +294,7 @@ export function captureFirstTouchInBrowser(): void {
       url: window.location.href,
       referrer: document.referrer,
       storage: window.localStorage,
+      omitClickId: sharingOptedOutInBrowser(),
     });
   } catch {
     /* private mode / blocked storage */
@@ -219,6 +309,7 @@ export function readAttributionInBrowser(): Attribution {
       url: window.location.href,
       referrer: document.referrer,
       storage: window.localStorage,
+      omitClickId: sharingOptedOutInBrowser(),
     });
   } catch {
     return { source_url: window.location.href };

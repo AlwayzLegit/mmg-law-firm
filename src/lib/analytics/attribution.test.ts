@@ -3,11 +3,15 @@ import { describe, expect, it } from "vitest";
 import {
   ATTRIBUTION_STORAGE_KEY,
   ATTRIBUTION_TTL_MS,
+  SHARING_OPT_OUT_KEY,
   campaignFromUrl,
   captureFirstTouch,
   channelOf,
   resolveAttribution,
+  sharingOptedOut,
+  withoutGoogleClickId,
 } from "./attribution";
+import { GA_OPT_OUT_KEY } from "./google-init";
 
 function memStorage() {
   const m = new Map<string, string>();
@@ -102,6 +106,111 @@ describe("captureFirstTouch / resolveAttribution", () => {
     });
     expect(a.utm_source).toBeUndefined();
     expect(storage.getItem(ATTRIBUTION_STORAGE_KEY)).toBeNull();
+  });
+});
+
+describe("a visitor who opted out of sharing keeps their click id to themselves", () => {
+  const AD_URL = `${SITE}/practice-areas/car-accidents?gclid=Cj0KCQiA_click`;
+
+  it("reads Global Privacy Control and the Google Analytics opt-out, nothing else", () => {
+    expect(SHARING_OPT_OUT_KEY).toBe(GA_OPT_OUT_KEY);
+    expect(sharingOptedOut({ globalPrivacyControl: true })).toBe(true);
+    expect(sharingOptedOut({ globalPrivacyControl: false })).toBe(false);
+    expect(sharingOptedOut({ globalPrivacyControl: "1" })).toBe(false);
+    expect(sharingOptedOut({})).toBe(false);
+    const storage = memStorage();
+    expect(sharingOptedOut({ storage })).toBe(false);
+    storage.setItem(SHARING_OPT_OUT_KEY, "1");
+    expect(sharingOptedOut({ storage })).toBe(true);
+    expect(
+      sharingOptedOut({
+        storage: {
+          getItem: () => {
+            throw new Error("blocked");
+          },
+        },
+      }),
+    ).toBe(false);
+  });
+
+  it("removes Google's click ids from an address and leaves the rest alone", () => {
+    expect(
+      withoutGoogleClickId(`${SITE}/guide?utm_campaign=cv&gclid=abc&gbraid=d&wbraid=e#top`),
+    ).toBe(`${SITE}/guide?utm_campaign=cv#top`);
+    expect(withoutGoogleClickId(`${SITE}/guide?gclid=abc`)).toBe(`${SITE}/guide`);
+    expect(withoutGoogleClickId(`${SITE}/contact?a=1`)).toBe(`${SITE}/contact?a=1`);
+    expect(withoutGoogleClickId("not a url")).toBe("not a url");
+  });
+
+  it("neither keeps nor submits the click id, and still names the channel", () => {
+    const storage = memStorage();
+    const touch = captureFirstTouch({
+      url: AD_URL,
+      referrer: "https://www.google.com/",
+      storage,
+      now: 1000,
+      omitClickId: true,
+    });
+    expect(touch.gclid).toBeUndefined();
+    expect(storage.getItem(ATTRIBUTION_STORAGE_KEY)).not.toContain("Cj0KCQiA_click");
+    const a = resolveAttribution({
+      url: `${SITE}/contact`,
+      referrer: "",
+      storage,
+      now: 2000,
+      omitClickId: true,
+    });
+    expect(a.gclid).toBeUndefined();
+    expect(JSON.stringify(a)).not.toContain("Cj0KCQiA_click");
+    expect(a.landing_url).toBe(`${SITE}/practice-areas/car-accidents`);
+    expect(a.utm_source).toBe("google");
+    expect(a.utm_medium).toBe("cpc");
+    expect(channelOf(a)).toBe("Google Ads");
+  });
+
+  it("drops a click id kept before the visitor opted out", () => {
+    const storage = memStorage();
+    captureFirstTouch({ url: AD_URL, referrer: "", storage, now: 1000 });
+    expect(storage.getItem(ATTRIBUTION_STORAGE_KEY)).toContain("Cj0KCQiA_click");
+
+    // Submitting straight away: the stored click id is not sent.
+    expect(
+      resolveAttribution({
+        url: `${SITE}/contact`,
+        referrer: "",
+        storage,
+        now: 2000,
+        omitClickId: true,
+      }).gclid,
+    ).toBeUndefined();
+    // On the form page itself, an ad link's click id is not sent either,
+    // in its own field or inside the two page addresses.
+    expect(
+      JSON.stringify(
+        resolveAttribution({ url: AD_URL, referrer: "", storage, now: 2000, omitClickId: true }),
+      ),
+    ).not.toContain("Cj0KCQiA_click");
+
+    // The next page view removes it from storage and keeps the rest.
+    const kept = captureFirstTouch({
+      url: `${SITE}/contact`,
+      referrer: "",
+      storage,
+      now: 3000,
+      omitClickId: true,
+    });
+    expect(kept.gclid).toBeUndefined();
+    expect(kept.utm_source).toBe("google");
+    expect(kept.captured_at).toBe(1000);
+    expect(storage.getItem(ATTRIBUTION_STORAGE_KEY)).not.toContain("Cj0KCQiA_click");
+  });
+
+  it("changes nothing for a visitor who did not opt out", () => {
+    const storage = memStorage();
+    captureFirstTouch({ url: AD_URL, referrer: "", storage, now: 1000 });
+    expect(
+      resolveAttribution({ url: `${SITE}/contact`, referrer: "", storage, now: 2000 }).gclid,
+    ).toBe("Cj0KCQiA_click");
   });
 });
 

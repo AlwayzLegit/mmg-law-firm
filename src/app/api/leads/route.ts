@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 
 import { runAfterResponse } from "@/lib/after-response";
+import { withoutGoogleClickId } from "@/lib/analytics/attribution";
 import { FIRM, FIRM_FULL_ADDRESS } from "@/lib/constants";
 import { withDeadline } from "@/lib/deadline";
 import { sendEmail } from "@/lib/email/resend";
@@ -129,6 +130,14 @@ export async function POST(request: NextRequest) {
     request.headers.get("cf-connecting-ip"),
   );
   const userAgent = request.headers.get("user-agent") ?? undefined;
+  // A browser that sends Global Privacy Control opted out of sharing. Its Google
+  // click id is not stored, in its own column or inside the two page addresses,
+  // so the Google Ads lead feed (src/lib/ads) can never report it. The form
+  // already leaves it out (attribution.ts); this is the server's own check.
+  // utm_source / utm_medium still name the channel.
+  const sharingOptedOut = request.headers.get("sec-gpc") === "1";
+  const withoutClickId = (url: string | null | undefined): string | null =>
+    url ? (sharingOptedOut ? withoutGoogleClickId(url) : url) : null;
 
   // MMG-M8: two counters per address and hour. Every request counts toward a
   // wide limit of attempts, so a script still meets a wall before any parsing.
@@ -280,14 +289,14 @@ export async function POST(request: NextRequest) {
             tags: localeTag ? [localeTag] : [],
             consent_ip: ip,
             consent_ts: consentAt,
-            source_url: parsed.data.source_url ?? null,
-            landing_url: parsed.data.landing_url ?? null,
+            source_url: withoutClickId(parsed.data.source_url),
+            landing_url: withoutClickId(parsed.data.landing_url),
             utm_source: parsed.data.utm_source ?? null,
             utm_medium: parsed.data.utm_medium ?? null,
             utm_campaign: parsed.data.utm_campaign ?? null,
             utm_term: parsed.data.utm_term ?? null,
             utm_content: parsed.data.utm_content ?? null,
-            gclid: parsed.data.gclid ?? null,
+            gclid: sharingOptedOut ? null : (parsed.data.gclid ?? null),
             referrer: parsed.data.referrer ?? null,
             user_agent: userAgent ?? null,
             status: isSpam ? "spam" : "new",
