@@ -1,6 +1,27 @@
+"use client";
+
 import Link from "next/link";
+import type { MouseEvent } from "react";
 
 import { FIRM } from "@/lib/constants";
+
+/** The lead form's id on pages that carry one in the hero (car, truck, motorcycle, delivery, contact). */
+export const PAGE_FORM_ID = "v3-form";
+
+/**
+ * On a page that already shows the lead form, "Free consultation" takes the
+ * visitor to it instead of loading /contact (OPS-666: an ad click should stay
+ * on the page it landed on). Without the form, or without script, the link
+ * goes to /contact as before.
+ */
+export function goToPageForm(event: MouseEvent<HTMLAnchorElement>, doc: Document = document): void {
+  const form = doc.getElementById(PAGE_FORM_ID);
+  if (!form) return;
+  event.preventDefault();
+  form.scrollIntoView({ behavior: "smooth", block: "center" });
+  const first = form.querySelector<HTMLElement>("input:not([type=hidden]):not([tabindex='-1']), textarea");
+  first?.focus({ preventScroll: true });
+}
 
 /** Persistent tap-to-call + consultation dock on small screens. */
 export function V3MobileDock() {
@@ -12,7 +33,7 @@ export function V3MobileDock() {
         </svg>
         Call
       </a>
-      <Link href="/contact" className="v3-dock-consult">
+      <Link href="/contact" className="v3-dock-consult" onClick={(e) => goToPageForm(e)}>
         Free consultation
       </Link>
     </div>

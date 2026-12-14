@@ -15,16 +15,32 @@ declare global {
   }
 }
 
+import { looksAutomated } from "@/lib/leads/spam-signal";
+
 const handledResponses = new WeakSet<Response>();
 
+/** What the form itself sent, read with the server's own spam test. */
+export type SubmittedSignals = {
+  honeypot?: string | null;
+  elapsedMs?: number | null;
+};
+
 /**
- * Count only the API's explicit storage acknowledgement. Never accept form
- * values here. This is a stored submission, not a qualified lead or client.
+ * Count only the API's explicit storage acknowledgement. Never send form
+ * values to Google; the only ones read are the two spam signals, and only to
+ * decide whether to count. This is a stored submission, not a qualified lead or client.
  * Use the existing Google tag/queue; no second tag or consent changes.
  */
-export async function recordStoredLead(response: Response): Promise<void> {
+export async function recordStoredLead(
+  response: Response,
+  sent?: SubmittedSignals,
+): Promise<void> {
   if (!response.ok || handledResponses.has(response)) return;
   handledResponses.add(response);
+  // The API stores a spam-flagged submission and answers it like any other, so
+  // it does not tell a bot it was caught. The same test on what this form sent
+  // keeps those out of the lead count (paid traffic is judged on it).
+  if (sent && looksAutomated(sent)) return;
 
   try {
     const data: unknown = await response.json();
