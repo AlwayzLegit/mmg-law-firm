@@ -132,6 +132,29 @@ describe("desk push", () => {
     expect(out.sent).toBe(1);
     expect(s.calls.map((c) => c.url)).toEqual([mine.endpoint]);
   });
+
+  it("a removed admin's phone gets nothing and is dropped from the store", async () => {
+    const s = await setup();
+    const kept = await newDevice();
+    await saveSubscription(s.store, "u1", kept.input);
+    await saveSubscription(s.store, "gone", (await newDevice()).input);
+    const out = await pushDeskWith(s.deps(s.okFetch, { currentAdmins: async () => new Set(["u1"]) }), NOTE);
+    expect(out).toEqual({ status: "ok", devices: 1, sent: 1, failed: 0, removed: 0 });
+    expect(s.calls.map((c) => c.url)).toEqual([kept.endpoint]);
+    expect((await s.store.listAll()).map((r) => r.userId)).toEqual(["u1"]);
+  });
+
+  it("sends nothing when the admin list cannot be read", async () => {
+    const s = await setup();
+    await saveSubscription(s.store, "u1", (await newDevice()).input);
+    const out = await pushDeskWith(
+      s.deps(s.okFetch, { currentAdmins: async () => { throw new Error("db down"); } }),
+      NOTE,
+    );
+    expect(out.status).toBe("error");
+    expect(s.calls).toHaveLength(0);
+    expect(await s.store.listAll()).toHaveLength(1);
+  });
 });
 
 describe("payload never carries what a visitor typed", () => {

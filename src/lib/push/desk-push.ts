@@ -49,6 +49,13 @@ export type PushDeps = {
   onlyUserId?: string;
   /** Per send, in milliseconds. */
   timeoutMs?: number;
+  /**
+   * The user ids among those given that are still admins. A device whose owner is not in the answer
+   * gets nothing and is removed from the store, so an admin who lost access stops getting alerts.
+   * When this throws, nothing is sent (status "error"): a lock screen must never show lead activity
+   * to someone who may no longer be an admin. Unset (tests, the selftest): every owner counts.
+   */
+  currentAdmins?: (userIds: string[]) => Promise<Set<string>>;
 };
 
 const SEND_TIMEOUT_MS = 10_000;
@@ -124,6 +131,18 @@ async function sendOne(deps: PushDeps, store: DeviceStore, vapid: VapidKeys, dev
   }
 }
 
+/** Drops, and removes from the store, every device whose owner is no longer an admin. */
+async function onlyCurrentAdmins(deps: PushDeps, store: DeviceStore, devices: DeviceRow[]): Promise<DeviceRow[]> {
+  if (!deps.currentAdmins || devices.length === 0) return devices;
+  const admins = await deps.currentAdmins([...new Set(devices.map((d) => d.userId))]);
+  const keep: DeviceRow[] = [];
+  for (const d of devices) {
+    if (admins.has(d.userId)) keep.push(d);
+    else await store.remove(d.id).catch(() => undefined);
+  }
+  return keep;
+}
+
 /** Sends one desk notice to the devices and records one audit row. Never throws. */
 export async function pushDeskWith(deps: PushDeps, note: DeskNote): Promise<PushOutcome> {
   const empty = { devices: 0, sent: 0, failed: 0, removed: 0 };
@@ -137,7 +156,8 @@ export async function pushDeskWith(deps: PushDeps, note: DeskNote): Promise<Push
       outcome = { status: "error", ...empty };
     } else {
       const store = deps.store;
-      const devices = deps.onlyUserId ? await listDevicesOf(store, deps.onlyUserId) : await store.listAll();
+      const stored = deps.onlyUserId ? await listDevicesOf(store, deps.onlyUserId) : await store.listAll();
+      const devices = await onlyCurrentAdmins(deps, store, stored);
       if (devices.length === 0) {
         outcome = { status: "none_subscribed", ...empty };
       } else {

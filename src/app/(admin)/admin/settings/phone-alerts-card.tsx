@@ -102,11 +102,12 @@ export default function PhoneAlertsCard({
           return;
         }
         setNote("This device is added. Press Send a test alert to check it.");
-        setList((l) =>
-          l.some((d) => d.label === label)
-            ? l
-            : [...l, { id: `new-${l.length}`, label, added: "just now", lastOk: null, lastError: null }],
-        );
+        const id = r.id;
+        if (id) {
+          setList((l) =>
+            l.some((d) => d.id === id) ? l : [...l, { id, label, added: "just now", lastOk: null, lastError: null }],
+          );
+        }
       } catch {
         setError(`This browser could not turn on alerts. ${IPHONE_LINE}`);
       }

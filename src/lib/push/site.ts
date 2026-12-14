@@ -78,6 +78,11 @@ export async function realPushDeps(extra: Partial<PushDeps> & { actorId?: string
     appName: DESK_NAME,
     fetchFn: fetch,
     now: () => new Date(),
+    currentAdmins: async (userIds) => {
+      const { data, error } = await getServiceSupabase().from("admin_profiles").select("user_id").in("user_id", userIds);
+      if (error) throw new Error("admin lookup failed");
+      return new Set(((data ?? []) as Array<{ user_id: string }>).map((r) => String(r.user_id)));
+    },
     audit: async (row) => {
       const { error } = await getServiceSupabase()
         .from("audit_log")

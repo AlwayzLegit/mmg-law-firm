@@ -4,14 +4,14 @@ import { requireAdmin } from "@/lib/auth/require-admin";
 import { pushDeskWith } from "@/lib/push/desk-push";
 import { testNote } from "@/lib/push/notes";
 import { deviceStore, realPushDeps } from "@/lib/push/site";
-import { removeOwn, saveSubscription } from "@/lib/push/subscriptions";
+import { deviceId, removeOwn, saveSubscription } from "@/lib/push/subscriptions";
 
 // Settings › Phone alerts (OPS-495). "Alert this phone" stores a Web Push subscription for the
 // signed-in admin; "Send a test alert" pushes to that admin's own devices only. Any admin role may
 // add their own phone (owner, staff and intake all answer leads). The endpoint and keys are never
 // sent back to a page.
 
-export type PushResult = { ok: true; message?: string } | { ok: false; error: string };
+export type PushResult = { ok: true; message?: string; id?: string } | { ok: false; error: string };
 
 export async function savePushSubscription(input: {
   endpoint: string;
@@ -24,7 +24,8 @@ export async function savePushSubscription(input: {
   if (!store) return { ok: false, error: "Phone alerts are not available here." };
   try {
     const r = await saveSubscription(store, user.id, input);
-    return r.ok ? { ok: true } : { ok: false, error: "This browser's alert address was not accepted." };
+    // The stored id, so Remove works on the new row before the page is reloaded.
+    return r.ok ? { ok: true, id: await deviceId(r.value.endpoint) } : { ok: false, error: "This browser's alert address was not accepted." };
   } catch {
     return { ok: false, error: "Could not save this phone. Try again in a minute." };
   }
