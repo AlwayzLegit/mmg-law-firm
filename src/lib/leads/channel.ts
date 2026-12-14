@@ -23,7 +23,8 @@ function nonEmpty(v: string | null | undefined): boolean {
 function landingHasBraid(landingUrl: string | null | undefined): boolean {
   if (!nonEmpty(landingUrl)) return false;
   try {
-    const q = new URL(landingUrl as string, "https://placeholder.invalid").searchParams;
+    const q = new URL(landingUrl as string, "https://placeholder.invalid")
+      .searchParams;
     return nonEmpty(q.get("gbraid")) || nonEmpty(q.get("wbraid"));
   } catch {
     return false;
@@ -36,6 +37,7 @@ export function channelFor(lead: ChannelSource): LeadChannelWord | null {
   if (landingHasBraid(lead.landing_url)) return "Google Ads";
   const source = (lead.utm_source ?? "").trim().toLowerCase();
   const medium = (lead.utm_medium ?? "").trim().toLowerCase();
-  if (source === "google" && (medium === "cpc" || medium === "ppc")) return "Google Ads";
+  if (source === "google" && (medium === "cpc" || medium === "ppc"))
+    return "Google Ads";
   return null;
 }
