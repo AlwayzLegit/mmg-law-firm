@@ -1,22 +1,44 @@
 import { Bike, Car, Truck } from "lucide-react";
 import type { ReactNode } from "react";
 
+import { copyrightLine } from "@/components/intl/footer-line";
+import { V3Img } from "@/components/v3/v3-img";
 import { FIRM } from "@/lib/constants";
-import { getDictionary } from "@/lib/i18n";
-import type { RoutedLocale } from "@/lib/i18n/config";
+import { fmt, getDictionary } from "@/lib/i18n";
+import {
+  DEFAULT_LOCALE,
+  LOCALE_NAMES,
+  ROUTED_LOCALES,
+  localePath,
+  type Locale,
+  type RoutedLocale,
+} from "@/lib/i18n/config";
 
 import { Accordion } from "./accordion";
 import { Breadcrumb } from "./breadcrumb";
 import { Button } from "./button";
 import { CtaBand } from "./cta-band";
 import { Eyebrow } from "./eyebrow";
+import {
+  ConsentCheckbox,
+  SelectField,
+  TextField,
+  TextareaField,
+} from "./field";
+import { SiteFooter } from "./footer";
+import { SiteHeader } from "./header";
 import { Heading } from "./heading";
+import { Hero } from "./hero";
+import { PhoneBar } from "./phone-bar";
 import { PracticeCard } from "./practice-card";
 import { Steps } from "./steps";
 import { TextLink } from "./text-link";
 import { TrustStrip } from "./trust-strip";
 
-/** The nine parts shown on the preview pages, in order. */
+/**
+ * The parts shown on the preview pages, in order: the nine of OPS-641, then
+ * the form controls, header, hero, footer and call bar of OPS-657.
+ */
 export const DS_PARTS = [
   "button",
   "eyebrow",
@@ -27,6 +49,14 @@ export const DS_PARTS = [
   "breadcrumb",
   "trust-strip",
   "cta-band",
+  "form-field",
+  "select",
+  "textarea",
+  "consent-checkbox",
+  "header",
+  "hero",
+  "footer",
+  "phone-bar",
 ] as const;
 
 function Part({
@@ -94,6 +124,23 @@ export function DesignSystemPreview({
     t.landing.why.language,
     t.landing.why.insurer,
   ];
+  const accidentOptions = (
+    <>
+      <option value="">{t.leadForm.accidentType}</option>
+      <option value="car">{t.leadForm.accidentTypes.car}</option>
+      <option value="truck">{t.leadForm.accidentTypes.truck}</option>
+      <option value="motorcycle">{t.leadForm.accidentTypes.motorcycle}</option>
+      <option value="other">{t.leadForm.accidentTypes.other}</option>
+    </>
+  );
+  const languages: Locale[] = [DEFAULT_LOCALE, ...ROUTED_LOCALES];
+  const wordmark = (
+    <V3Img
+      src="uploads/logos/mmg-law-firm-gold-wordmark-with-vertical-separator-2.png"
+      alt={FIRM.legalName}
+      sizes="280px"
+    />
+  );
 
   return (
     <div className="ds-preview" data-ds-preview={locale}>
@@ -102,7 +149,8 @@ export function DesignSystemPreview({
       <p>
         Direction A, Chambers. Staging only, not indexed. Each part is shown at
         rest, with a pointer over it, with keyboard focus and, where it applies,
-        disabled.
+        disabled or with an error. The fields here send nothing: they sit in no
+        form.
       </p>
 
       <Part name="button">
@@ -266,6 +314,235 @@ export function DesignSystemPreview({
           phoneTel={FIRM.phoneTel}
           callLabel={t.cta.callNow}
         />
+      </Part>
+
+      <Part name="form-field">
+        <div className="ds-preview-stack">
+          <TextField
+            id="ds-f-rest"
+            label={t.leadForm.fullName}
+            autoComplete="off"
+          />
+          <TextField
+            id="ds-f-hint"
+            type="tel"
+            label={t.leadForm.phone}
+            hint={`${t.contact.hoursLabel}: ${t.contact.hours}`}
+            autoComplete="off"
+          />
+          <TextField
+            id="ds-f-hover"
+            label="Field, pointer over it"
+            forceState="hover"
+            autoComplete="off"
+          />
+          <TextField
+            id="ds-f-focus"
+            label="Field, keyboard focus"
+            forceState="focus"
+            autoComplete="off"
+          />
+          <TextField
+            id="ds-f-error"
+            label={t.leadForm.fullName}
+            error={t.leadForm.fieldErrors.full_name}
+            autoComplete="off"
+          />
+          <TextField id="ds-f-disabled" label="Field, disabled" disabled />
+        </div>
+      </Part>
+
+      <Part name="select">
+        <div className="ds-preview-stack">
+          <SelectField id="ds-s-rest" label={t.leadForm.accidentType}>
+            {accidentOptions}
+          </SelectField>
+          <SelectField
+            id="ds-s-focus"
+            label="Select, keyboard focus"
+            forceState="focus"
+          >
+            {accidentOptions}
+          </SelectField>
+          <SelectField id="ds-s-disabled" label="Select, disabled" disabled>
+            {accidentOptions}
+          </SelectField>
+        </div>
+      </Part>
+
+      <Part name="textarea">
+        <div className="ds-preview-stack">
+          <TextareaField id="ds-t-rest" label={t.leadForm.whatHappened} />
+          <TextareaField
+            id="ds-t-error"
+            label={t.leadForm.whatHappened}
+            error={t.leadForm.fieldErrors.description}
+          />
+        </div>
+      </Part>
+
+      <Part name="consent-checkbox">
+        <div className="ds-preview-stack">
+          <ConsentCheckbox id="ds-c-rest">{t.leadForm.consent}</ConsentCheckbox>
+          <ConsentCheckbox id="ds-c-focus" forceState="focus">
+            {t.leadForm.consent}
+          </ConsentCheckbox>
+          <ConsentCheckbox
+            id="ds-c-error"
+            error={t.leadForm.fieldErrors.consent_contact}
+          >
+            {t.leadForm.consent}
+          </ConsentCheckbox>
+        </div>
+      </Part>
+
+      <Part name="header">
+        <SiteHeader
+          homeHref="#ds-header"
+          logo={wordmark}
+          navLabel={t.footer.linksTitle}
+          menuLabel={t.nav.menu}
+          links={[
+            { label: t.nav.home, href: "#ds-header", current: true },
+            { label: t.nav.practiceAreas, href: "#ds-header" },
+            { label: t.nav.about, href: "#ds-header" },
+            { label: t.nav.contact, href: "#ds-header" },
+          ]}
+          phone={FIRM.phone}
+          phoneTel={FIRM.phoneTel}
+          cta={{ label: t.cta.freeConsultation, href: "#ds-header" }}
+        />
+      </Part>
+
+      <Part name="hero">
+        <div className="ds-preview-wide">
+          <Hero
+            headingLevel={2}
+            eyebrow={t.landing.eyebrow}
+            title={t.landing.h1}
+            lead={t.landing.lead}
+            actions={
+              <>
+                <Button href="#ds-hero" variant="on-dark">
+                  {t.cta.requestConsultation}
+                </Button>
+                <Button href={`tel:${FIRM.phoneTel}`} variant="ghost-on-dark">
+                  {fmt(t.cta.call, { phone: FIRM.phone })}
+                </Button>
+              </>
+            }
+            note={
+              <>
+                <strong>{t.cta.noFeeUnlessWeWin}</strong> {t.landing.feeNote}
+              </>
+            }
+            photo={
+              <V3Img
+                src="uploads/portraits/attorney-standing-transparent-portrait.png"
+                alt={FIRM.attorneyName}
+                sizes="(max-width: 900px) 320px, 460px"
+              />
+            }
+          />
+          <Hero
+            tone="ivory"
+            headingLevel={2}
+            eyebrow={t.landing.practicesTitle}
+            title={t.landing.practices.car.title}
+            lead={t.landing.practices.car.body}
+            actions={
+              <>
+                <Button href="#ds-hero">{t.cta.requestConsultation}</Button>
+                <Button href={`tel:${FIRM.phoneTel}`} variant="secondary">
+                  {fmt(t.cta.call, { phone: FIRM.phone })}
+                </Button>
+              </>
+            }
+          />
+        </div>
+      </Part>
+
+      <Part name="footer">
+        <SiteFooter
+          logo={
+            <V3Img
+              src="uploads/logos/mmg-law-firm-gold-wordmark.svg"
+              alt={FIRM.legalName}
+            />
+          }
+          hoursLabel={t.footer.hoursLabel}
+          hours={t.contact.hours}
+          languagesLabel={t.footer.languagesLabel}
+          languages={languages.map((l) => ({
+            label: LOCALE_NAMES[l].native,
+            href: localePath(l, "/"),
+            code: l,
+            current: l === locale,
+          }))}
+          cta={{ label: t.footer.cta, href: localePath(locale, "/contact") }}
+          columns={[
+            {
+              title: t.footer.linksTitle,
+              links: [
+                { label: t.nav.home, href: localePath(locale, "/") },
+                { label: t.nav.contact, href: localePath(locale, "/contact") },
+              ],
+            },
+            {
+              title: t.footer.legalTitle,
+              links: [
+                {
+                  label: t.footer.privacy,
+                  href: "/legal/privacy",
+                  hrefLang: "en",
+                },
+                {
+                  label: t.footer.disclosures,
+                  href: "/legal/disclaimer",
+                  hrefLang: "en",
+                },
+                {
+                  label: t.footer.accessibility,
+                  href: "/legal/accessibility",
+                  hrefLang: "en",
+                },
+              ],
+            },
+          ]}
+          attorneyAdvertisingLabel={
+            locale === "en" ? undefined : t.footer.attorneyAdvertising
+          }
+          noticesIntro={locale === "en" ? undefined : t.footer.noticesIntro}
+          bottomLine={copyrightLine(
+            t,
+            new Date().getFullYear(),
+            FIRM.founded,
+            FIRM.legalName,
+          )}
+        />
+      </Part>
+
+      <Part name="phone-bar">
+        <div className="ds-preview-row">
+          <State label="every page but the contact page">
+            <PhoneBar
+              inline
+              label={`${t.common.quickContact}, preview 1`}
+              phoneTel={FIRM.phoneTel}
+              callLabel={t.cta.callNow}
+              consultHref={localePath(locale, "/contact")}
+              consultLabel={t.cta.freeConsultation}
+            />
+          </State>
+          <State label="the contact page: call only, the form is on the page">
+            <PhoneBar
+              inline
+              label={`${t.common.quickContact}, preview 2`}
+              phoneTel={FIRM.phoneTel}
+              callLabel={fmt(t.cta.call, { phone: FIRM.phone })}
+            />
+          </State>
+        </div>
       </Part>
     </div>
   );

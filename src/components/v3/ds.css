@@ -1,6 +1,7 @@
 /*
  * MMG Law design system, direction A (Chambers): core components. OPS-641,
- * row 2 of 4 (spec on OPS-639, tokens from OPS-640).
+ * row 2 of 4 (spec on OPS-639, tokens from OPS-640), and OPS-657, row 2b:
+ * form controls, site header, hero, site footer and the call bar.
  *
  * Every rule reads a --mmg-* property from tokens.css and sits under
  * .theme-v3 .ds-*, so no existing page changes. No colour is typed here: the
@@ -390,6 +391,563 @@
   justify-content: center;
 }
 
+/* ---------- Form controls (OPS-657) ---------- */
+.theme-v3 .ds-field {
+  display: grid;
+  gap: var(--mmg-space-8);
+  min-width: 0;
+}
+.theme-v3 .ds-field-label {
+  color: var(--mmg-ink);
+  font-family: var(--mmg-font-label);
+  font-size: var(--mmg-text-14);
+  font-weight: 700;
+  line-height: 1.3;
+}
+.theme-v3 .ds-field-hint {
+  margin: 0;
+  color: var(--mmg-muted);
+  font-family: var(--mmg-font-label);
+  font-size: var(--mmg-text-14);
+  line-height: 1.4;
+}
+.theme-v3 .ds-input {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: var(--mmg-field-height);
+  margin: 0;
+  padding: var(--mmg-space-12) var(--mmg-space-16);
+  border: var(--mmg-field-border-width) solid var(--mmg-field-border);
+  border-radius: var(--mmg-radius);
+  background-color: var(--mmg-card);
+  color: var(--mmg-ink);
+  font-family: var(--mmg-font-body);
+  font-size: var(--mmg-text-17);
+  line-height: 1.4;
+}
+.theme-v3 .ds-input:hover,
+.theme-v3 .ds-input.is-hover {
+  border-color: var(--mmg-ink);
+}
+.theme-v3 .ds-input:focus-visible,
+.theme-v3 .ds-input.is-focus,
+.theme-v3 .ds-check-input:focus-visible,
+.theme-v3 .ds-check-input.is-focus {
+  outline: var(--mmg-focus-ring-width) solid var(--mmg-bronze);
+  outline-offset: 2px;
+}
+.theme-v3 .ds-input:disabled {
+  border-color: var(--mmg-line);
+  background-color: var(--mmg-sand);
+  color: var(--mmg-muted);
+  cursor: not-allowed;
+}
+.theme-v3 .ds-textarea {
+  min-height: calc(var(--mmg-field-height) * 2.5);
+  resize: vertical;
+}
+/* The arrow is drawn from two gradients on the ink token, so the select needs
+   no image and no typed colour. */
+.theme-v3 .ds-select {
+  appearance: none;
+  padding-right: var(--mmg-space-48);
+  background-image:
+    linear-gradient(45deg, transparent 50%, var(--mmg-ink) 50%),
+    linear-gradient(135deg, var(--mmg-ink) 50%, transparent 50%);
+  background-position:
+    calc(100% - 22px) 50%,
+    calc(100% - 16px) 50%;
+  background-repeat: no-repeat;
+  background-size:
+    6px 6px,
+    6px 6px;
+}
+
+/* Error: a thicker edge, a marked message and aria-invalid, not colour alone. */
+.theme-v3 .ds-field--error .ds-input,
+.theme-v3 .ds-check--error .ds-check-input {
+  border-color: var(--mmg-error);
+  box-shadow: inset 0 0 0 1px var(--mmg-error);
+}
+.theme-v3 .ds-field-error {
+  margin: 0;
+  padding-left: var(--mmg-space-8);
+  border-left: var(--mmg-focus-ring-width) solid var(--mmg-error);
+  color: var(--mmg-error);
+  font-family: var(--mmg-font-label);
+  font-size: var(--mmg-text-14);
+  font-weight: 700;
+  line-height: 1.4;
+}
+
+.theme-v3 .ds-check {
+  display: grid;
+  gap: var(--mmg-space-8);
+}
+.theme-v3 .ds-check-row {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: start;
+  gap: var(--mmg-space-12);
+  min-height: var(--mmg-button-height-small);
+  cursor: pointer;
+}
+.theme-v3 .ds-check-input {
+  display: grid;
+  place-content: center;
+  box-sizing: border-box;
+  flex: none;
+  width: var(--mmg-space-24);
+  height: var(--mmg-space-24);
+  margin: 0;
+  appearance: none;
+  border: var(--mmg-field-border-width) solid var(--mmg-field-border);
+  border-radius: var(--mmg-radius);
+  background-color: var(--mmg-card);
+  cursor: pointer;
+}
+.theme-v3 .ds-check-input:hover,
+.theme-v3 .ds-check-input.is-hover {
+  border-color: var(--mmg-ink);
+}
+.theme-v3 .ds-check-input::before {
+  width: var(--mmg-space-12);
+  height: var(--mmg-space-12);
+  background-color: var(--mmg-card);
+  clip-path: polygon(14% 44%, 0 65%, 50% 100%, 100% 16%, 80% 0, 43% 62%);
+  content: "";
+  transform: scale(0);
+}
+.theme-v3 .ds-check-input:checked {
+  border-color: var(--mmg-bronze);
+  background-color: var(--mmg-bronze);
+}
+.theme-v3 .ds-check-input:checked::before {
+  transform: scale(1);
+}
+.theme-v3 .ds-check-text {
+  color: var(--mmg-text);
+  font-family: var(--mmg-font-label);
+  font-size: var(--mmg-text-14);
+  line-height: 1.5;
+}
+@media (forced-colors: active) {
+  .theme-v3 .ds-check-input {
+    appearance: auto;
+  }
+  .theme-v3 .ds-check-input::before {
+    display: none;
+  }
+}
+
+/* ---------- Site header (OPS-657) ---------- */
+.theme-v3 .ds-header {
+  background: var(--mmg-ink);
+  color: var(--mmg-ivory-on-ink);
+  font-family: var(--mmg-font-body);
+}
+.theme-v3 .ds-header-inner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--mmg-space-24);
+  position: relative;
+  box-sizing: border-box;
+  max-width: 1200px;
+  min-height: var(--mmg-space-64);
+  margin: 0 auto;
+  padding: var(--mmg-space-8) var(--mmg-space-16);
+}
+.theme-v3 .ds-header-logo {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  min-height: var(--mmg-button-height-small);
+}
+.theme-v3 .ds-header-logo img {
+  display: block;
+  width: auto;
+  max-width: 100%;
+  height: var(--mmg-space-32);
+}
+.theme-v3 .ds-header-nav ul,
+.theme-v3 .ds-header-menu-panel ul {
+  display: flex;
+  gap: var(--mmg-space-8);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.theme-v3 .ds-header-link,
+.theme-v3 .ds-header-phone {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--mmg-button-height-small);
+  padding: 0 var(--mmg-space-8);
+  color: var(--mmg-ivory-on-ink);
+  font-size: var(--mmg-text-16);
+  text-decoration: none;
+}
+.theme-v3 .ds-header-link:hover,
+.theme-v3 .ds-header-phone:hover {
+  color: var(--mmg-gold);
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+.theme-v3 .ds-header-link[aria-current="page"] {
+  color: var(--mmg-gold);
+  text-decoration: underline;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 6px;
+}
+.theme-v3 .ds-header-phone {
+  color: var(--mmg-gold);
+  font-family: var(--mmg-font-label);
+  font-weight: 700;
+  white-space: nowrap;
+}
+.theme-v3 .ds-header-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--mmg-space-16);
+}
+.theme-v3 .ds-header-menu {
+  display: none;
+}
+.theme-v3 .ds-header-menu-button {
+  display: inline-flex;
+  align-items: center;
+  box-sizing: border-box;
+  min-height: var(--mmg-button-height-small);
+  padding: 0 var(--mmg-space-16);
+  border: var(--mmg-field-border-width) solid var(--mmg-gold);
+  border-radius: var(--mmg-radius);
+  color: var(--mmg-gold);
+  font-family: var(--mmg-font-label);
+  font-size: var(--mmg-text-14);
+  font-weight: 700;
+  list-style: none;
+  cursor: pointer;
+}
+.theme-v3 .ds-header-menu-button::-webkit-details-marker {
+  display: none;
+}
+.theme-v3 .ds-header-menu[open] .ds-header-menu-button {
+  background: var(--mmg-gold);
+  color: var(--mmg-ink);
+}
+.theme-v3 .ds-header-menu-panel {
+  display: grid;
+  gap: var(--mmg-space-12);
+  position: absolute;
+  top: 100%;
+  right: 0;
+  left: 0;
+  z-index: 40;
+  padding: var(--mmg-space-16);
+  border-top: 1px solid var(--mmg-muted);
+  background: var(--mmg-ink);
+}
+.theme-v3 .ds-header-menu-panel ul {
+  flex-direction: column;
+  gap: 0;
+}
+.theme-v3 .ds-header-menu-panel .ds-header-link {
+  display: flex;
+  min-height: var(--mmg-button-height);
+  border-bottom: 1px solid var(--mmg-muted);
+  font-size: var(--mmg-text-17);
+}
+.theme-v3 .ds-header a:focus-visible,
+.theme-v3 .ds-header-menu-button:focus-visible,
+.theme-v3 .ds-footer a:focus-visible,
+.theme-v3 .ds-phone-bar a:focus-visible {
+  outline: var(--mmg-focus-ring-width) solid var(--mmg-gold);
+  outline-offset: 2px;
+}
+@media (max-width: 899px) {
+  .theme-v3 .ds-header-nav,
+  .theme-v3 .ds-header-actions {
+    display: none;
+  }
+  .theme-v3 .ds-header-menu {
+    display: block;
+  }
+}
+
+/* ---------- Hero (OPS-657) ---------- */
+.theme-v3 .ds-hero {
+  font-family: var(--mmg-font-body);
+}
+.theme-v3 .ds-hero--ink {
+  background: var(--mmg-ink);
+  color: var(--mmg-muted-on-ink);
+}
+.theme-v3 .ds-hero--ivory {
+  background: var(--mmg-ivory);
+  color: var(--mmg-text);
+}
+.theme-v3 .ds-hero-inner {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+  align-items: center;
+  gap: var(--mmg-space-48);
+  box-sizing: border-box;
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: var(--mmg-space-64) var(--mmg-space-16);
+}
+.theme-v3 .ds-hero-copy {
+  display: grid;
+  gap: var(--mmg-space-16);
+  justify-items: start;
+  min-width: 0;
+}
+.theme-v3 .ds-hero-copy .ds-eyebrow {
+  margin: 0;
+}
+.theme-v3 .ds-hero-lead {
+  max-width: 60ch;
+  margin: 0;
+  font-size: var(--mmg-text-19);
+  line-height: var(--mmg-leading-body);
+}
+.theme-v3 .ds-hero-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--mmg-space-16);
+  margin-top: var(--mmg-space-8);
+}
+.theme-v3 .ds-hero-note {
+  margin: 0;
+  font-size: var(--mmg-text-16);
+  line-height: var(--mmg-leading-body);
+}
+.theme-v3 .ds-hero--ink .ds-hero-note strong {
+  color: var(--mmg-ivory-on-ink);
+}
+.theme-v3 .ds-hero--ivory .ds-hero-note strong {
+  color: var(--mmg-ink);
+}
+.theme-v3 .ds-hero-photo img {
+  display: block;
+  width: 100%;
+  max-width: 460px;
+  height: auto;
+  margin: 0 auto;
+  border-radius: var(--mmg-radius);
+}
+@media (max-width: 899px) {
+  .theme-v3 .ds-hero-inner {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--mmg-space-32);
+    padding: var(--mmg-space-48) var(--mmg-space-16);
+  }
+  .theme-v3 .ds-hero-photo img {
+    max-width: 320px;
+  }
+}
+
+/* ---------- Site footer (OPS-657) ---------- */
+.theme-v3 .ds-footer {
+  background: var(--mmg-ink);
+  color: var(--mmg-muted-on-ink);
+  font-family: var(--mmg-font-body);
+  font-size: var(--mmg-text-16);
+  line-height: var(--mmg-leading-body);
+}
+.theme-v3 .ds-footer-inner {
+  display: grid;
+  gap: var(--mmg-space-32);
+  box-sizing: border-box;
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: var(--mmg-space-64) var(--mmg-space-16) var(--mmg-space-32);
+}
+.theme-v3 .ds-footer-top {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--mmg-space-32);
+}
+.theme-v3 .ds-footer-firm {
+  display: grid;
+  flex: 1.6 1 280px;
+  gap: var(--mmg-space-12);
+  justify-items: start;
+}
+.theme-v3 .ds-footer-col {
+  flex: 1 1 160px;
+}
+.theme-v3 .ds-footer-logo img {
+  display: block;
+  width: min(320px, 100%);
+  height: auto;
+}
+.theme-v3 .ds-footer-phone {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--mmg-button-height-small);
+  color: var(--mmg-gold);
+  font-family: var(--mmg-font-heading);
+  font-size: var(--mmg-text-25);
+  font-weight: 700;
+  text-decoration: none;
+}
+.theme-v3 .ds-footer-address {
+  font-style: normal;
+}
+.theme-v3 .ds-footer-title {
+  margin: 0 0 var(--mmg-space-8);
+  color: var(--mmg-gold);
+  font-family: var(--mmg-font-label);
+  font-size: var(--mmg-text-13);
+  font-weight: 700;
+  letter-spacing: var(--mmg-label-tracking);
+  text-transform: uppercase;
+}
+.theme-v3 .ds-footer-title:lang(hy),
+.theme-v3 :lang(hy) .ds-footer-title {
+  text-transform: none;
+  letter-spacing: 0;
+}
+.theme-v3 .ds-footer-col ul {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.theme-v3 .ds-footer-link,
+.theme-v3 .ds-footer-lang {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--mmg-button-height-small);
+  color: var(--mmg-ivory-on-ink);
+  text-decoration: underline;
+  text-decoration-color: var(--mmg-muted);
+  text-underline-offset: 4px;
+}
+.theme-v3 .ds-footer-link:hover,
+.theme-v3 .ds-footer-lang:hover,
+.theme-v3 .ds-footer-phone:hover {
+  color: var(--mmg-gold);
+  text-decoration-color: currentColor;
+}
+/* Language links sit in a row with room between them, one tap target each. */
+.theme-v3 .ds-footer-col .ds-footer-langs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--mmg-space-8) var(--mmg-space-24);
+}
+.theme-v3 .ds-footer-lang[aria-current="true"] {
+  color: var(--mmg-gold);
+  font-weight: 700;
+  text-decoration: none;
+}
+.theme-v3 .ds-footer-legal {
+  display: grid;
+  gap: var(--mmg-space-12);
+  padding-top: var(--mmg-space-24);
+  border-top: 1px solid var(--mmg-muted);
+  font-family: var(--mmg-font-label);
+  font-size: var(--mmg-text-14);
+}
+.theme-v3 .ds-footer-legal > div {
+  display: grid;
+  gap: var(--mmg-space-12);
+}
+.theme-v3 .ds-footer-legal p,
+.theme-v3 .ds-footer-bottom p {
+  max-width: 90ch;
+  margin: 0;
+}
+.theme-v3 .ds-footer-legal strong {
+  color: var(--mmg-ivory-on-ink);
+}
+.theme-v3 .ds-footer-bottom {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--mmg-space-8) var(--mmg-space-24);
+  padding-top: var(--mmg-space-24);
+  border-top: 1px solid var(--mmg-muted);
+  font-family: var(--mmg-font-label);
+  font-size: var(--mmg-text-14);
+}
+@media (max-width: 767px) {
+  /* Room for the call bar, so the footer's last lines are never under it. */
+  .theme-v3 .ds-footer-inner {
+    padding-bottom: calc(var(--mmg-space-96) + env(safe-area-inset-bottom));
+  }
+}
+
+/* ---------- Call bar for small screens (OPS-657) ---------- */
+.theme-v3 .ds-phone-bar {
+  display: grid;
+  grid-template-columns: 1fr 1.4fr;
+  position: fixed;
+  right: var(--mmg-space-12);
+  bottom: var(--mmg-space-12);
+  left: var(--mmg-space-12);
+  z-index: 50;
+  overflow: hidden;
+  padding-bottom: env(safe-area-inset-bottom);
+  border: 1px solid var(--mmg-gold);
+  border-radius: var(--mmg-radius);
+  background: var(--mmg-ink);
+  font-family: var(--mmg-font-label);
+}
+.theme-v3 .ds-phone-bar--call-only {
+  grid-template-columns: 1fr;
+}
+.theme-v3 .ds-phone-bar a {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--mmg-space-8);
+  min-height: var(--mmg-space-48);
+  padding: var(--mmg-space-4) var(--mmg-space-12);
+  font-size: var(--mmg-text-16);
+  font-weight: 700;
+  text-align: center;
+  text-decoration: none;
+}
+.theme-v3 .ds-phone-bar a:focus-visible {
+  outline-offset: -4px;
+}
+.theme-v3 .ds-phone-bar-call {
+  color: var(--mmg-gold);
+}
+.theme-v3 .ds-phone-bar-consult {
+  background: var(--mmg-gold);
+  color: var(--mmg-ink);
+}
+.theme-v3 .ds-phone-bar-consult:focus-visible {
+  outline-color: var(--mmg-ink);
+}
+/* While a field or the consent box has focus the bar steps aside, so it never
+   covers the field being typed in or the consent text beside it. */
+.theme-v3:has(.ds-input:focus) .ds-phone-bar:not(.ds-phone-bar--inline),
+.theme-v3:has(.ds-check-input:focus) .ds-phone-bar:not(.ds-phone-bar--inline) {
+  display: none;
+}
+@media (min-width: 768px) {
+  .theme-v3 .ds-phone-bar {
+    display: none;
+  }
+}
+@media print {
+  .theme-v3 .ds-header-menu,
+  .theme-v3 .ds-phone-bar {
+    display: none;
+  }
+}
+/* Preview only: in the page flow, at any width. Kept last so it wins. */
+.theme-v3 .ds-phone-bar.ds-phone-bar--inline {
+  display: grid;
+  position: static;
+  max-width: 420px;
+}
+
 /* ---------- Preview pages (staging only) ---------- */
 .theme-v3 .ds-preview {
   max-width: 1200px;
@@ -444,4 +1002,14 @@
 }
 .theme-v3 .ds-preview-dark .ds-preview-state {
   color: var(--mmg-muted-on-ink);
+}
+/* Fields and other full width parts get a column of their own. */
+.theme-v3 .ds-preview-stack {
+  display: grid;
+  gap: var(--mmg-space-24);
+  max-width: 560px;
+}
+.theme-v3 .ds-preview-wide {
+  display: grid;
+  gap: var(--mmg-space-24);
 }
