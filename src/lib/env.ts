@@ -73,6 +73,12 @@ const ServerEnvSchema = z.object({
   // routes return 503 so nothing runs anonymously.
   CRON_SECRET: z.string().default(""),
 
+  // Password for the Google Ads lead feed (/api/ads/conversions.csv, see
+  // src/lib/ads). Google Ads sends it over HTTP Basic with the user name
+  // "google-ads". At least 24 characters. When unset the feed answers 503 and
+  // reads nothing, so nothing is reported to Google Ads.
+  ADS_FEED_PASSWORD: z.string().default(""),
+
   // Safety valve for the strict Content-Security-Policy emitted by proxy.ts.
   // Set to "1" to send it as Content-Security-Policy-Report-Only (browsers
   // report violations but never block) — an instant, code-free rollback if a

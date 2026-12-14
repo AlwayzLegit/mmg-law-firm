@@ -1076,3 +1076,26 @@ site wrote to D1 after the switch (leads, notes) are copied back to Supabase by 
 before the revert deploy, so nothing is lost. D1 Time Travel keeps 30 days of the
 production database.
 
+
+## Google Ads lead feed
+
+Google Ads counts a website enquiry from this feed, not from a tag. The public site sends Google no advertising signal from the browser (ad storage is denied, ads data redaction is on, and the CSP names no advertising host), so a Google Ads tag would record nothing. A visitor who arrives from an ad carries a click id (`gclid`); the lead form stores it with the enquiry; Google Ads fetches the feed on a schedule and matches each click id to its own click. This is Google's "offline conversion import".
+
+- **Address.** `GET https://www.mmg-lawfirm.com/api/ads/conversions.csv` (`src/app/api/ads/conversions.csv/route.ts`, `src/lib/ads/`). HTTP Basic: user name `google-ads` (fixed, not a secret), password the Worker secret `ADS_FEED_PASSWORD`.
+- **Off until the password is set.** With no `ADS_FEED_PASSWORD`, or one shorter than 24 characters, the feed answers 503 and reads nothing. Merging and deploying this code reports nothing to Google.
+- **What leaves the site.** Three columns: `Google Click ID`, `Conversion Name` (always `Website Lead - Stored Enquiry`), `Conversion Time` (the time the enquiry was stored, UTC, as `2026-12-14 17:05:09+0000`). No name, phone, email, description or address. Rows: enquiries of the last 90 days with a click id, not spam, not merged into another lead. Google drops a conversion it already has, so the same rows are served on every fetch.
+- **Opt-out.** A browser that sends Global Privacy Control, or one with the Google Analytics opt-out (`localStorage` `ga-opt-out` = `1`), never has its click id kept or submitted by the form (`src/lib/analytics/attribution.ts`), and `/api/leads` drops it again for a request with `Sec-GPC: 1`. The firm still sees the channel (`utm_source` / `utm_medium`).
+- **Staging.** The staging copy sets `gclid` to null (`src/lib/leads/anonymize.ts`), so the feed there is a header line alone. Give staging its own password if you want to test the sign-in; never production's.
+- **Logs.** One line, `[ads-feed] served N rows`. Never a click id or a lead field.
+
+**Before it is switched on**
+
+1. `TODO(human): attorney review required.` The privacy page does not yet say that an enquiry from a Google ad is reported to Google Ads (click id and time). Add that under the page's provider list and have Mihran approve the wording first.
+2. Make a password of 24 characters or more in a password manager. In GitHub, Settings, Environments, `cloudflare-production`, add the secret `ADS_FEED_PASSWORD`. The next production deploy puts it on the Worker (step "Worker secrets").
+3. Check the feed from a terminal: `curl -u google-ads https://www.mmg-lawfirm.com/api/ads/conversions.csv` asks for the password and prints the header line, plus one line per enquiry from an ad.
+4. In Google Ads (account 410-755-2198), signed in as the account owner: Goals, Summary, New conversion action, Import, "CRMs, files, or other data sources", track conversions from clicks, data source HTTPS. Google asks the owner to accept its customer data policy there. Enter the address above, the user name `google-ads` and the password. Name the conversion action `Website Lead - Stored Enquiry`, letter for letter (category: Submit lead form, count: one). Map `Google Click ID` to GCLID, `Conversion Time` to the conversion date and time (it carries its own offset) and `Conversion Name` to the conversion action. Schedule it daily.
+5. Google's fetch comes from the ranges listed at https://support.google.com/google-ads-data-manager/answer/14605515. If a Cloudflare rule ever blocks it, allow those ranges for this one path.
+
+**Way back.** Delete the `ADS_FEED_PASSWORD` secret from the Worker (`wrangler secret delete ADS_FEED_PASSWORD`) and from the GitHub environment: the feed answers 503 at once. Remove the data source in Google Ads Data manager.
+
+**Not covered.** A phone call started by tapping the number on the website is not in the feed (it is still in Google Analytics as `phone_call_click`). Calls placed from the ad itself are counted by Google Ads on its own.

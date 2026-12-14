@@ -181,6 +181,36 @@ describe("lead persistence acknowledgement (all transports mocked)", () => {
     expect((await POST(request(rest))).status).toBe(200);
     expect(mocks.insert.mock.calls[0][0].consent_contact).toBe(false);
   });
+  it("stores the Google click id, but not from a browser that sends Global Privacy Control", async () => {
+    const page = "https://www.mmg-lawfirm.com/practice-areas/car-accidents";
+    const withClick = {
+      ...fixture,
+      gclid: "Cj0KCQiA_click",
+      utm_source: "google",
+      utm_medium: "cpc",
+      landing_url: `${page}?gclid=Cj0KCQiA_click`,
+      source_url: `${page}?gclid=Cj0KCQiA_click`,
+    };
+    expect((await POST(request(withClick))).status).toBe(200);
+    expect(mocks.insert.mock.calls[0][0].gclid).toBe("Cj0KCQiA_click");
+    expect(mocks.insert.mock.calls[0][0].landing_url).toBe(`${page}?gclid=Cj0KCQiA_click`);
+
+    mocks.insert.mockClear();
+    const optedOut = new NextRequest("https://example.test/api/leads", {
+      method: "POST",
+      headers: { "content-type": "application/json", "sec-gpc": "1" },
+      body: JSON.stringify(withClick),
+    });
+    expect((await POST(optedOut)).status).toBe(200);
+    const row = mocks.insert.mock.calls[0][0];
+    expect(row.gclid).toBeNull();
+    expect(row.landing_url).toBe(page);
+    expect(row.source_url).toBe(page);
+    expect(JSON.stringify(row)).not.toContain("Cj0KCQiA_click");
+    // The firm still sees which channel the enquiry came from.
+    expect(row.utm_source).toBe("google");
+    expect(row.utm_medium).toBe("cpc");
+  });
   it("preserves validation and CAPTCHA rejection", async () => {
     expect(
       (await POST(request({ ...fixture, phone: "not a phone" }))).status,

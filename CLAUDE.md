@@ -36,6 +36,13 @@ Unset means Supabase. Each is read through one module, never directly:
 - When the app fails or is slow, the front Worker holds the enquiry in R2 under `held-leads/` (OPS-398) and a cron replays it into `leads` (OPS-399). Held copies expire after 7 days. `GET /api/health` reports `heldLeads` and `heldLeadsStale`.
 - The health monitor (`scripts/health/`) reads the live site from outside and alarms on failures.
 
+### Google Ads lead feed
+
+- The public site sends Google no advertising signal from the browser, on purpose (ad storage denied, ads data redaction on, no advertising host in the CSP). Do not add a Google Ads tag or loosen those to count leads.
+- Google Ads counts website enquiries from `GET /api/ads/conversions.csv` (`src/lib/ads/`): the stored `gclid`, a fixed conversion name and the stored time, nothing of the visitor. HTTP Basic, user `google-ads`, password the Worker secret `ADS_FEED_PASSWORD`; off (503) until that secret is set.
+- A browser that sends Global Privacy Control, or has the Google Analytics opt-out, never has its click id kept (`src/lib/analytics/attribution.ts`, and `/api/leads` for `Sec-GPC: 1`). Keep that true for any new field that could reach the feed.
+- Setup, the privacy page TODO and the way back are in `DEPLOY.md`, "Google Ads lead feed".
+
 ### Staging rules
 
 - Staging is being cut off from the production database and keys (audit MMG-17, repository variable `STAGING_ISOLATED`). Add nothing that gives staging production data or keys.
