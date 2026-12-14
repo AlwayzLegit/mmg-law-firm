@@ -58,9 +58,20 @@ Buttons (primary, secondary, primary on dark, ghost on dark, small, full width, 
 
 ## Don't
 
-- Don't use a color, size, space or font that is not in the kit, and don't write a raw hex value in a component once its page is on the kit (OPS-642 adds the check).
+- Don't use a color, size, space or font that is not in the kit, and don't write a raw hex value in a component once its page is on the kit (the off-system check under Checks stops it).
 - Don't use gold as text on a light ground, or a line color as the edge of a control.
 - Don't use shadows, rounded corners above 2px, or a second dark.
 - Don't use stock handshake or gavel photos.
 - Don't write firm details, disclaimers or claims by hand: they come from `src/lib/constants.ts`, the four disclaimers verbatim. No invented case results, testimonials or credentials, no guarantee language.
 - Don't loosen a Lighthouse gate to make a page fit.
+
+## Checks
+
+Two tests run in the existing "Types and tests" step on every pull request. They change no workflow and deploy nothing.
+
+- `src/lib/design/off-system.test.ts` counts raw hex colors (`#rgb`, `#rrggbb`, `#rrggbbaa`) and font sizes outside the eight in the kit (`font-size:` in CSS, `fontSize:` in a style object, `text-[..px]` in a class) in `src/components/v3`, `src/components/intl` and `src/app/(marketing)`, file by file. Today's counts are in `tools/design-check/off-system-baseline.json`. The baseline only goes down: a pull request that raises a file's count fails and names the file, and one that lowers it fails until the baseline is lowered in the same change. A file that is not in the baseline must have none. To lower the baseline after a rollout slice, run `UPDATE_BASELINE=1 pnpm vitest run src/lib/design/off-system.test.ts` and check that every number in the diff went down. Sizes inside `clamp()` or `var()` are not read. The admin is out of scope.
+- `src/lib/design/fonts-allowlist.test.ts` fixes the set of fonts: Inter, Fraunces, Lato and Libre Baskerville through `next/font/google`, and the one self-hosted file, the Armenian serif under `public/fonts`. A new family, a `next/font/local` import, another font file or a hand-written font host request fails the test. Adding a font is a decision, not a side effect of a page.
+
+## Speed budget
+
+The speed budget is the Lighthouse gate (`.github/workflows/lighthouse.yml`, configured in the `.lighthouserc.*.json` files). Do not change it in a design row. As written today: on every page performance 0.90, accessibility 0.95, best practices 0.95 and SEO 1.0 are warnings; on home, contact and car accidents, accessibility below 0.95 and performance below 0.80 fail the job; on home, mobile performance below 0.90 on the median of three runs fails the job (OPS-592). Raise a floor only after the pages have been faster for some time, as a separate decision.
