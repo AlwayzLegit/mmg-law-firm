@@ -14,6 +14,8 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 const ID_CHUNK = 50;
+// The detail page, the board and the kanban write status_change; the leads table's bulk action writes bulk_status_change.
+const STATUS_ACTIONS = ["status_change", "bulk_status_change"];
 
 /**
  * GET /admin/leads/ads-conversions?month=YYYY-MM (OPS-662).
@@ -42,7 +44,7 @@ export async function GET(req: Request): Promise<Response> {
     .from("audit_log")
     .select("entity_id, diff, ts")
     .eq("entity", "leads")
-    .eq("action", "status_change")
+    .in("action", STATUS_ACTIONS)
     .gte("ts", bounds.start)
     .lt("ts", bounds.end)
     .order("ts", { ascending: true })

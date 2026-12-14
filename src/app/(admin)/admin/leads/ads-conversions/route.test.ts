@@ -5,6 +5,7 @@ const mocks = vi.hoisted(() => ({
   audit: vi.fn(),
   changes: [] as unknown[],
   leads: [] as unknown[],
+  inCalls: [] as Array<[string, unknown]>,
 }));
 
 vi.mock("@/lib/auth/require-admin", () => ({
@@ -19,18 +20,13 @@ vi.mock("@/lib/supabase/server", () => ({
         error: null,
       });
       const chain: Record<string, unknown> = {};
-      for (const m of [
-        "select",
-        "eq",
-        "gte",
-        "lt",
-        "order",
-        "limit",
-        "in",
-        "not",
-      ]) {
+      for (const m of ["select", "eq", "gte", "lt", "order", "limit", "not"]) {
         chain[m] = () => chain;
       }
+      chain.in = (col: string, vals: unknown) => {
+        if (table === "audit_log") mocks.inCalls.push([col, vals]);
+        return chain;
+      };
       chain.then = (resolve: (v: unknown) => unknown) => resolve(result());
       return chain;
     },
@@ -50,6 +46,7 @@ const PERSONAL = {
 describe("GET /admin/leads/ads-conversions (OPS-662)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.inCalls.length = 0;
     mocks.requireAdmin.mockResolvedValue({ user: { id: "admin-1" } });
     mocks.changes = [
       {
@@ -102,6 +99,16 @@ describe("GET /admin/leads/ads-conversions (OPS-662)", () => {
     for (const value of Object.values(PERSONAL)) {
       expect(body).not.toContain(value);
     }
+  });
+
+  it("reads both status actions, so a bulk change from the leads table counts", async () => {
+    await GET(
+      new Request("http://x/admin/leads/ads-conversions?month=2026-12"),
+    );
+    expect(mocks.inCalls).toContainEqual([
+      "action",
+      ["status_change", "bulk_status_change"],
+    ]);
   });
 
   it("logs the month and the row count, never a click id", async () => {
