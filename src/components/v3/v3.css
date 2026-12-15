@@ -46,18 +46,6 @@
   outline: 2px solid #987022;
   outline-offset: 2px;
 }
-.v3-page .v3-field {
-  outline: none;
-}
-.v3-page .v3-field:focus,
-.v3-page .v3-field:focus-visible {
-  border-color: #987022 !important;
-  box-shadow: 0 0 0 1px #987022;
-}
-.v3-page .v3-field[aria-invalid="true"] {
-  border-color: #a12a1d !important;
-}
-
 @media print {
   .v3-page [role="dialog"] {
     position: static !important;

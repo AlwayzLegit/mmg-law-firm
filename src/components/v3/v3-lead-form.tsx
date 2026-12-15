@@ -5,6 +5,12 @@ import type { CSSProperties } from "react";
 import { useForm } from "react-hook-form";
 
 import { Turnstile } from "@/components/marketing/turnstile";
+import {
+  ConsentCheckbox,
+  SelectField,
+  TextField,
+  TextareaField,
+} from "@/components/ds/field";
 import { FIRM } from "@/lib/constants";
 import { useHydrated } from "@/lib/use-hydrated";
 import { fmt } from "@/lib/i18n";
@@ -47,7 +53,9 @@ type Props = {
   practiceArea?: string;
   formStyle?: CSSProperties;
   rowStyle?: CSSProperties;
+  /** Ignored since OPS-689: the fields are the design system's own (src/components/ds/field.tsx). Kept so the generated pages still type-check. */
   inputStyle?: CSSProperties;
+  /** Ignored since OPS-689, as inputStyle. */
   textareaStyle?: CSSProperties;
   buttonStyle?: CSSProperties;
   buttonClassName?: string;
@@ -64,20 +72,10 @@ export type LeadFormCopy = Dictionary["leadForm"];
 
 const DESCRIPTION_MAX = 500;
 
-const DEFAULT_INPUT: CSSProperties = {
-  width: "100%",
-  minWidth: 0,
-  height: 50,
-  padding: "0 16px",
-  border: "1px solid #e3d3b2",
-  borderRadius: 2,
-  background: "#fffdf8",
-  color: "#131a20",
-  fontSize: 16,
-};
-
 /**
- * Lead form rendered with the design handoff's field styling. Behaviour is
+ * Lead form on the design system's fields (OPS-689): a visible label above
+ * each field, the consent box and the error messages are the parts in
+ * src/components/ds/field.tsx. Behaviour is
  * identical to the site-wide LeadForm: same Zod schema, TCPA consent
  * (unchecked by default, verbatim text), Cloudflare Turnstile, honeypot,
  * UTM capture, and POST /api/leads. Text only — no uploads.
@@ -89,8 +87,6 @@ export function V3LeadForm({
   practiceArea,
   formStyle,
   rowStyle,
-  inputStyle,
-  textareaStyle,
   buttonStyle,
   buttonClassName,
   note,
@@ -198,86 +194,53 @@ export function V3LeadForm({
     );
   }
 
-  const input = { ...DEFAULT_INPUT, ...inputStyle };
-  const textarea: CSSProperties = {
-    ...DEFAULT_INPUT,
-    height: undefined,
-    minHeight: 100,
-    padding: "13px 16px",
-    lineHeight: 1.5,
-    resize: "vertical",
-    display: "block",
-    ...textareaStyle,
-  };
-  const errStyle: CSSProperties = { marginTop: 4, fontSize: 13.5, color: "#a12a1d" };
-  // MMG-L6: each error paragraph has an id and its field
-  // points to it with aria-describedby, so a screen reader says why, not only "invalid".
+  // MMG-L6: each error message is tied to its field by the ds part
+  // (aria-describedby, aria-invalid), so a screen reader says why, not only "invalid".
   // English pages keep the schema's specific wording; localized pages show
   // the dictionary's per-field text (the Zod schema is English-only).
   const fieldError = (field: keyof LeadFormCopy["fieldErrors"]): string | undefined =>
     errors[field] ? (locale === "en" ? errors[field]?.message : copy.fieldErrors[field]) : undefined;
 
+  // The visible label is the field's own wording, with its "*" when required
+  // (what the visitor saw as the placeholder before OPS-689). No placeholder:
+  // a placeholder is not a label.
   const renderField = (f: Field) => {
-    const label = f.placeholder.replace(/\s*\*$/, "");
+    const label = f.placeholder;
     const fid = `${uid}-${f.name}`;
-    const sr = (
-      <label htmlFor={fid} className="sr-only">
-        {label}
-      </label>
-    );
     if (f.name === "name")
       return (
-        <div key={f.name} style={{ minWidth: 0 }}>
-          {sr}
-          <input id={fid} type="text" autoComplete="name" placeholder={f.placeholder} style={input} className="v3-field" aria-invalid={!!errors.full_name} aria-describedby={errors.full_name ? `${fid}-err` : undefined} {...form.register("full_name")} />
-          {errors.full_name ? <p id={`${fid}-err`} style={errStyle}>{fieldError("full_name")}</p> : null}
-        </div>
+        <TextField key={f.name} id={fid} label={label} type="text" autoComplete="name" error={fieldError("full_name")} {...form.register("full_name")} />
       );
     if (f.name === "phone")
       return (
-        <div key={f.name} style={{ minWidth: 0 }}>
-          {sr}
-          <input id={fid} type="tel" autoComplete="tel" placeholder={f.placeholder} style={input} className="v3-field" aria-invalid={!!errors.phone} aria-describedby={errors.phone ? `${fid}-err` : undefined} {...form.register("phone")} />
-          {errors.phone ? <p id={`${fid}-err`} style={errStyle}>{fieldError("phone")}</p> : null}
-        </div>
+        <TextField key={f.name} id={fid} label={label} type="tel" autoComplete="tel" error={fieldError("phone")} {...form.register("phone")} />
       );
     if (f.name === "email")
       return (
-        <div key={f.name} style={{ minWidth: 0 }}>
-          {sr}
-          <input id={fid} type="email" autoComplete="email" placeholder={f.placeholder} style={input} className="v3-field" aria-invalid={!!errors.email} aria-describedby={errors.email ? `${fid}-err` : undefined} {...form.register("email")} />
-          {errors.email ? <p id={`${fid}-err`} style={errStyle}>{fieldError("email")}</p> : null}
-        </div>
+        <TextField key={f.name} id={fid} label={label} type="email" autoComplete="email" error={fieldError("email")} {...form.register("email")} />
       );
     if (f.tag === "select")
       return (
-        <div key={f.name} style={{ minWidth: 0 }}>
-          {sr}
-          <select
-            id={fid}
-            style={{ ...input, appearance: "auto" }}
-            className="v3-field"
-            defaultValue=""
-            onChange={(e) => {
-              const opt = f.options?.find((o) => o.value === e.target.value);
-              form.setValue("practice_area", opt ? (opt.slug ?? practiceFromLabel(opt.label) ?? practiceArea) : practiceArea);
-            }}
-          >
-            {(f.options ?? []).map((o) => (
-              <option key={o.value + o.label} value={o.value}>
-                {o.label}
-              </option>
-            ))}
-          </select>
-        </div>
+        <SelectField
+          key={f.name}
+          id={fid}
+          label={label}
+          defaultValue=""
+          onChange={(e) => {
+            const opt = f.options?.find((o) => o.value === e.target.value);
+            form.setValue("practice_area", opt ? (opt.slug ?? practiceFromLabel(opt.label) ?? practiceArea) : practiceArea);
+          }}
+        >
+          {(f.options ?? []).map((o) => (
+            <option key={o.value + o.label} value={o.value}>
+              {o.label}
+            </option>
+          ))}
+        </SelectField>
       );
     // free-text description (case / msg / message)
     return (
-      <div key={f.name} style={{ minWidth: 0 }}>
-        {sr}
-        <textarea id={fid} rows={3} maxLength={DESCRIPTION_MAX} placeholder={f.placeholder} style={textarea} className="v3-field" aria-invalid={!!errors.description} aria-describedby={errors.description ? `${fid}-err` : undefined} {...form.register("description")} />
-        {errors.description ? <p id={`${fid}-err`} style={errStyle}>{fieldError("description")}</p> : null}
-      </div>
+      <TextareaField key={f.name} id={fid} label={label} rows={4} maxLength={DESCRIPTION_MAX} error={fieldError("description")} {...form.register("description")} />
     );
   };
 
@@ -303,14 +266,12 @@ export function V3LeadForm({
       {rowFields.length ? <div style={rowStyle}>{rowFields.map(renderField)}</div> : null}
       {rest.map(renderField)}
 
-      <label style={{ display: "grid", gridTemplateColumns: "20px 1fr", gap: 10, alignItems: "start", fontSize: 13, lineHeight: 1.5, color: "#3a434a", cursor: "pointer" }}>
-        <input type="checkbox" style={{ width: 18, height: 18, marginTop: 2, accentColor: "#987022" }} aria-invalid={!!errors.consent_contact} aria-describedby={errors.consent_contact ? `${uid}-consent-err` : undefined} {...form.register("consent_contact")} />
-        <span>{copy.consent}</span>
-      </label>
-      {errors.consent_contact ? <p id={`${uid}-consent-err`} style={errStyle}>{fieldError("consent_contact")}</p> : null}
+      <ConsentCheckbox id={`${uid}-consent`} error={fieldError("consent_contact")} {...form.register("consent_contact")}>
+        {copy.consent}
+      </ConsentCheckbox>
 
       <Turnstile siteKey={process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY ?? ""} onToken={onToken} action="lead-form" />
-      {errors.turnstileToken ? <p style={errStyle}>{fieldError("turnstileToken")}</p> : null}
+      {errors.turnstileToken ? <p className="ds-field-error">{fieldError("turnstileToken")}</p> : null}
 
       <button
         type="submit"
@@ -339,7 +300,7 @@ export function V3LeadForm({
         </svg>
       </button>
       {error ? (
-        <p role="alert" style={errStyle}>
+        <p role="alert" className="ds-field-error">
           {error}
         </p>
       ) : null}
