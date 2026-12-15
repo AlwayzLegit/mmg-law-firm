@@ -7,6 +7,8 @@
  * Data minimisation: the pointer holds no number and no text; no log line holds either.
  */
 import { runAfterResponse } from "@/lib/after-response";
+import { leadNote } from "@/lib/push/notes";
+import { notifyDesk } from "@/lib/push/site";
 import type { getServiceSupabase } from "@/lib/supabase/admin";
 
 import { recordLeadEvent } from "./lead-events";
@@ -76,14 +78,19 @@ export async function keepUnknownText(
       status: "received",
       provider_id: text.messageSid,
     });
+    const receivedAt = new Date();
     runAfterResponse("leads-pointer", () =>
       sendPointer({
         subjectId: leadId,
         source: "Text",
         kind: "text from unknown number",
-        receivedAt: new Date(),
+        receivedAt,
         adminPath: `/admin/leads/${leadId}`,
       }),
+    );
+    // OPS-495: the desk's phones hear about it too. No number and no message text in the alert.
+    runAfterResponse("desk-push", () =>
+      notifyDesk(leadNote({ id: leadId, drafted: false, receivedAt })),
     );
   } catch {
     console.warn("[twilio] unknown text failed");

@@ -9,6 +9,8 @@ import { escapeHtml } from "@/lib/leads/intake";
 import type { InsertedLead, ReplayDb } from "@/lib/leads/replay-held";
 import { sendSms } from "@/lib/sms/twilio";
 import { siteUrl } from "@/lib/seo/canonical";
+import { leadNote } from "@/lib/push/notes";
+import { notifyDesk } from "@/lib/push/site";
 
 /**
  * The usual new-lead email and text for leads the replay stored (OPS-399), plus
@@ -78,8 +80,20 @@ export async function notifyReplayed(
       console.warn("[replay-held] audit threw");
     }
 
+    if (lead.isSpam) continue;
+    // OPS-495: a held enquiry that is now stored reaches the desk's phones like any new lead.
+    await notifyDesk(
+      leadNote({
+        id: lead.id,
+        practiceArea: lead.data.practice_area ?? null,
+        city: lead.data.city_slug ?? null,
+        drafted: false,
+        receivedAt: lead.receivedAt,
+      }),
+    );
+
     const to = env.LEAD_NOTIFY_EMAIL;
-    if (lead.isSpam || !to) continue;
+    if (!to) continue;
     const { subject, html } = renderReplayEmail(lead);
     const smsBody = `New lead (held): ${lead.data.full_name} — ${lead.data.phone}`;
     const [email, sms] = await Promise.allSettled([

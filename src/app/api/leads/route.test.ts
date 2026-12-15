@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   recordEvent: vi.fn(),
   recordLastStored: vi.fn(),
   draftForLead: vi.fn(),
+  notifyDesk: vi.fn(),
 }));
 vi.mock("@/lib/supabase/server", () => ({
   isSupabaseConfigured: mocks.configured,
@@ -36,6 +37,7 @@ vi.mock("@/lib/after-response", () => ({
 }));
 vi.mock("@/lib/leads/pointer", () => ({ sendPointer: mocks.sendPointer }));
 vi.mock("@/lib/leads/drafts", () => ({ draftForLead: mocks.draftForLead }));
+vi.mock("@/lib/push/site", () => ({ notifyDesk: mocks.notifyDesk }));
 vi.mock("@/lib/leads/lead-events", () => ({
   recordLeadEvent: mocks.recordEvent,
   recordLastStored: mocks.recordLastStored,
@@ -79,6 +81,7 @@ describe("lead persistence acknowledgement (all transports mocked)", () => {
     mocks.draftForLead.mockResolvedValue({ ok: true, chars: 100 });
     mocks.recordEvent.mockResolvedValue(true);
     mocks.recordLastStored.mockResolvedValue(true);
+    mocks.notifyDesk.mockResolvedValue("sent");
     vi.spyOn(console, "warn").mockImplementation(() => {});
     vi.spyOn(console, "info").mockImplementation(() => {});
     for (const k of Object.keys(mocks.env)) delete mocks.env[k];
@@ -289,6 +292,53 @@ describe("lead persistence acknowledgement (all transports mocked)", () => {
     mocks.draftForLead.mockRejectedValue(new Error("crew-ai down"));
     const response = await POST(request());
     expect(response.status).toBe(200);
+  });
+  it("sends one phone alert per stored enquiry, after the draft, with no visitor details (OPS-495)", async () => {
+    await POST(
+      request({
+        ...fixture,
+        email: "visitor@example.test",
+        description: "Rear-ended on the 134",
+      }),
+    );
+    await vi.waitFor(() => expect(mocks.notifyDesk).toHaveBeenCalledTimes(1));
+    const note = mocks.notifyDesk.mock.calls[0][0];
+    expect(note).toMatchObject({
+      kind: "lead",
+      entity: "leads",
+      entityId: "private-stored-id",
+      path: "/admin/leads/private-stored-id",
+    });
+    expect(note.body).toMatch(/^Reply draft ready for your approval\./);
+    const sent = JSON.stringify(note);
+    expect(sent).not.toMatch(
+      /Test Fixture|202-555-0123|visitor@example|Rear-ended/,
+    );
+    expect(mocks.draftForLead.mock.invocationCallOrder[0]).toBeLessThan(
+      mocks.notifyDesk.mock.invocationCallOrder[0],
+    );
+  });
+  it("still alerts the phone when the pointer or the draft fails, without the draft line", async () => {
+    mocks.sendPointer.mockResolvedValue(null);
+    await POST(request());
+    await vi.waitFor(() => expect(mocks.notifyDesk).toHaveBeenCalledTimes(1));
+    expect(mocks.notifyDesk.mock.calls[0][0].body).not.toMatch(/draft/i);
+
+    mocks.sendPointer.mockResolvedValue("page");
+    mocks.draftForLead.mockRejectedValue(new Error("crew-ai down"));
+    await POST(request());
+    await vi.waitFor(() => expect(mocks.notifyDesk).toHaveBeenCalledTimes(2));
+    expect(mocks.notifyDesk.mock.calls[1][0].body).not.toMatch(/draft/i);
+  });
+  it("sends no phone alert for spam or a store that failed", async () => {
+    await POST(request({ ...fixture, company: "honeypot" }));
+    mocks.single.mockResolvedValue({
+      data: null,
+      error: { message: "fixture failure" },
+    });
+    await POST(request());
+    await new Promise((r) => setTimeout(r, 0));
+    expect(mocks.notifyDesk).not.toHaveBeenCalled();
   });
   it("still answers when the pointer send fails", async () => {
     mocks.sendPointer.mockRejectedValue(new Error("binding down"));

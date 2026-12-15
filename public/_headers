@@ -15,3 +15,10 @@
 # cache while the browser revalidates in the background.
 /fonts/*
   Cache-Control: public, max-age=86400, stale-while-revalidate=604800
+
+# The admin desk's service worker and app manifest (OPS-495): always checked,
+# so a new version reaches installed phones on their next visit.
+/desk-sw.js
+  Cache-Control: no-cache
+/desk-manifest.webmanifest
+  Cache-Control: no-cache

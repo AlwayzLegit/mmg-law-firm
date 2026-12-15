@@ -4,6 +4,10 @@ import { requireAdmin } from "@/lib/auth/require-admin";
 export const metadata = {
   title: "Admin",
   robots: { index: false, follow: false },
+  // OPS-495: the admin installs as the "MMG Law Firm Desk" app (scope /admin).
+  manifest: "/desk-manifest.webmanifest",
+  appleWebApp: { capable: true, title: "MMG Desk", statusBarStyle: "black-translucent" as const },
+  icons: { apple: "/desk-icon-192.png" },
 };
 
 export default async function AdminLayout({

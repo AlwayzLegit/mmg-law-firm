@@ -2,6 +2,7 @@ import Link from "next/link";
 import type { ReactNode } from "react";
 
 import CommandPalette from "@/components/admin/command-palette";
+import DeskInstall from "@/components/admin/desk-install";
 import { AdminMobileNav, AdminSidebar } from "@/components/admin/admin-nav";
 import SignOutButton from "@/app/(admin)/admin/sign-out-button";
 
@@ -50,6 +51,7 @@ export default function AdminShell({
           </div>
         </div>
       </header>
+      <DeskInstall />
 
       <div className="flex flex-1">
         <AdminSidebar isOwner={isOwner} />
