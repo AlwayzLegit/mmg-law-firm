@@ -426,12 +426,10 @@ describe("form controls, header, hero, footer and call bar (OPS-657)", () => {
     );
   });
 
-  it("no live header, footer, call bar or lead form uses the new parts yet", () => {
+  it("no live header or footer uses the new parts yet (the lead form and the call bar do, since OPS-689)", () => {
     for (const f of [
       "src/components/v3/v3-header.tsx",
       "src/components/v3/v3-footer.tsx",
-      "src/components/v3/v3-mobile-dock.tsx",
-      "src/components/v3/v3-lead-form.tsx",
       "src/components/intl/intl-header.tsx",
       "src/components/intl/intl-footer.tsx",
       "src/components/intl/intl-dock.tsx",
