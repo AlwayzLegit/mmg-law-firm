@@ -66,6 +66,7 @@ function disclosedCounty(row: CountyRow): CountyRow {
   return {
     ...row,
     intro_md: withCostsDisclosure(row.intro_md ?? null),
+    local_stats_md: withCostsDisclosure(row.local_stats_md ?? null),
     meta_description: withCostsDisclosure(row.meta_description ?? null),
   };
 }

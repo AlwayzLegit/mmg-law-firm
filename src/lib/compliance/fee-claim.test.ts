@@ -33,4 +33,16 @@ describe("no fee claim names costs (B&P 6157.2(d), OPS-667)", () => {
     expect(makesShortFeeClaim(seed)).toBe(true);
     expect(makesShortFeeClaim(withCostsDisclosure(seed))).toBe(false);
   });
+  it("runs every stored county, city and location text field through it", () => {
+    // Fresno County's local_stats_md kept the short claim live because the
+    // county mapper skipped that field (found on production Dec 15).
+    const src = readFileSync("src/lib/data/queries.ts", "utf8");
+    const county = src.slice(src.indexOf("function disclosedCounty"), src.indexOf("export async function getPublishedCounties"));
+    for (const field of ["intro_md", "local_stats_md", "meta_description"]) {
+      expect(county).toContain(`${field}: withCostsDisclosure(row.${field}`);
+    }
+    for (const field of ["intro_md", "local_stats_md", "meta_description", "local_angle_md"]) {
+      expect(src).toContain(`${field}: withCostsDisclosure(row.${field}`);
+    }
+  });
 });
