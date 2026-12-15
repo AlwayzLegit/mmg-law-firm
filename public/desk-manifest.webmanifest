@@ -1,0 +1,17 @@
+{
+  "id": "/admin",
+  "name": "MMG Law Firm Desk",
+  "short_name": "MMG Desk",
+  "description": "MMG Law Firm's desk: new leads, reply drafts to approve and alerts.",
+  "start_url": "/admin",
+  "scope": "/admin",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#12171b",
+  "theme_color": "#12171b",
+  "icons": [
+    { "src": "/desk-icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/desk-icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/desk-icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

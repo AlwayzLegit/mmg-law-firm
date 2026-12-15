@@ -7,6 +7,8 @@ import { renderSlaAlert } from "@/lib/email/sla-alert";
 import { sendEmail } from "@/lib/email/resend";
 import { env } from "@/lib/env";
 import { sendSms } from "@/lib/sms/twilio";
+import { slaNote } from "@/lib/push/notes";
+import { notifyDesk } from "@/lib/push/site";
 import { getServiceSupabase } from "@/lib/supabase/admin";
 
 export const runtime = "nodejs";
@@ -55,6 +57,11 @@ async function handle(request: NextRequest) {
     console.error(`[sla-alerts] sms failed: ${text.reason ?? "unknown"}`);
   }
 
+  // OPS-495: the same reminder on the desk's phones. Counts and minutes only, no names.
+  const push = await notifyDesk(
+    slaNote({ count: leads.length, oldestMinutes: leads[0].minutes }),
+  );
+
   await markSlaAlerted(
     supabase,
     leads.map((l) => l.id),
@@ -67,6 +74,7 @@ async function handle(request: NextRequest) {
     leads: leads.length,
     oldestMinutes: leads[0].minutes,
     sms: text.ok && text.reason !== "twilio-unconfigured",
+    push,
   });
 }
 

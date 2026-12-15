@@ -1,10 +1,13 @@
 import { NextResponse } from "next/server";
 
+import { runAfterResponse } from "@/lib/after-response";
 import { env } from "@/lib/env";
 import { isCarrierKeyword, keepUnknownText } from "@/lib/leads/unknown-text";
 import { siteUrl } from "@/lib/seo/canonical";
 import { getServiceSupabase } from "@/lib/supabase/admin";
 import { verifyTwilioSignature, formToParams } from "@/lib/sms/twilio-verify";
+import { textNote } from "@/lib/push/notes";
+import { notifyDesk } from "@/lib/push/site";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -64,6 +67,9 @@ export async function POST(request: Request) {
       status: "received",
       provider_id: messageSid,
     });
+    // OPS-495: tell the desk's phones a lead wrote back. The alert has no number and no text.
+    const leadId = String(lead.id);
+    runAfterResponse("desk-push", () => notifyDesk(textNote({ leadId })));
   } else if (!isCarrierKeyword(body)) {
     // OPS-372: a text from a number with no lead is kept as a lead (source Text), not dropped, and
     // pointed at the Leads board. The empty answer below is the same either way, so Twilio never
