@@ -664,6 +664,15 @@ After an enquiry is stored, the site sends ONE pointer to the Crew's Leads board
 - **Staging proof.** `LEADS_REHEARSAL=1` is set on staging only: every pointer is marked a rehearsal on the board, and `POST /api/cron/lead-pointer-selftest` sends one (3 an hour) and answers `{ ok, pageId }`. It answers 404 where `LEADS_REHEARSAL` is not 1. The staging deploy calls it after its deploy steps (`continue-on-error`, so a board outage cannot fail a deploy) and prints `lead pointer selftest: ok page [id]`.
 - **Before it works on production**, `crew-intake` must be deployed with the `MmgLawIntake` entrypoint (AlwayzLegit-Crew OPS-373 and the follow-up). Until then the binding is missing at deploy time; check the receiver first. This change adds no secret and no Supabase migration.
 
+## Google Ads conversion file (OPS-662)
+
+`/admin/leads` has a month field and a **Google Ads file** button next to **Export CSV**. It downloads `mmg-google-ads-conversions-YYYY-MM.csv` from `GET /admin/leads/ads-conversions?month=YYYY-MM` (admin only; a signed-out request is sent to the sign-in page, never a file).
+
+- **What is in the file.** Three columns and nothing else: `Google Click ID`, `Conversion Name`, `Conversion Time`. One row for each lead that has a click id (`gclid`) and whose status changed to *qualified* (Conversion Name `Qualified enquiry`) or *signed* (`Signed case`) inside the month, read from the audit log, both `status_change` and the leads table's `bulk_status_change` (UTC month). A lead appears once per name, at its first such change in the month. Spam and merged leads are left out. Times are written `yyyy-MM-dd HH:mm:ss+0000`. No name, phone, email or message is read.
+- **No key is held.** Nothing is sent to Google from the site. The owner uploads the file by hand in Google Ads, Goals, Uploads.
+- **First, the owner's step:** the two conversion actions `Qualified enquiry` and `Signed case` must exist in Google Ads (type: import, clicks) before the first upload, with those exact names.
+- **Not covered:** gbraid and wbraid (OPS-670). Each download writes one audit row (`ads_conversions_export`, month and row count, no click ids).
+
 ## Reply drafts (OPS-379)
 
 For each new stored, non-spam enquiry the site asks the Crew's shared AI Worker (`crew-ai`, entrypoint `MmgLawDrafts`, its own 50 cent day, OPS-378) for ONE draft reply and keeps it in the private bucket the app already binds (`NEXT_INC_CACHE_R2_BUCKET`) as `lead-drafts/[leadId].json`: `{ body, createdAt, usedAt }`. No table, no migration. The admin lead page shows an unused draft above the compose box with **Use draft** (fills the box; the attorney edits it and presses the existing Send) and **Dismiss**. **Nothing is ever sent to a visitor by this code.**

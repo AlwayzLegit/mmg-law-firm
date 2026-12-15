@@ -12,6 +12,7 @@ import {
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { requireAdmin } from "@/lib/auth/require-admin";
 import { getTagVocabulary } from "@/lib/data/lead-tags";
+import { previousMonth } from "@/lib/ads/offline-conversions";
 import { sanitizeSearchTerm as sanitize, slugish } from "@/lib/search";
 import { getServerSupabase } from "@/lib/supabase/server";
 import { channelOf } from "@/lib/analytics/attribution";
@@ -274,6 +275,30 @@ export default async function LeadsPage({
             <Download className="h-3.5 w-3.5" aria-hidden />
             Export CSV
           </a>
+          <form
+            action="/admin/leads/ads-conversions"
+            method="get"
+            className="flex items-center gap-1.5"
+          >
+            <label htmlFor="ads-month" className="sr-only">
+              Month for the Google Ads file
+            </label>
+            <input
+              id="ads-month"
+              type="month"
+              name="month"
+              required
+              defaultValue={previousMonth()}
+              className="border-border bg-background rounded-md border px-2 py-1 text-xs"
+            />
+            <button
+              type="submit"
+              className="border-border hover:bg-secondary inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium"
+            >
+              <Download className="h-3.5 w-3.5" aria-hidden />
+              Google Ads file
+            </button>
+          </form>
         </div>
       </div>
 
