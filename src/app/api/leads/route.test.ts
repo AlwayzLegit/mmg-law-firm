@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
   recordLastStored: vi.fn(),
   draftForLead: vi.fn(),
   prepForLead: vi.fn(),
+  notifyDesk: vi.fn(),
 }));
 vi.mock("@/lib/supabase/server", () => ({
   isSupabaseConfigured: mocks.configured,
@@ -40,6 +41,7 @@ vi.mock("@/lib/leads/drafts", () => ({ draftForLead: mocks.draftForLead }));
 vi.mock("@/lib/leads/intake-prep-store", () => ({
   prepForLead: mocks.prepForLead,
 }));
+vi.mock("@/lib/push/site", () => ({ notifyDesk: mocks.notifyDesk }));
 vi.mock("@/lib/leads/lead-events", () => ({
   recordLeadEvent: mocks.recordEvent,
   recordLastStored: mocks.recordLastStored,
@@ -84,6 +86,7 @@ describe("lead persistence acknowledgement (all transports mocked)", () => {
     mocks.prepForLead.mockResolvedValue({ ok: false, reason: "off" });
     mocks.recordEvent.mockResolvedValue(true);
     mocks.recordLastStored.mockResolvedValue(true);
+    mocks.notifyDesk.mockResolvedValue("sent");
     vi.spyOn(console, "warn").mockImplementation(() => {});
     vi.spyOn(console, "info").mockImplementation(() => {});
     for (const k of Object.keys(mocks.env)) delete mocks.env[k];
@@ -137,29 +140,44 @@ describe("lead persistence acknowledgement (all transports mocked)", () => {
   it("counts a failed attempt only toward the wide attempt limit, never toward the 5 enquiries (MMG-M8)", async () => {
     const res = await POST(request({ ...fixture, phone: "12" }));
     expect(res.status).toBe(400);
-    expect(mocks.limit.mock.calls.map((c) => [String(c[0]).split(":")[0], c[1]])).toEqual([
-      ["leads-attempt", 20],
-    ]);
+    expect(
+      mocks.limit.mock.calls.map((c) => [String(c[0]).split(":")[0], c[1]]),
+    ).toEqual([["leads-attempt", 20]]);
     mocks.limit.mockClear();
-    mocks.turnstile.mockResolvedValueOnce({ ok: false, reason: "invalid-input-response" });
+    mocks.turnstile.mockResolvedValueOnce({
+      ok: false,
+      reason: "invalid-input-response",
+    });
     expect((await POST(request())).status).toBe(400);
-    expect(mocks.limit.mock.calls.map((c) => String(c[0]).split(":")[0])).toEqual(["leads-attempt"]);
+    expect(
+      mocks.limit.mock.calls.map((c) => String(c[0]).split(":")[0]),
+    ).toEqual(["leads-attempt"]);
   });
   it("does not tell the client why the verification failed, and asks for the form's action (MMG-M10)", async () => {
-    mocks.turnstile.mockResolvedValueOnce({ ok: false, reason: "invalid-input-secret" });
+    mocks.turnstile.mockResolvedValueOnce({
+      ok: false,
+      reason: "invalid-input-secret",
+    });
     const response = await POST(request());
     expect(response.status).toBe(400);
-    expect(await response.json()).toEqual({ ok: false, error: "turnstile-failed" });
+    expect(await response.json()).toEqual({
+      ok: false,
+      error: "turnstile-failed",
+    });
     expect(mocks.turnstile.mock.calls[0][2]).toBe("lead-form");
   });
   it("counts a checked enquiry toward the limit of 5 and answers 429 when it is used up (MMG-M8)", async () => {
     await POST(request());
-    expect(mocks.limit.mock.calls.map((c) => [String(c[0]).split(":")[0], c[1]])).toEqual([
+    expect(
+      mocks.limit.mock.calls.map((c) => [String(c[0]).split(":")[0], c[1]]),
+    ).toEqual([
       ["leads-attempt", 20],
       ["leads", 5],
     ]);
     mocks.limit.mockImplementation(async (key: string) =>
-      key.startsWith("leads:") ? { allowed: false, retryAfterSeconds: 1200 } : { allowed: true },
+      key.startsWith("leads:")
+        ? { allowed: false, retryAfterSeconds: 1200 }
+        : { allowed: true },
     );
     mocks.insert.mockClear();
     const response = await POST(request());
@@ -328,7 +346,6 @@ describe("lead persistence acknowledgement (all transports mocked)", () => {
     mocks.sendPointer.mockResolvedValue("page");
     await POST(request({ ...fixture, company: "honeypot" }));
     expect(mocks.prepForLead).not.toHaveBeenCalled();
-
     mocks.single.mockResolvedValue({
       data: null,
       error: { message: "fixture failure" },
@@ -340,6 +357,53 @@ describe("lead persistence acknowledgement (all transports mocked)", () => {
     mocks.prepForLead.mockRejectedValue(new Error("crew-ai down"));
     const response = await POST(request());
     expect(response.status).toBe(200);
+  });
+  it("sends one phone alert per stored enquiry, after the draft, with no visitor details (OPS-495)", async () => {
+    await POST(
+      request({
+        ...fixture,
+        email: "visitor@example.test",
+        description: "Rear-ended on the 134",
+      }),
+    );
+    await vi.waitFor(() => expect(mocks.notifyDesk).toHaveBeenCalledTimes(1));
+    const note = mocks.notifyDesk.mock.calls[0][0];
+    expect(note).toMatchObject({
+      kind: "lead",
+      entity: "leads",
+      entityId: "private-stored-id",
+      path: "/admin/leads/private-stored-id",
+    });
+    expect(note.body).toMatch(/^Reply draft ready for your approval\./);
+    const sent = JSON.stringify(note);
+    expect(sent).not.toMatch(
+      /Test Fixture|202-555-0123|visitor@example|Rear-ended/,
+    );
+    expect(mocks.draftForLead.mock.invocationCallOrder[0]).toBeLessThan(
+      mocks.notifyDesk.mock.invocationCallOrder[0],
+    );
+  });
+  it("still alerts the phone when the pointer or the draft fails, without the draft line", async () => {
+    mocks.sendPointer.mockResolvedValue(null);
+    await POST(request());
+    await vi.waitFor(() => expect(mocks.notifyDesk).toHaveBeenCalledTimes(1));
+    expect(mocks.notifyDesk.mock.calls[0][0].body).not.toMatch(/draft/i);
+
+    mocks.sendPointer.mockResolvedValue("page");
+    mocks.draftForLead.mockRejectedValue(new Error("crew-ai down"));
+    await POST(request());
+    await vi.waitFor(() => expect(mocks.notifyDesk).toHaveBeenCalledTimes(2));
+    expect(mocks.notifyDesk.mock.calls[1][0].body).not.toMatch(/draft/i);
+  });
+  it("sends no phone alert for spam or a store that failed", async () => {
+    await POST(request({ ...fixture, company: "honeypot" }));
+    mocks.single.mockResolvedValue({
+      data: null,
+      error: { message: "fixture failure" },
+    });
+    await POST(request());
+    await new Promise((r) => setTimeout(r, 0));
+    expect(mocks.notifyDesk).not.toHaveBeenCalled();
   });
   it("still answers when the pointer send fails", async () => {
     mocks.sendPointer.mockRejectedValue(new Error("binding down"));
@@ -433,6 +497,45 @@ describe("lead email fallback when the store fails (OPS-347)", () => {
     expect(sendSmsMock.mock.calls[0][0].body).toContain("NOT STORED");
     // Nothing else was stored anywhere.
     expect(mocks.audit).not.toHaveBeenCalled();
+  });
+
+  it("puts the ad click and landing page in the NOT STORED email (OPS-666)", async () => {
+    const response = await POST(
+      request({
+        ...fixture,
+        utm_source: "google",
+        utm_medium: "cpc",
+        utm_campaign: "central-valley",
+        gclid: "TESTCLICKID123",
+        landing_url:
+          "https://www.example.test/practice-areas/car-accidents?gclid=TESTCLICKID123",
+      }),
+    );
+    expect(response.status).toBe(200);
+    const mail = sendEmailMock.mock.calls[0][0];
+    expect(mail.html).toMatch(/Google click id<\/td><td>TESTCLICKID123</);
+    expect(mail.html).toMatch(/Campaign<\/td><td>central-valley</);
+    // The page, without its query string.
+    expect(mail.html).toMatch(
+      /Landing page<\/td><td>https:\/\/www\.example\.test\/practice-areas\/car-accidents</,
+    );
+  });
+
+  it("leaves the click id out of the NOT STORED email under Global Privacy Control", async () => {
+    const req = new NextRequest("https://example.test/api/leads", {
+      method: "POST",
+      headers: { "content-type": "application/json", "sec-gpc": "1" },
+      body: JSON.stringify({
+        ...fixture,
+        utm_source: "google",
+        gclid: "TESTCLICKID123",
+      }),
+    });
+    const response = await POST(req);
+    expect(response.status).toBe(200);
+    const mail = sendEmailMock.mock.calls[0][0];
+    expect(mail.html).not.toContain("TESTCLICKID123");
+    expect(mail.html).toMatch(/Source<\/td><td>google</);
   });
 
   it("answers in about 5 seconds when the database hangs, with the same email", async () => {

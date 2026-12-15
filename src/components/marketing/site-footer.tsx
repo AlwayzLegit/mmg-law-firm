@@ -106,8 +106,8 @@ export async function SiteFooter() {
             <BrandMark inverted />
 
             <p className="text-primary-foreground/70 mt-5">
-              California personal-injury counsel. Free consultation. No fee
-              unless we win your case.
+              California personal-injury counsel. Free consultation. No
+              attorney fees or case costs unless we win your case.
             </p>
 
             <ul className="mt-6 space-y-3">

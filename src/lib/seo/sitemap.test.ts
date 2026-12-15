@@ -106,6 +106,8 @@ describe("sitemap integrity", () => {
         `https://www.mmg-lawfirm.com/practice-areas/${topic}`,
       );
     expect(urls.some((u) => u.includes("/empty/"))).toBe(false);
+    // The staging-only design system previews are never listed (OPS-641).
+    expect(urls.some((u) => u.includes("design-system"))).toBe(false);
   });
   it("does not invent lastmod for static pages or use blog publication as modification", async () => {
     const entries = await getSitemapEntries();

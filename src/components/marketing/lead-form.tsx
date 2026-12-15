@@ -144,13 +144,14 @@ export function LeadForm({
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 20000);
     try {
+      const elapsedMs = shownAt.current ? Date.now() - shownAt.current : undefined;
       const res = await fetch("/api/leads", {
         method: "POST",
         headers: { "content-type": "application/json" },
         // MMG-11: time from the form appearing to this submit, a spam signal.
         body: JSON.stringify({
           ...values,
-          elapsed_ms: shownAt.current ? Date.now() - shownAt.current : undefined,
+          elapsed_ms: elapsedMs,
         }),
         signal: controller.signal,
       });
@@ -188,7 +189,7 @@ export function LeadForm({
         return;
       }
 
-      void recordStoredLead(res);
+      void recordStoredLead(res, { honeypot: values[HONEYPOT_FIELD], elapsedMs });
       setSubmitted(true);
       toast.success("We received your request — we'll be in touch shortly.");
       // PostHog conversion event. No PII — we never send name, phone, email,

@@ -16,6 +16,7 @@ import {
 } from "@/lib/data/practice-areas";
 import { isDataConfigured } from "@/lib/db/configured";
 import { getStaticSupabase } from "@/lib/supabase/server";
+import { withCostsDisclosure } from "@/lib/compliance/fee-claim";
 
 export type CountyRow = {
   slug: string;
@@ -60,6 +61,16 @@ export type LocationPageRow = {
 // Counties
 // ---------------------------------------------------------------------------
 
+/** OPS-667: stored county text never publishes the short "no fee" claim. */
+function disclosedCounty(row: CountyRow): CountyRow {
+  return {
+    ...row,
+    intro_md: withCostsDisclosure(row.intro_md ?? null),
+    local_stats_md: withCostsDisclosure(row.local_stats_md ?? null),
+    meta_description: withCostsDisclosure(row.meta_description ?? null),
+  };
+}
+
 export async function getPublishedCounties(
   strict = false,
 ): Promise<CountyRow[]> {
@@ -80,7 +91,7 @@ export async function getPublishedCounties(
     if (strict) throw new Error("Cannot load counties for sitemap");
     return ALL_COUNTIES.filter((c) => c.isPublished).map(toCountyRow);
   }
-  return (data ?? []) as CountyRow[];
+  return ((data ?? []) as CountyRow[]).map(disclosedCounty);
 }
 
 export async function getCountyBySlug(slug: string): Promise<CountyRow | null> {
@@ -102,7 +113,7 @@ export async function getCountyBySlug(slug: string): Promise<CountyRow | null> {
     const c = ALL_COUNTIES.find((x) => x.slug === slug && x.isPublished);
     return c ? toCountyRow(c) : null;
   }
-  return (data as CountyRow) ?? null;
+  return data ? disclosedCounty(data as CountyRow) : null;
 }
 
 function toCountyRow(c: CountySeed): CountyRow {
@@ -218,9 +229,9 @@ function flattenCity(row: DbCityWithCounty): CityRow {
     name: row.name,
     county_slug: row.counties.slug,
     county_name: row.counties.name,
-    intro_md: row.intro_md ?? null,
-    local_stats_md: row.local_stats_md ?? null,
-    meta_description: row.meta_description ?? null,
+    intro_md: withCostsDisclosure(row.intro_md ?? null),
+    local_stats_md: withCostsDisclosure(row.local_stats_md ?? null),
+    meta_description: withCostsDisclosure(row.meta_description ?? null),
     updated_at: row.updated_at ?? null,
   };
 }
@@ -379,10 +390,14 @@ function flattenLocationPage(row: DbLocationPage): LocationPageRow {
     county_name: row.cities.counties.name,
     practice_area_slug: row.practice_areas.slug,
     practice_area_name: row.practice_areas.name,
-    intro_md: row.intro_md,
-    local_angle_md: row.local_angle_md,
-    meta_description: row.meta_description,
-    faq_json: row.faq_json ?? [],
+    // OPS-667: stored text never publishes the short "no fee" claim.
+    intro_md: withCostsDisclosure(row.intro_md),
+    local_angle_md: withCostsDisclosure(row.local_angle_md),
+    meta_description: withCostsDisclosure(row.meta_description),
+    faq_json: (row.faq_json ?? []).map((f) => ({
+      question: f.question,
+      answer: withCostsDisclosure(f.answer),
+    })),
     updated_at: row.updated_at ?? null,
   };
 }

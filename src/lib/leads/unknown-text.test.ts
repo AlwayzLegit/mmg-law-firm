@@ -5,6 +5,7 @@ const mocks = vi.hoisted(() => ({
     async () => true,
   ),
   send: vi.fn<(arg: unknown) => Promise<string>>(async () => "page"),
+  push: vi.fn<(note: unknown) => Promise<string>>(async () => "sent"),
 }));
 vi.mock("@/lib/after-response", () => ({
   runAfterResponse: (_label: string, task: () => Promise<unknown>) => {
@@ -13,6 +14,7 @@ vi.mock("@/lib/after-response", () => ({
 }));
 vi.mock("./lead-events", () => ({ recordLeadEvent: mocks.record }));
 vi.mock("./pointer", () => ({ sendPointer: mocks.send }));
+vi.mock("@/lib/push/site", () => ({ notifyDesk: mocks.push }));
 
 import { isCarrierKeyword, keepUnknownText } from "./unknown-text";
 
@@ -78,6 +80,12 @@ describe("keepUnknownText", () => {
     expect(JSON.stringify(arg)).not.toContain("8185550100");
     expect(JSON.stringify(arg)).not.toContain("hit last night");
     expect(mocks.record).not.toHaveBeenCalled();
+    // OPS-495: one phone alert, with neither number nor text
+    expect(mocks.push).toHaveBeenCalledTimes(1);
+    const note = JSON.stringify(mocks.push.mock.calls[0]![0]);
+    expect(note).toContain("/admin/leads/lead-1");
+    expect(note).not.toContain("8185550100");
+    expect(note).not.toContain("hit last night");
   });
 
   it("counts the text as not stored, and sends no pointer, when the insert fails", async () => {
@@ -89,6 +97,7 @@ describe("keepUnknownText", () => {
       expect.stringMatching(/^ns-/),
     );
     expect(mocks.send).not.toHaveBeenCalled();
+    expect(mocks.push).not.toHaveBeenCalled();
   });
 
   it("does not guess when the lookup failed: counts not stored, inserts nothing", async () => {

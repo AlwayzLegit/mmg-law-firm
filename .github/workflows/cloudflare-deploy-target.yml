@@ -223,6 +223,48 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
 
+      # OPS-495: the desk's phone alerts sign each alert with this Worker's VAPID key pair. When
+      # wrangler.jsonc turns PUSH_ALERTS on for this target and the Worker has no pair yet, one is
+      # made here on the runner (scripts/deploy/vapid-keys.mjs) and put straight onto the Worker,
+      # like the sign-in secret above: no person and no log ever sees the private half. A pair that
+      # exists is never replaced, because every phone that turned alerts on is tied to it. A target
+      # with alerts off gets no keys. Runs before Deploy, so the new code starts with its keys.
+      - name: Phone alert keys
+        if: ${{ !inputs.front_only }}
+        run: |
+          if [ "$(node scripts/deploy/vapid-keys.mjs want)" != on ]; then
+            echo "phone alerts: off for $WORKER in wrangler.jsonc, no keys needed"
+            exit 0
+          fi
+          names() { pnpm exec wrangler secret list $ENV_FLAG 2>/dev/null | grep -o '"name": *"[^"]*"' | sed 's/.*"\([^"]*\)"$/\1/'; }
+          have=$(names)
+          if [ -z "$have" ]; then
+            echo "::warning::could not read $WORKER's secret list, so the phone alert keys were not checked. Check by hand (wrangler secret list $ENV_FLAG)."
+            exit 0
+          fi
+          pub=no; priv=no
+          printf '%s\n' "$have" | grep -qx VAPID_PUBLIC_KEY && pub=yes
+          printf '%s\n' "$have" | grep -qx VAPID_PRIVATE_KEY && priv=yes
+          if [ "$pub" = yes ] && [ "$priv" = yes ]; then
+            echo "phone alert keys: already set on $WORKER, kept"
+            exit 0
+          fi
+          # Half a pair cannot sign anything, so a whole new pair replaces it.
+          f=$(mktemp)
+          trap 'rm -f "$f"' EXIT
+          node scripts/deploy/vapid-keys.mjs make "$f"
+          pnpm exec wrangler secret bulk "$f" $ENV_FLAG > /dev/null
+          rm -f "$f"
+          after=$(names)
+          for key in VAPID_PUBLIC_KEY VAPID_PRIVATE_KEY; do
+            printf '%s\n' "$after" | grep -qx "$key" || { echo "::error::$key is still missing on $WORKER"; exit 1; }
+          done
+          echo "phone alert keys: made on the runner and set on $WORKER (values never shown)"
+        env:
+          TARGET: ${{ inputs.target }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
       - name: Deploy
         if: ${{ !inputs.front_only }}
         run: |
@@ -586,6 +628,27 @@ jobs:
             echo "$body" | jq -r '"intake prep selftest: likely A \(.likelyA), dates A \(.datesA) verbatim \(if .verbatimA then "yes" else "no" end), dates B \(.datesB), open items \(.openItems), stored \(if .stored then "yes" else "no" end), deleted \(if .deleted then "yes" else "no" end)"'
           else
             echo "intake prep selftest: failed $(echo "$body" | jq -r '.reason // "no answer"' 2>/dev/null) (status ${status:-none})"
+          fi
+
+      # OPS-495: rehearses the desk's phone alert on staging. The real sender, with this Worker's
+      # VAPID keys and PUSH_ALERTS switch, sends one alert to a made-up device through a fetch that
+      # never leaves the Worker; the route checks the signature and decrypts the alert as a phone
+      # would, and saves and removes one made-up device in the real device store. Nothing reaches a
+      # push service or a phone. The line must read: phone alert selftest: keys yes, switch on, sent
+      # ok, signed yes, decrypted yes, audit 1, store yes. Like the steps above it gates nothing.
+      # The route answers 404 unless LEADS_REHEARSAL is 1, which only the staging Worker sets.
+      - name: Phone alert selftest
+        if: inputs.target == 'staging'
+        continue-on-error: true
+        run: |
+          res=$(curl -s --max-time 60 -X POST -H 'content-type: application/json' -d '{"case":"phone-alert"}' -w '\n%{http_code}' "$SITE_URL/api/cron/lead-pointer-selftest" || true)
+          status=$(echo "$res" | tail -1); body=$(echo "$res" | head -n -1)
+          yn='if . then "yes" else "no" end'
+          line=$(echo "$body" | jq -r "\"keys \\(.keys | $yn), switch \\(if .switchOn then \"on\" else \"off\" end), sent \\(.status), signed \\(.signed | $yn), decrypted \\(.decrypted | $yn), audit \\(.audit), store \\(.store | $yn)\"" 2>/dev/null || true)
+          if [ "$status" = 200 ] && [ "$(echo "$body" | jq -r '.ok' 2>/dev/null)" = true ]; then
+            echo "phone alert selftest: $line"
+          else
+            echo "phone alert selftest: failed ${line:-$(echo "$body" | jq -r '.reason // "no answer"' 2>/dev/null)} (status ${status:-none})"
           fi
 
   # Reads the live site from outside after the deploy (black box, GET only,

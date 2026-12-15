@@ -1,6 +1,8 @@
 import { NextResponse, type NextRequest } from "next/server";
 
 import { runAfterResponse } from "@/lib/after-response";
+import { leadNote } from "@/lib/push/notes";
+import { notifyDesk } from "@/lib/push/site";
 import { FIRM, FIRM_FULL_ADDRESS } from "@/lib/constants";
 import { withDeadline } from "@/lib/deadline";
 import { sendEmail } from "@/lib/email/resend";
@@ -62,6 +64,48 @@ function leadRowsHtml(
           ${lead.incident_date ? `<tr><td style="${ROW_LABEL}">Incident</td><td>${escapeHtml(lead.incident_date)}</td></tr>` : ""}
           ${lead.description ? `<tr><td style="${ROW_LABEL} vertical-align: top;">Notes</td><td>${escapeHtml(lead.description).replace(/\n/g, "<br>")}</td></tr>` : ""}
   `;
+}
+
+/** Page path only: no query string, so no click id or other parameters. */
+function pagePath(url: string | null | undefined): string | null {
+  if (!url) return null;
+  try {
+    const u = new URL(url);
+    return u.origin + u.pathname;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Where a NOT STORED enquiry came from, so it can still be matched to its ad
+ * click when it is entered by hand (OPS-666). The click id is left out for a
+ * browser that sends Global Privacy Control.
+ */
+function sourceRowsHtml(
+  lead: {
+    landing_url?: string | null;
+    utm_source?: string | null;
+    utm_medium?: string | null;
+    utm_campaign?: string | null;
+    gclid?: string | null;
+  },
+  sharingOptedOut: boolean,
+): string {
+  const rows: [string, string | null | undefined][] = [
+    ["Landing page", pagePath(lead.landing_url)],
+    ["Source", lead.utm_source],
+    ["Medium", lead.utm_medium],
+    ["Campaign", lead.utm_campaign],
+    ["Google click id", sharingOptedOut ? null : lead.gclid],
+  ];
+  return rows
+    .filter(([, v]) => Boolean(v))
+    .map(
+      ([label, v]) =>
+        `<tr><td style="${ROW_LABEL}">${label}</td><td>${escapeHtml(String(v))}</td></tr>`,
+    )
+    .join("\n          ");
 }
 
 // MMG-M10: how far back an identical enquiry counts as the same one sent twice.
@@ -337,6 +381,7 @@ export async function POST(request: NextRequest) {
           <tr><td style="${ROW_LABEL}">Consent text</td><td>${escapeHtml(consentTextFor(locale))}</td></tr>
           <tr><td style="${ROW_LABEL}">Consent time</td><td>${escapeHtml(consentAt)}</td></tr>
           <tr><td style="${ROW_LABEL}">IP</td><td>${escapeHtml(ip)}</td></tr>
+          ${sourceRowsHtml(parsed.data, request.headers.get("sec-gpc") === "1")}
         </table>
         <hr style="margin: 24px 0; border: none; border-top: 1px solid #eee;" />
         <p style="font-family: ui-sans-serif, sans-serif; font-size: 12px; color: #888;">
@@ -409,22 +454,40 @@ export async function POST(request: NextRequest) {
       // OPS-379: the reply draft comes after the pointer, and only when the pointer reached the
       // board (updateLead on a siteRef with no board row fails). The draft is built from the values
       // held here, never from a second database read, and never holds an email address or phone.
+      // OPS-495: then ONE phone alert to the desk, after the draft try, so it can say a reply waits
+      // for approval. It goes whatever the pointer or draft did (finally), and carries the case type,
+      // the city and the call-back clock only, never a name, number or message.
+      const receivedAt = new Date();
       runAfterResponse("leads-pointer", async () => {
-        const pageId = await sendPointer({
-          subjectId: pointerLeadId,
-          source: "Form",
-          kind: "case evaluation",
-          receivedAt: new Date(),
-          adminPath: `/admin/leads/${pointerLeadId}`,
-        });
-        if (!pageId) return;
-        await draftForLead(pointerLeadId, {
-          fullName: parsed.data.full_name,
-          practiceArea: parsed.data.practice_area,
-          city: parsed.data.city_slug,
-          incidentDate: parsed.data.incident_date,
-          description: parsed.data.description,
-        });
+        let drafted = false;
+        try {
+          const pageId = await sendPointer({
+            subjectId: pointerLeadId,
+            source: "Form",
+            kind: "case evaluation",
+            receivedAt,
+            adminPath: `/admin/leads/${pointerLeadId}`,
+          });
+          if (!pageId) return;
+          const draft = await draftForLead(pointerLeadId, {
+            fullName: parsed.data.full_name,
+            practiceArea: parsed.data.practice_area,
+            city: parsed.data.city_slug,
+            incidentDate: parsed.data.incident_date,
+            description: parsed.data.description,
+          });
+          drafted = draft.ok;
+        } finally {
+          await notifyDesk(
+            leadNote({
+              id: pointerLeadId,
+              practiceArea: parsed.data.practice_area,
+              city: parsed.data.city_slug,
+              drafted,
+              receivedAt,
+            }),
+          );
+        }
       });
       // OPS-497: one staff note (likely matter, dates they wrote). It does not wait on the board
       // pointer, is made from the values held here, and does nothing while LEAD_INTAKE_PREP is not

@@ -167,5 +167,6 @@ export const hy: Dictionary = {
     disclosures: "Բացահայտումներ",
     accessibility: "Մատչելիություն",
     rights: "Բոլոր իրավունքները պաշտպանված են։",
+    established: "Հիմնադրվել է {year} թվականին։",
   },
 };

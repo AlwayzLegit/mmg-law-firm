@@ -19,6 +19,13 @@ import {
   readPrepWith,
 } from "@/lib/leads/intake-prep-store";
 import { buildLeadInput, realDeps } from "@/lib/leads/pointer";
+import { runPushSelftest } from "@/lib/push/selftest";
+import {
+  DESK_NAME,
+  deviceStore,
+  pushAlertsOn,
+  vapidFromEnv,
+} from "@/lib/push/site";
 import { checkRateLimit } from "@/lib/rate-limit";
 
 export const runtime = "nodejs";
@@ -47,8 +54,7 @@ export const dynamic = "force-dynamic";
  * and an audit that only count. It answers { ok, before, send, same, again, edit, edited, drop,
  * audit }, so the deploy workflow can print "draft approval selftest: before press 0, send 1 same
  * yes, again 0, edit 1 edited yes, drop 0, audit 3". ok is true only when every value is that
- * expected one. It has its own cap of 3 an hour. Any other or missing body keeps the pointer case
- * above. Nothing is ever sent to a visitor.
+ * expected one. It has its own cap of 3 an hour.
  *
  * With the body {"case":"intake-prep"} (OPS-497) it rehearses the staff prep note: no pointer and
  * no database row, two made-up enquiries (A: no practice area and two dates in words, B: a picked
@@ -58,13 +64,26 @@ export const dynamic = "force-dynamic";
  * print "intake prep selftest: likely A [slug], dates A [n] verbatim yes, dates B 0, open items 6,
  * stored yes, deleted yes". ok is true only when datesB is 0, every date of A is a word for word
  * quote, openItems is 6, and stored and deleted are true. It has its own cap of 3 an hour.
+ *
+ * With the body {"case":"phone-alert"} (OPS-495) it rehearses the desk's phone alert: the real
+ * sender with this Worker's VAPID keys and PUSH_ALERTS switch, to one made-up device whose keys exist
+ * only for this check, through a fetch that never leaves the Worker and checks the signature and
+ * decrypts the alert as a phone would; plus one made-up device saved and removed in the real device
+ * store. It answers { ok, keys, switchOn, status, signed, decrypted, audit, store } (counts and yes or
+ * no only, never a key or an endpoint), so the deploy workflow can print "phone alert selftest: ...".
+ * It has its own cap of 3 an hour. Any other or missing body keeps the pointer case above. Nothing
+ * is ever sent to a visitor or to a phone.
  */
 export async function POST(request: Request) {
   const deps = realDeps();
   if (!deps.rehearsal) return new NextResponse(null, { status: 404 });
 
-  let kase: "pointer" | "reply-draft" | "draft-approval" | "intake-prep" =
-    "pointer";
+  let kase:
+    | "pointer"
+    | "reply-draft"
+    | "draft-approval"
+    | "intake-prep"
+    | "phone-alert" = "pointer";
   try {
     const body: unknown = await request.json();
     const asked =
@@ -74,7 +93,8 @@ export async function POST(request: Request) {
     if (
       asked === "reply-draft" ||
       asked === "draft-approval" ||
-      asked === "intake-prep"
+      asked === "intake-prep" ||
+      asked === "phone-alert"
     )
       kase = asked;
   } catch {
@@ -88,7 +108,9 @@ export async function POST(request: Request) {
         ? "draft-approval-selftest"
         : kase === "intake-prep"
           ? "intake-prep-selftest"
-          : "lead-pointer-selftest",
+          : kase === "phone-alert"
+            ? "phone-alert-selftest"
+            : "lead-pointer-selftest",
     3,
   );
   if (!limit.allowed) {
@@ -99,6 +121,7 @@ export async function POST(request: Request) {
   }
   if (kase === "draft-approval") return draftApprovalCase();
   if (kase === "intake-prep") return intakePrepCase();
+  if (kase === "phone-alert") return phoneAlertCase();
   if (!deps.binding) {
     return NextResponse.json(
       { ok: false, reason: "no LEADS binding" },
@@ -351,5 +374,28 @@ async function intakePrepCase(): Promise<NextResponse> {
         // a leftover selftest object is harmless
       }
     }
+  }
+}
+
+/** OPS-495: the desk's phone alert, end to end inside the Worker. See the comment on POST. */
+async function phoneAlertCase() {
+  try {
+    const [vapid, enabled, realStore] = await Promise.all([
+      vapidFromEnv(),
+      pushAlertsOn(),
+      deviceStore(),
+    ]);
+    const out = await runPushSelftest({
+      vapid,
+      enabled,
+      realStore,
+      appName: DESK_NAME,
+    });
+    return NextResponse.json(out, { status: out.ok ? 200 : 500 });
+  } catch {
+    return NextResponse.json(
+      { ok: false, reason: "phone alert selftest failed" },
+      { status: 500 },
+    );
   }
 }

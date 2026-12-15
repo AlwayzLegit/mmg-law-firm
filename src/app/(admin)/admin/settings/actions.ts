@@ -19,6 +19,8 @@ import { logAudit } from "@/lib/audit";
 import { sendEmail } from "@/lib/email/resend";
 import { escapeHtml } from "@/lib/leads/intake";
 import { FIRM } from "@/lib/constants";
+import { deviceStore } from "@/lib/push/site";
+import { listDevicesOf } from "@/lib/push/subscriptions";
 
 const InviteInput = z.object({
   email: z.string().trim().toLowerCase().email("Enter a valid email"),
@@ -422,6 +424,18 @@ export async function changeAdminRole(
 
 const RemoveInput = z.object({ userId: z.string().uuid() });
 
+/** A removed admin's phones stop getting desk alerts at once (OPS-495).
+ *  Best effort: the alert sender also skips anyone who is no longer an admin. */
+async function forgetPhones(userId: string): Promise<void> {
+  try {
+    const store = await deviceStore();
+    if (!store) return;
+    for (const d of await listDevicesOf(store, userId)) await store.remove(d.id);
+  } catch {
+    // The sender's admin check still keeps alerts away from this user.
+  }
+}
+
 /** Revoke an admin's access (deletes the admin_profiles row; the auth user
  *  remains but can no longer reach /admin). Owner-only; can't remove
  *  yourself or the last owner. */
@@ -460,6 +474,7 @@ export async function removeAdmin(formData: FormData): Promise<ActionResult> {
     entity_id: parsed.data.userId,
     action: "remove",
   });
+  await forgetPhones(parsed.data.userId);
   revalidatePath("/admin/settings");
   return { ok: true };
 }

@@ -5,6 +5,15 @@ const mocks = vi.hoisted(() => ({
   rate: vi.fn(),
   draftWith: vi.fn(),
   draftDeps: vi.fn(),
+  vapid: vi.fn(),
+  pushOn: vi.fn(),
+  store: vi.fn(),
+}));
+vi.mock("@/lib/push/site", () => ({
+  DESK_NAME: "Test Desk",
+  vapidFromEnv: mocks.vapid,
+  pushAlertsOn: mocks.pushOn,
+  deviceStore: mocks.store,
 }));
 vi.mock("@/lib/leads/drafts", async () => {
   const actual =
@@ -24,6 +33,9 @@ vi.mock("@/lib/leads/pointer", async () => {
   return { ...actual, realDeps: mocks.deps };
 });
 vi.mock("@/lib/rate-limit", () => ({ checkRateLimit: mocks.rate }));
+
+import { generateVapidKeys } from "@/lib/push/webpush";
+import { memoryDeviceStore } from "@/lib/push/subscriptions";
 
 import { POST } from "./route";
 import * as routeModule from "./route";
@@ -258,6 +270,63 @@ describe("POST /api/cron/lead-pointer-selftest", () => {
       const res = await POST(approvalRequest());
       expect(res.status).toBe(503);
       expect(await res.json()).toEqual({ ok: false, reason: "no bucket" });
+    });
+  });
+  describe("the phone-alert case (OPS-495)", () => {
+    const alertRequest = () =>
+      new Request(
+        "https://staging.mmg-lawfirm.com/api/cron/lead-pointer-selftest",
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ case: "phone-alert" }),
+        },
+      );
+
+    it("signs, encrypts and decrypts one alert, and round trips the device store", async () => {
+      mocks.deps.mockReturnValue(deps(vi.fn()));
+      mocks.rate.mockResolvedValue({ allowed: true });
+      mocks.vapid.mockResolvedValue({
+        ...(await generateVapidKeys()),
+        subject: "https://staging.mmg-lawfirm.com",
+      });
+      mocks.pushOn.mockResolvedValue(true);
+      const store = memoryDeviceStore();
+      mocks.store.mockResolvedValue(store);
+      const res = await POST(alertRequest());
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({
+        ok: true,
+        keys: true,
+        switchOn: true,
+        status: "ok",
+        signed: true,
+        decrypted: true,
+        audit: 1,
+        store: true,
+      });
+      expect(store.rows.size).toBe(0);
+      expect(mocks.rate).toHaveBeenCalledWith("phone-alert-selftest", 3);
+    });
+
+    it("says so when the keys are missing or the switch is off, and holds no key", async () => {
+      mocks.deps.mockReturnValue(deps(vi.fn()));
+      mocks.rate.mockResolvedValue({ allowed: true });
+      mocks.vapid.mockResolvedValue(null);
+      mocks.pushOn.mockResolvedValue(false);
+      mocks.store.mockResolvedValue(memoryDeviceStore());
+      const res = await POST(alertRequest());
+      expect(res.status).toBe(500);
+      const body = await res.json();
+      expect(body).toMatchObject({ ok: false, keys: false, switchOn: false, status: "off" });
+      expect(JSON.stringify(body)).not.toMatch(/privateKey|publicKey|endpoint/);
+    });
+
+    it("is not offered on production", async () => {
+      mocks.deps.mockReturnValue(deps(vi.fn(), false));
+      const res = await POST(alertRequest());
+      expect(res.status).toBe(404);
+      expect(mocks.vapid).not.toHaveBeenCalled();
     });
   });
 });
