@@ -57,3 +57,4 @@ Other rules applied during conversion:
 
 Generated files are safe to hand-edit, but a re-run overwrites them.
 `src/components/v3/pages/glendale.tsx` carries a hand edit (OPS-280 and OPS-290: the "Motorcycle accidents", "Car accidents" and "Truck accidents" cards link the Glendale motorcycle, car and truck pages), guarded by `glendale-links.test.ts`.
+`src/components/v3/pages/delivery.tsx` carries a hand edit (OPS-665: a consultation form above the fold, the hero button pointing at it, a call button, and no preload of the footer skyline), guarded by `delivery-form.test.ts`.

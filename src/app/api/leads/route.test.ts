@@ -434,6 +434,40 @@ describe("lead email fallback when the store fails (OPS-347)", () => {
     expect(mocks.audit).not.toHaveBeenCalled();
   });
 
+  it("puts the ad click and landing page in the NOT STORED email (OPS-666)", async () => {
+    const response = await POST(
+      request({
+        ...fixture,
+        utm_source: "google",
+        utm_medium: "cpc",
+        utm_campaign: "central-valley",
+        gclid: "TESTCLICKID123",
+        landing_url: "https://www.example.test/practice-areas/car-accidents?gclid=TESTCLICKID123",
+      }),
+    );
+    expect(response.status).toBe(200);
+    const mail = sendEmailMock.mock.calls[0][0];
+    expect(mail.html).toMatch(/Google click id<\/td><td>TESTCLICKID123</);
+    expect(mail.html).toMatch(/Campaign<\/td><td>central-valley</);
+    // The page, without its query string.
+    expect(mail.html).toMatch(
+      /Landing page<\/td><td>https:\/\/www\.example\.test\/practice-areas\/car-accidents</,
+    );
+  });
+
+  it("leaves the click id out of the NOT STORED email under Global Privacy Control", async () => {
+    const req = new NextRequest("https://example.test/api/leads", {
+      method: "POST",
+      headers: { "content-type": "application/json", "sec-gpc": "1" },
+      body: JSON.stringify({ ...fixture, utm_source: "google", gclid: "TESTCLICKID123" }),
+    });
+    const response = await POST(req);
+    expect(response.status).toBe(200);
+    const mail = sendEmailMock.mock.calls[0][0];
+    expect(mail.html).not.toContain("TESTCLICKID123");
+    expect(mail.html).toMatch(/Source<\/td><td>google</);
+  });
+
   it("answers in about 5 seconds when the database hangs, with the same email", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     mocks.single.mockReturnValue(new Promise(() => {}));

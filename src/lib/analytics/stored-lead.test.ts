@@ -61,6 +61,22 @@ describe("stored-lead Google event", () => {
     expect(gtag).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { honeypot: "filled by a bot", elapsedMs: 9000 },
+    { honeypot: "", elapsedMs: 400 },
+  ])("does not count a submission the server files as spam: %j", async (sent) => {
+    await recordStoredLead(Response.json({ ok: true, persisted: true }), sent);
+    expect(gtag).not.toHaveBeenCalled();
+  });
+
+  it("counts a person's submission with its signals", async () => {
+    await recordStoredLead(Response.json({ ok: true, persisted: true }), {
+      honeypot: "",
+      elapsedMs: 45000,
+    });
+    expect(gtag).toHaveBeenCalledTimes(1);
+  });
+
   it("deduplicates concurrent callbacks for the same response", async () => {
     const response = Response.json({ ok: true, persisted: true });
     await Promise.all([recordStoredLead(response), recordStoredLead(response)]);
