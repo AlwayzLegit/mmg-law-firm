@@ -298,7 +298,9 @@ jobs:
           S_SUPABASE_SERVICE_ROLE_KEY: ${{ steps.isolation.outputs.withhold != '1' && secrets.SUPABASE_SERVICE_ROLE_KEY || '' }}
           S_RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
           S_RESEND_FROM_EMAIL: ${{ secrets.RESEND_FROM_EMAIL }}
-          S_LEAD_NOTIFY_EMAIL: ${{ secrets.LEAD_NOTIFY_EMAIL }}
+          # OPS-495: staging never gets the firm's notify addresses, so a TEST enquiry there
+          # emails no one at the firm (step "Remove the firm's notify addresses from staging").
+          S_LEAD_NOTIFY_EMAIL: ${{ inputs.target != 'staging' && secrets.LEAD_NOTIFY_EMAIL || '' }}
           S_NEXT_PUBLIC_TURNSTILE_SITE_KEY: ${{ secrets.NEXT_PUBLIC_TURNSTILE_SITE_KEY }}
           S_TURNSTILE_SECRET_KEY: ${{ secrets.TURNSTILE_SECRET_KEY }}
           S_CRON_SECRET: ${{ secrets.CRON_SECRET }}
@@ -312,7 +314,38 @@ jobs:
           S_TWILIO_AUTH_TOKEN: ${{ secrets.TWILIO_AUTH_TOKEN }}
           S_TWILIO_FROM_NUMBER: ${{ secrets.TWILIO_FROM_NUMBER }}
           S_RESEND_WEBHOOK_SECRET: ${{ secrets.RESEND_WEBHOOK_SECRET }}
-          S_CONTENT_NOTIFY_EMAIL: ${{ secrets.CONTENT_NOTIFY_EMAIL }}
+          S_CONTENT_NOTIFY_EMAIL: ${{ inputs.target != 'staging' && secrets.CONTENT_NOTIFY_EMAIL || '' }}
+
+      # OPS-495: "Worker secrets" only adds, so an address pushed by an earlier deploy stays on the
+      # staging Worker. Delete it here and read the list back (names only, never a value). Staging
+      # then sends no lead email, NOT STORED email or content report to the firm. From main a
+      # leftover is a warning; from a branch it fails.
+      - name: Remove the firm's notify addresses from staging
+        if: ${{ !inputs.front_only && inputs.target == 'staging' }}
+        run: |
+          keys="LEAD_NOTIFY_EMAIL CONTENT_NOTIFY_EMAIL"
+          names() { pnpm exec wrangler secret list --env staging 2>/dev/null | grep -o '"name": *"[^"]*"' | sed 's/.*"\([^"]*\)"$/\1/'; }
+          before=$(names)
+          if [ -z "$before" ]; then
+            msg="could not read the staging Worker's secret list, so the firm's notify addresses were not checked. Check by hand (wrangler secret list --env staging)."
+            if [ "$GITHUB_REF" = refs/heads/main ]; then echo "::warning::$msg"; exit 0; else echo "::error::$msg"; exit 1; fi
+          fi
+          for key in $keys; do
+            if echo "$before" | grep -qx "$key"; then
+              pnpm exec wrangler secret delete "$key" --env staging < /dev/null >/dev/null 2>&1 || true
+            fi
+          done
+          left=""
+          after=$(names)
+          for key in $keys; do
+            if echo "$after" | grep -qx "$key"; then left="$left $key"; fi
+          done
+          if [ -z "$left" ]; then echo "staging holds no firm notify address"; exit 0; fi
+          msg="the staging Worker still holds:$left. Delete them by hand (wrangler secret delete NAME --env staging)."
+          if [ "$GITHUB_REF" = refs/heads/main ]; then echo "::warning::$msg"; else echo "::error::$msg"; exit 1; fi
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
 
       # Audit MMG-17: "Worker secrets" only adds, so keys pushed by earlier
       # deploys stay on the staging Worker. Once staging is isolated they are

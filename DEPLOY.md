@@ -1038,9 +1038,14 @@ the copy rehearsals need that) and staging keeps the keys it has today.
    hard stop: a branch can change its own copy of a workflow file, so the checks in the
    repository stop the routine case, not a deliberate one.
 
-**Still shared after this.** The staging Worker keeps the firm's Resend key and
-notify address, so a staging enquiry can still send an email, and the `LEADS` binding
-(marked as a rehearsal on the board). The 5xx counter and the admin redirects read
+**Still shared after this.** The staging Worker keeps the firm's Resend key and the
+`LEADS` binding (marked as a rehearsal on the board). It no longer holds the firm's
+notify addresses (OPS-495, Dec 16, 2026): every staging deploy withholds
+`LEAD_NOTIFY_EMAIL` and `CONTENT_NOTIFY_EMAIL`, and the step "Remove the firm's notify
+addresses from staging" deletes any left on the Worker and prints `staging holds no firm
+notify address`. So a staging enquiry emails no one: no new lead email, no NOT STORED
+email (a failed store on staging answers 500 and the front Worker holds the enquiry), no
+content report. Production keeps both. The 5xx counter and the admin redirects read
 Supabase REST directly and simply stop on staging once the keys are gone.
 
 **Way back.** Delete the variable `STAGING_ISOLATED` (or set it to anything but `1`)
