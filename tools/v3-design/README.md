@@ -15,6 +15,13 @@ python post-resources.py ../..   # hand-wiring for /resources (tools + static ma
 Always run `post-resources.py` right after `convert.mjs` — it patches the
 freshly generated `resources.tsx` and is not idempotent.
 
+Then run `node kit-colors.mjs` (from `tools/v3-design`, or `node tools/v3-design/kit-colors.mjs` from the repo root). It swaps the retired gold
+text shades and the old gold buttons in the generated pages for the kit's
+`var(--mmg-bronze)` (OPS-690), leaves `home.tsx` alone until slice 3
+(OPS-691), and is idempotent. A re-run of `convert.mjs` without it fails
+`src/components/v3/pages/kit-colors.test.ts`. `convert.mjs` itself is not
+changed.
+
 ## How it works
 
 The prototype is one big stateful component (`class Component extends
