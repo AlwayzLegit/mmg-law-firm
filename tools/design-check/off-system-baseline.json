@@ -25,47 +25,47 @@
       "fontSize": 0
     },
     "src/components/v3/pages/about.tsx": {
-      "hex": 168,
+      "hex": 158,
       "fontSize": 53
     },
     "src/components/v3/pages/after.tsx": {
-      "hex": 317,
+      "hex": 297,
       "fontSize": 94
     },
     "src/components/v3/pages/attorney.tsx": {
-      "hex": 159,
+      "hex": 152,
       "fontSize": 39
     },
     "src/components/v3/pages/bills.tsx": {
-      "hex": 294,
+      "hex": 289,
       "fontSize": 114
     },
     "src/components/v3/pages/brake.tsx": {
-      "hex": 303,
+      "hex": 284,
       "fontSize": 99
     },
     "src/components/v3/pages/car.tsx": {
-      "hex": 217,
+      "hex": 216,
       "fontSize": 52
     },
     "src/components/v3/pages/cargo.tsx": {
-      "hex": 298,
+      "hex": 282,
       "fontSize": 88
     },
     "src/components/v3/pages/carresults.tsx": {
-      "hex": 217,
+      "hex": 212,
       "fontSize": 74
     },
     "src/components/v3/pages/catastrophic.tsx": {
-      "hex": 252,
+      "hex": 248,
       "fontSize": 96
     },
     "src/components/v3/pages/comp.tsx": {
-      "hex": 435,
+      "hex": 425,
       "fontSize": 158
     },
     "src/components/v3/pages/consult.tsx": {
-      "hex": 104,
+      "hex": 102,
       "fontSize": 30
     },
     "src/components/v3/pages/deadlines.tsx": {
@@ -73,19 +73,19 @@
       "fontSize": 99
     },
     "src/components/v3/pages/delivery.tsx": {
-      "hex": 303,
+      "hex": 288,
       "fontSize": 104
     },
     "src/components/v3/pages/disclosures.tsx": {
-      "hex": 304,
+      "hex": 295,
       "fontSize": 108
     },
     "src/components/v3/pages/distract.tsx": {
-      "hex": 285,
+      "hex": 279,
       "fontSize": 104
     },
     "src/components/v3/pages/dui.tsx": {
-      "hex": 289,
+      "hex": 282,
       "fontSize": 104
     },
     "src/components/v3/pages/faqs.tsx": {
@@ -93,19 +93,19 @@
       "fontSize": 49
     },
     "src/components/v3/pages/fault.tsx": {
-      "hex": 280,
+      "hex": 276,
       "fontSize": 87
     },
     "src/components/v3/pages/fees.tsx": {
-      "hex": 191,
+      "hex": 176,
       "fontSize": 54
     },
     "src/components/v3/pages/glendale.tsx": {
-      "hex": 251,
+      "hex": 241,
       "fontSize": 73
     },
     "src/components/v3/pages/hitrun.tsx": {
-      "hex": 254,
+      "hex": 249,
       "fontSize": 75
     },
     "src/components/v3/pages/home.tsx": {
@@ -113,55 +113,55 @@
       "fontSize": 6
     },
     "src/components/v3/pages/intersection.tsx": {
-      "hex": 301,
+      "hex": 286,
       "fontSize": 107
     },
     "src/components/v3/pages/jackknife.tsx": {
-      "hex": 341,
+      "hex": 315,
       "fontSize": 107
     },
     "src/components/v3/pages/lanechange.tsx": {
-      "hex": 235,
+      "hex": 222,
       "fontSize": 71
     },
     "src/components/v3/pages/lanesplit.tsx": {
-      "hex": 266,
+      "hex": 252,
       "fontSize": 84
     },
     "src/components/v3/pages/leftturn.tsx": {
-      "hex": 230,
+      "hex": 220,
       "fontSize": 64
     },
     "src/components/v3/pages/moto.tsx": {
-      "hex": 246,
+      "hex": 243,
       "fontSize": 61
     },
     "src/components/v3/pages/motoprop.tsx": {
-      "hex": 199,
+      "hex": 183,
       "fontSize": 67
     },
     "src/components/v3/pages/motoresults.tsx": {
-      "hex": 256,
+      "hex": 251,
       "fontSize": 81
     },
     "src/components/v3/pages/multi.tsx": {
-      "hex": 320,
+      "hex": 313,
       "fontSize": 106
     },
     "src/components/v3/pages/passenger.tsx": {
-      "hex": 276,
+      "hex": 261,
       "fontSize": 88
     },
     "src/components/v3/pages/privacy.tsx": {
-      "hex": 332,
+      "hex": 330,
       "fontSize": 117
     },
     "src/components/v3/pages/process.tsx": {
-      "hex": 579,
+      "hex": 570,
       "fontSize": 321
     },
     "src/components/v3/pages/rearend.tsx": {
-      "hex": 305,
+      "hex": 295,
       "fontSize": 112
     },
     "src/components/v3/pages/resources.tsx": {
@@ -169,31 +169,31 @@
       "fontSize": 27
     },
     "src/components/v3/pages/results.tsx": {
-      "hex": 170,
+      "hex": 154,
       "fontSize": 46
     },
     "src/components/v3/pages/reviews.tsx": {
-      "hex": 171,
+      "hex": 164,
       "fontSize": 55
     },
     "src/components/v3/pages/rideshare.tsx": {
-      "hex": 322,
+      "hex": 317,
       "fontSize": 96
     },
     "src/components/v3/pages/rollover.tsx": {
-      "hex": 339,
+      "hex": 314,
       "fontSize": 109
     },
     "src/components/v3/pages/sci.tsx": {
-      "hex": 279,
+      "hex": 275,
       "fontSize": 95
     },
     "src/components/v3/pages/settle.tsx": {
-      "hex": 314,
+      "hex": 306,
       "fontSize": 120
     },
     "src/components/v3/pages/tbi.tsx": {
-      "hex": 265,
+      "hex": 261,
       "fontSize": 88
     },
     "src/components/v3/pages/truck.tsx": {
@@ -201,27 +201,27 @@
       "fontSize": 57
     },
     "src/components/v3/pages/truckev.tsx": {
-      "hex": 299,
+      "hex": 290,
       "fontSize": 105
     },
     "src/components/v3/pages/truckliab.tsx": {
-      "hex": 266,
+      "hex": 256,
       "fontSize": 86
     },
     "src/components/v3/pages/truckresults.tsx": {
-      "hex": 256,
+      "hex": 251,
       "fontSize": 81
     },
     "src/components/v3/pages/umuim.tsx": {
-      "hex": 277,
+      "hex": 270,
       "fontSize": 94
     },
     "src/components/v3/pages/underride.tsx": {
-      "hex": 355,
+      "hex": 340,
       "fontSize": 111
     },
     "src/components/v3/pages/wrongful.tsx": {
-      "hex": 283,
+      "hex": 279,
       "fontSize": 86
     },
     "src/components/v3/v3-chrome.css": {
@@ -233,7 +233,7 @@
       "fontSize": 1
     },
     "src/components/v3/v3-generated.css": {
-      "hex": 76,
+      "hex": 71,
       "fontSize": 0
     },
     "src/components/v3/v3-lead-form.tsx": {
