@@ -22,6 +22,17 @@ text shades and the old gold buttons in the generated pages for the kit's
 `src/components/v3/pages/kit-colors.test.ts`. `convert.mjs` itself is not
 changed.
 
+Then run `node kit-accordions.mjs` (the same way). It runs after
+`kit-colors.mjs` and puts the kit's accordion look (OPS-705) on the 221 FAQ
+toggles of the generated pages: the class `ds-accordion-toggle` (and
+`--on-dark` on a dark band), the inline colour, size and padding dropped, and
+the plus and minus image pair, `v3-keep` sign or svg removed, because
+`ds.css` draws the sign from `aria-expanded`. It also puts the Contact page
+body's headings (`consult.tsx`) on `ds-heading`. It leaves `home.tsx` alone
+until slice 3 (OPS-691), is idempotent, and takes `--check` and `--list`. A
+re-run of `convert.mjs` without it fails
+`src/components/v3/pages/kit-accordions.test.ts`.
+
 ## How it works
 
 The prototype is one big stateful component (`class Component extends
