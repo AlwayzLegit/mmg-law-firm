@@ -159,6 +159,7 @@
 .theme-v3 .ds-text-link:focus-visible,
 .theme-v3 .ds-text-link.is-focus,
 .theme-v3 .ds-accordion-summary:focus-visible,
+.theme-v3 .ds-accordion-toggle:focus-visible,
 .theme-v3 .ds-breadcrumb a:focus-visible {
   outline: var(--mmg-focus-ring-width) solid var(--mmg-bronze);
   outline-offset: 2px;
@@ -169,6 +170,7 @@
 .theme-v3 .ds-button--ghost-on-dark.is-focus,
 .theme-v3 .ds-text-link--on-dark:focus-visible,
 .theme-v3 .ds-text-link--on-dark.is-focus,
+.theme-v3 .ds-accordion-toggle--on-dark:focus-visible,
 .theme-v3 .ds-cta a:focus-visible {
   outline-color: var(--mmg-gold);
 }
@@ -274,6 +276,51 @@
   font-family: var(--mmg-font-body);
   font-size: var(--mmg-text-17);
   line-height: var(--mmg-leading-body);
+}
+
+/*
+ * Accordion toggle: the same look for the generated v3 pages, whose FAQs are
+ * buttons with aria-expanded (v3-runtime.tsx), not details and summary. The
+ * plus and minus follow aria-expanded, so the icon always matches the state.
+ * The sign is decoration: the alt text form after the slash keeps a screen
+ * reader from reading it, and the plain declaration before it is the
+ * fallback for a browser without the form. tools/v3-design/kit-accordions.mjs
+ * puts the class on every FAQ toggle (OPS-705).
+ */
+.theme-v3 .ds-accordion-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--mmg-space-16);
+  width: 100%;
+  min-height: var(--mmg-button-height);
+  padding: var(--mmg-space-12) 0;
+  color: var(--mmg-ink);
+  font-family: var(--mmg-font-heading);
+  font-size: var(--mmg-text-19);
+  font-weight: 700;
+  line-height: 1.3;
+  text-align: left;
+  cursor: pointer;
+}
+.theme-v3 .ds-accordion-toggle::after {
+  content: "+";
+  content: "+" / "";
+  flex: none;
+  color: var(--mmg-bronze);
+  font-family: var(--mmg-font-label);
+  font-size: var(--mmg-text-25);
+  line-height: 1;
+}
+.theme-v3 .ds-accordion-toggle[aria-expanded="true"]::after {
+  content: "\2212";
+  content: "\2212" / "";
+}
+.theme-v3 .ds-accordion-toggle--on-dark {
+  color: var(--mmg-ivory-on-ink);
+}
+.theme-v3 .ds-accordion-toggle--on-dark::after {
+  color: var(--mmg-gold);
 }
 
 /* ---------- Numbered steps ---------- */
