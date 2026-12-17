@@ -13,8 +13,8 @@ import { describe, expect, it } from "vitest";
 const PAGES = "src/components/v3/pages";
 const CSS = "src/components/v3/v3-generated.css";
 
-// home.tsx is the one exception until slice 3 (OPS-691) moves it onto the kit.
-const EXCEPTIONS = new Set(["home.tsx"]);
+// No page is an exception: slice 3 (OPS-691) moved home.tsx onto the kit.
+const EXCEPTIONS = new Set<string>();
 
 const pageFiles = readdirSync(PAGES).filter(
   (f) => f.endsWith(".tsx") && !EXCEPTIONS.has(f),
@@ -30,7 +30,7 @@ describe("v3 pages use the kit's bronze (OPS-690)", () => {
 
   it("finds the generated pages", () => {
     expect(pageFiles.length).toBeGreaterThan(40);
-    expect(pageFiles).not.toContain("home.tsx");
+    expect(pageFiles).toContain("home.tsx");
   });
 
   it.each(pageFiles)("%s holds no retired gold text shade", (file) => {
@@ -49,7 +49,16 @@ describe("v3 pages use the kit's bronze (OPS-690)", () => {
     );
   });
 
-  it("names home.tsx as the one exception, for OPS-691", () => {
-    expect([...EXCEPTIONS]).toEqual(["home.tsx"]);
+  it("no page is an exception", () => {
+    expect([...EXCEPTIONS]).toEqual([]);
+  });
+
+  // OPS-691: home.tsx holds no hex colour but the #000 stops of the three photo
+  // masks (masks, not shown colours).
+  it("home.tsx holds only the six #000 mask stops as hex colours", () => {
+    const source = readFileSync(join(PAGES, "home.tsx"), "utf8");
+    const hex = source.match(/#[0-9a-fA-F]{3,8}\b/g) ?? [];
+    expect(hex.length).toBe(6);
+    expect(new Set(hex.map((h) => h.toLowerCase()))).toEqual(new Set(["#000"]));
   });
 });

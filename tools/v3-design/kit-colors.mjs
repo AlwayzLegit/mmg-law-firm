@@ -7,8 +7,8 @@
  * hand edits in glendale.tsx and delivery.tsx stay. A second run changes
  * nothing.
  *
- * What it does, in src/components/v3/pages/*.tsx except home.tsx (home is
- * slice 3, OPS-691) and the test files:
+ * What it does, in src/components/v3/pages/*.tsx except the test files
+ * (home.tsx joined in slice 3, OPS-691):
  *   - inline style color, accentColor and textDecorationColor set to a retired
  *     gold text shade (#9a7330, #a8813f, #c9a35a) become var(--mmg-bronze),
  *     or var(--mmg-gold) when the nearest ancestor that sets a background sets
@@ -44,7 +44,7 @@ const ts = require("typescript");
 
 const PAGES_DIR = join(ROOT, "src/components/v3/pages");
 const CSS_FILE = join(ROOT, "src/components/v3/v3-generated.css");
-const SKIP = new Set(["home.tsx"]);
+const SKIP = new Set();
 
 const TEXT_PROPS = new Set(["color", "accentColor", "textDecorationColor"]);
 const RETIRED_TEXT = new Set(["#9a7330", "#a8813f", "#c9a35a"]);
