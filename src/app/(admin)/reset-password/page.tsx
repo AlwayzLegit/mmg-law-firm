@@ -1,4 +1,5 @@
 import { redirect } from "next/navigation";
+import { connection } from "next/server";
 
 import AuthCard from "@/components/admin/auth-card";
 import PasswordForm from "@/components/admin/password-form";
@@ -20,6 +21,9 @@ export const metadata = {
  * sends them back to /login with the "link expired" notice.
  */
 export default async function ResetPasswordPage() {
+  // Per request, never prerendered: the build has no AUTH_PROVIDER, so a
+  // prerender would freeze the first redirect below as a static 307 (OPS-495).
+  await connection();
   if (authProvider() === "supabase" && !isSupabaseConfigured()) redirect("/login");
   const user = await getSessionUser();
   if (!user) redirect("/login?error=auth-failed");
