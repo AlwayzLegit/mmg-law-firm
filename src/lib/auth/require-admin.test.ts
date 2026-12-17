@@ -4,9 +4,13 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 // same redirects, whichever sign-in system answers.
 
 const redirect = vi.fn((to: string) => {
+  calls.push(`redirect:${to}`);
   throw new Error(`redirect:${to}`);
 });
 vi.mock("next/navigation", () => ({ redirect: (to: string) => redirect(to) }));
+// OPS-495: connection() marks the render as per request; a build must never prerender the gate.
+const calls: string[] = [];
+vi.mock("next/server", () => ({ connection: async () => { calls.push("connection"); } }));
 vi.mock("react", async (orig) => ({ ...(await orig<typeof import("react")>()), cache: <T,>(fn: T) => fn }));
 
 let sessionUser: { id: string; email: string | null } | null = null;
@@ -32,6 +36,7 @@ import { requireAdmin } from "@/lib/auth/require-admin";
 const saved = process.env.AUTH_PROVIDER;
 
 beforeEach(() => {
+  calls.length = 0;
   redirect.mockClear();
   signOut.mockClear();
   readers.service = 0;
@@ -69,5 +74,18 @@ describe.each([["supabase", "server"], ["better-auth", "service"]] as const)("re
     profile = { ...profile, password_set: false };
     await expect(requireAdmin()).rejects.toThrow("redirect:/onboarding");
     await expect(requireAdmin({ allowUnonboarded: true })).resolves.toMatchObject({ user: { id: "u1" } });
+  });
+});
+
+describe("requireAdmin at build time (OPS-495)", () => {
+  it("asks for a per-request render before any redirect, so a build cannot freeze one", async () => {
+    // A build has no AUTH_PROVIDER and, for staging, no Supabase keys.
+    delete process.env.AUTH_PROVIDER;
+    vi.resetModules();
+    vi.doMock("@/lib/supabase/server", () => ({ getServerSupabase: async () => client("server"), isSupabaseConfigured: () => false }));
+    const { requireAdmin: gate } = await import("@/lib/auth/require-admin");
+    await expect(gate()).rejects.toThrow("redirect:/login");
+    expect(calls).toEqual(["connection", "redirect:/login"]);
+    vi.doUnmock("@/lib/supabase/server");
   });
 });

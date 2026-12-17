@@ -1,5 +1,6 @@
 import { cache } from "react";
 import { redirect } from "next/navigation";
+import { connection } from "next/server";
 
 import { authProvider } from "@/lib/auth/provider";
 import { getSessionUser, signOut } from "@/lib/auth/session";
@@ -34,6 +35,11 @@ export const requireAdmin = cache(async function requireAdmin(opts?: {
   user: { id: string; email: string | null };
   profile: AdminProfile;
 }> {
+  // Render per request, never at build time. Without this, a build with no
+  // Supabase keys and no AUTH_PROVIDER (staging, MMG-17) prerenders the
+  // redirect below as a static 307 to /login, and every admin page loops
+  // /login <-> /admin even with a valid Better Auth session (OPS-495).
+  await connection();
   const betterAuth = authProvider() === "better-auth";
   if (!betterAuth && !isSupabaseConfigured()) {
     redirect("/login");
