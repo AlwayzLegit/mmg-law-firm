@@ -8,6 +8,13 @@ const mocks = vi.hoisted(() => ({
   vapid: vi.fn(),
   pushOn: vi.fn(),
   store: vi.fn(),
+  after: vi.fn(),
+  record: vi.fn(),
+}));
+// OPS-728: the route schedules its after-response draft; here the task is kept, then run by the test.
+vi.mock("@/lib/after-response", () => ({ runAfterResponse: mocks.after }));
+vi.mock("@/lib/leads/lead-events", () => ({
+  recordDraftEvent: mocks.record,
 }));
 vi.mock("@/lib/push/site", () => ({
   DESK_NAME: "Test Desk",
@@ -163,6 +170,84 @@ describe("POST /api/cron/lead-pointer-selftest", () => {
       expect(subject.leadId).toBe(siteRef);
       expect(subject.facts).toContain("rehearsal enquiry");
       expect(subject.facts).not.toMatch(/@|\d{3}-\d{4}/);
+    });
+
+    it("schedules exactly one after-response draft for a second made-up id, with no board row to move, and records its outcome (OPS-728)", async () => {
+      const createLead = vi.fn(async () => ({ ok: true, pageId: "page-7" }));
+      mocks.deps.mockReturnValue(deps(createLead));
+      mocks.rate.mockResolvedValue({ allowed: true });
+      const leadsBinding = { createLead: vi.fn(), updateLead: vi.fn() };
+      mocks.draftDeps.mockResolvedValue({
+        binding: { chat: vi.fn() },
+        bucket: { put: vi.fn() },
+        leads: { binding: leadsBinding },
+      });
+      mocks.draftWith.mockResolvedValue({ ok: true, chars: 321 });
+
+      const res = await POST(draftRequest());
+      // the answer is as it was, and the second draft has not run yet: it waits for the response
+      expect(await res.json()).toEqual({
+        ok: true,
+        pageId: "page-7",
+        chars: 321,
+      });
+      expect(mocks.after).toHaveBeenCalledTimes(1);
+      expect(mocks.after.mock.calls[0]![0]).toBe("reply-draft-selftest-after");
+      expect(mocks.draftWith).toHaveBeenCalledTimes(1);
+
+      const task = mocks.after.mock.calls[0]![1] as () => Promise<void>;
+      await task();
+      expect(mocks.draftWith).toHaveBeenCalledTimes(2);
+      const [afterDeps, afterSubject] = mocks.draftWith.mock.calls[1] as [
+        { leads: { binding: unknown }; binding: unknown },
+        { leadId: string; facts: string },
+      ];
+      const first = mocks.draftWith.mock.calls[0]![1] as { leadId: string };
+      expect(afterSubject.leadId).toMatch(/^selftest-after-[0-9a-f]{8}$/);
+      expect(afterSubject.leadId).not.toBe(first.leadId);
+      expect(afterSubject.facts).toBe(
+        (mocks.draftWith.mock.calls[0]![1] as { facts: string }).facts,
+      );
+      expect(afterDeps.leads.binding).toBeNull();
+      expect(afterDeps.binding).toBeDefined();
+      expect(mocks.record).toHaveBeenCalledWith(afterSubject.leadId, null);
+      // nothing went to the Leads board for it: only the one pointer of the request
+      expect(createLead).toHaveBeenCalledTimes(1);
+    });
+
+    it("records draft-failed with the reason word when the after-response draft fails, and the answer stays the same", async () => {
+      mocks.deps.mockReturnValue(
+        deps(vi.fn(async () => ({ ok: true, pageId: "page-7" }))),
+      );
+      mocks.rate.mockResolvedValue({ allowed: true });
+      mocks.draftDeps.mockResolvedValue({ leads: { binding: null } });
+      mocks.draftWith
+        .mockResolvedValueOnce({ ok: true, chars: 10 })
+        .mockResolvedValueOnce({ ok: false, reason: "no text: no end" });
+      const res = await POST(draftRequest());
+      expect(await res.json()).toEqual({
+        ok: true,
+        pageId: "page-7",
+        chars: 10,
+      });
+      await (mocks.after.mock.calls[0]![1] as () => Promise<void>)();
+      expect(mocks.record).toHaveBeenCalledWith(
+        expect.stringMatching(/^selftest-after-[0-9a-f]{8}$/),
+        "no text: no end",
+      );
+    });
+
+    it("schedules nothing for the pointer case or when the pointer is refused", async () => {
+      mocks.rate.mockResolvedValue({ allowed: true });
+      mocks.deps.mockReturnValue(
+        deps(vi.fn(async () => ({ ok: true, pageId: "page-9" }))),
+      );
+      await POST(plain());
+      mocks.deps.mockReturnValue(
+        deps(vi.fn(async () => ({ ok: false, reason: "bad" }))),
+      );
+      await POST(draftRequest());
+      expect(mocks.after).not.toHaveBeenCalled();
     });
 
     it("answers 502 with the reason when no draft was made, and drafts nothing when the pointer is refused", async () => {

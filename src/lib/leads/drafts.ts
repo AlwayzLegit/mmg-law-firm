@@ -30,6 +30,7 @@ import {
   draftViolation,
   type DraftFacts,
 } from "./draft-rules";
+import { recordDraftEvent } from "./lead-events";
 import {
   markDraftReadyWith,
   realDeps as realPointerDeps,
@@ -99,32 +100,72 @@ function within<T>(work: Promise<T>, ms: number): Promise<T> {
 }
 
 /**
- * The text lines of crew-ai's stream, joined. Since OPS-490 the stream starts with a meta line
- * ({"t":"meta","v":{"knowledge":...}}): it is skipped, only text lines are kept. Null when the
- * answer holds an error line, stopped before its end line, or is empty.
+ * Why a stream gave no text (OPS-728): a closed list of words, so the site can say which of four
+ * cases it was without logging anything the model wrote. "error line" is an error line from
+ * crew-ai; "error [word]" is the same line when it carries a short lower-case field why (ready for
+ * a later crew-ai change, nothing else is read from that line); "bad line" is a line that is not
+ * JSON; "no end" is a stream that stopped before its end line; "empty" is an end line with no text.
  */
-export async function readDraftStream(
+export type DraftStreamWhy =
+  | "bad line"
+  | "error line"
+  | `error ${string}`
+  | "no end"
+  | "empty";
+
+export type DraftStreamRead =
+  | { ok: true; text: string }
+  | { ok: false; why: DraftStreamWhy };
+
+const ERROR_WHY = /^[a-z0-9 ]{1,24}$/;
+
+/**
+ * The text lines of crew-ai's stream, joined, or the one reason there is none. Since OPS-490 the
+ * stream starts with a meta line ({"t":"meta","v":{"knowledge":...}}): it is skipped, only text
+ * lines are kept.
+ */
+export async function readDraftStreamDetail(
   stream: ReadableStream<Uint8Array>,
-): Promise<string | null> {
+): Promise<DraftStreamRead> {
   const text = await new Response(stream).text();
   let out = "";
   let ended = false;
   for (const raw of text.split("\n")) {
     const line = raw.trim();
     if (!line) continue;
-    let o: { t?: string; v?: unknown };
+    let o: { t?: string; v?: unknown; why?: unknown };
     try {
-      o = JSON.parse(line) as { t?: string; v?: unknown };
+      o = JSON.parse(line) as { t?: string; v?: unknown; why?: unknown };
     } catch {
-      return null;
+      return { ok: false, why: "bad line" };
     }
-    if (o.t === "error") return null;
-    if (o.t === "text" && typeof o.v === "string") out += o.v;
-    if (o.t === "end") ended = true;
+    if (o && o.t === "error") {
+      return {
+        ok: false,
+        why:
+          typeof o.why === "string" && ERROR_WHY.test(o.why)
+            ? `error ${o.why}`
+            : "error line",
+      };
+    }
+    if (o && o.t === "text" && typeof o.v === "string") out += o.v;
+    if (o && o.t === "end") ended = true;
   }
+  if (!ended) return { ok: false, why: "no end" };
   const body = out.trim();
-  if (!ended || body.length < 1) return null;
-  return body;
+  if (body.length < 1) return { ok: false, why: "empty" };
+  return { ok: true, text: body };
+}
+
+/**
+ * The text lines of crew-ai's stream, joined. Null when the answer holds an error line, stopped
+ * before its end line, or is empty. (The reason is readDraftStreamDetail's.)
+ */
+export async function readDraftStream(
+  stream: ReadableStream<Uint8Array>,
+): Promise<string | null> {
+  const read = await readDraftStreamDetail(stream);
+  return read.ok ? read.text : null;
 }
 
 /** Writes one open draft for a lead (also used by the staging selftest of OPS-496). */
@@ -177,8 +218,11 @@ export async function draftWith(
       (async () => {
         const res = await binding.chat(draftInput(subject.facts));
         if (!res.ok) return { reason: String(res.reason).slice(0, 20) };
-        const read = await readDraftStream(res.stream);
-        return read ? { text: read } : { reason: "no text" };
+        const read = await readDraftStreamDetail(res.stream);
+        // OPS-728: one word says which of the cases it was (the log said "no text" for all).
+        return read.ok
+          ? { text: read.text }
+          : { reason: `no text: ${read.why}` };
       })(),
       DRAFT_TIMEOUT_MS,
     );
@@ -192,7 +236,26 @@ export async function draftWith(
     await markDraftReadyWith(deps.leads, subject.leadId);
     return { ok: true, chars: text.length };
   } catch (err) {
+    // OPS-728: within() rejects with Error("timeout"); name it, else it reads "Error".
+    if (err instanceof Error && err.message === "timeout")
+      return fail("timeout");
     return fail(err instanceof Error ? err.name : "error");
+  }
+}
+
+/**
+ * Records how a draft ended as a small marker (OPS-728): draft-ok, or draft-failed with the reason
+ * word, so /api/health can count them and say why the newest failed. The marker holds an id, a time
+ * and the word only. Never throws.
+ */
+export async function recordDraftOutcome(
+  leadId: string,
+  result: DraftResult,
+): Promise<void> {
+  try {
+    await recordDraftEvent(leadId, result.ok ? null : result.reason);
+  } catch {
+    // recordLeadEvent never throws; this keeps the promise if it ever does
   }
 }
 
@@ -313,9 +376,16 @@ export async function draftForLead(
     if (await readStoredDraftWith(deps.bucket, leadId)) {
       return { ok: false, reason: "already drafted" };
     }
-    return await draftWith(deps, { leadId, facts: buildDraftFacts(fields) });
+    const result = await draftWith(deps, {
+      leadId,
+      facts: buildDraftFacts(fields),
+    });
+    await recordDraftOutcome(leadId, result);
+    return result;
   } catch (err) {
-    return fail(err instanceof Error ? err.name : "error");
+    const failed = fail(err instanceof Error ? err.name : "error");
+    await recordDraftOutcome(leadId, failed);
+    return failed;
   }
 }
 

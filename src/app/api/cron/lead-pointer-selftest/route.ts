@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 
+import { runAfterResponse } from "@/lib/after-response";
 import { buildDraftFacts } from "@/lib/leads/draft-rules";
 import {
   decideDraftWith,
@@ -9,6 +10,7 @@ import {
   draftKey,
   draftWith,
   realDraftDeps,
+  recordDraftOutcome,
   storeDraftWith,
 } from "@/lib/leads/drafts";
 import { buildLeadInput, realDeps } from "@/lib/leads/pointer";
@@ -35,6 +37,12 @@ export const dynamic = "force-dynamic";
  * to the staging bucket as lead-drafts/selftest-[8 hex].json, then that same row moved to Draft
  * ready. It answers { ok, pageId, chars } or { ok: false, reason }, so the deploy workflow can
  * print "reply draft selftest: ok page [id], [n] characters". It has its own cap of 3 an hour.
+ * Since OPS-728 it also schedules ONE more draft after the answer is sent, the way the real
+ * enquiry route does (runAfterResponse, so waitUntil): a second made-up id selftest-after-[8 hex],
+ * the same made-up facts, a LEADS binding of null (no board row moves), and its outcome recorded
+ * as a draft-ok or draft-failed marker. The answer body and the deploy line stay as they were; the
+ * outcome shows on /api/health (leads.drafts24h, leads.lastDraftFailure), so a run can tell
+ * whether the after-response path drafts without a visitor.
  *
  * With the body {"case":"draft-approval"} (OPS-496) it rehearses the approval of a reply draft: no
  * pointer and no database row, three made-up drafts written to the staging bucket as
@@ -124,16 +132,18 @@ export async function POST(request: Request) {
       return NextResponse.json({ ok: true, pageId: result.pageId });
 
     // The reply-draft case: the pointer above is the board row; the draft is for a made-up enquiry.
+    const facts = buildDraftFacts({
+      fullName: "Test Person",
+      practiceArea: "car-accidents",
+      city: "glendale",
+      description:
+        "This is a rehearsal enquiry written by the deploy check. Nobody is waiting for a reply.",
+    });
     const drafted = await draftWith(await realDraftDeps(), {
       leadId: id,
-      facts: buildDraftFacts({
-        fullName: "Test Person",
-        practiceArea: "car-accidents",
-        city: "glendale",
-        description:
-          "This is a rehearsal enquiry written by the deploy check. Nobody is waiting for a reply.",
-      }),
+      facts,
     });
+    afterResponseRehearsal(facts);
     if (!drafted.ok) {
       return NextResponse.json(
         { ok: false, reason: String(drafted.reason).slice(0, 60) },
@@ -151,6 +161,23 @@ export async function POST(request: Request) {
       { status: 502 },
     );
   }
+}
+
+/**
+ * OPS-728: the same draft again, but after the response, as the real enquiry route does it. It
+ * reads its dependencies inside the task (as draftForLead does), moves no board row (LEADS binding
+ * null) and records its outcome as a marker, so /api/health says whether this path drafts.
+ */
+function afterResponseRehearsal(facts: string): void {
+  const afterId = `selftest-after-${crypto.randomUUID().replace(/-/g, "").slice(0, 8)}`;
+  runAfterResponse("reply-draft-selftest-after", async () => {
+    const real = await realDraftDeps();
+    const result = await draftWith(
+      { ...real, leads: { binding: null } },
+      { leadId: afterId, facts },
+    );
+    await recordDraftOutcome(afterId, result);
+  });
 }
 
 /**
