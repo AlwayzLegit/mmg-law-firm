@@ -90,6 +90,24 @@ describe("DATA_PROVIDER", () => {
   });
 });
 
+describe("awaiting the d1 client (OPS-495)", () => {
+  it("is not a thenable, so await never builds the Supabase client", async () => {
+    vi.stubEnv("DATA_PROVIDER", "d1");
+    const build = vi.fn((): SupabaseClient => {
+      throw new Error("Your project's URL and Key are required to create a Supabase client!");
+    });
+    const got = withDataProvider(build, "session");
+    // What an async getServerSupabase() does when it returns the proxy.
+    const resolved = await (async () => got)();
+    expect(resolved).toBe(got);
+    expect(build).not.toHaveBeenCalled();
+    // A query still goes to D1 with no Supabase key.
+    const res = await resolved.from("counties").select("id");
+    expect(res.error?.message).toContain("needs the D1 binding DB");
+    expect(build).not.toHaveBeenCalled();
+  });
+});
+
 describe("who is asking (OPS-404)", () => {
   const SCHEMA_SQL = readFileSync(
     join(__dirname, "../../../migrations/d1/0001_schema.sql"),

@@ -129,6 +129,11 @@ export function withDataProvider<T extends SupabaseClient>(build: () => T, acces
         const d1 = d1For(access);
         return prop === "from" ? d1.from.bind(d1) : d1.rpc.bind(d1);
       }
+      // Not a promise. `await getServerSupabase()` (an async function returning
+      // this proxy) reads "then" to check; answering it from the Supabase client
+      // built that client, which throws where there is no Supabase key (staging,
+      // MMG-17), so every admin page that awaited the client failed (OPS-495).
+      if (prop === "then") return undefined;
       supabase ??= build();
       const value = (supabase as unknown as Record<string | symbol, unknown>)[prop];
       return typeof value === "function" ? (value as (...a: unknown[]) => unknown).bind(supabase) : value;
