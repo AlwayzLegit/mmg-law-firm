@@ -443,3 +443,24 @@
     background-image: var(--hero-mobile) !important;
   }
 }
+
+/* OPS-707: two legibility fixes for the generated pages, done here because a
+   regeneration overwrites the page files (tools/v3-design/README.md). Both
+   match the generated inline style text, in the server form and in the
+   client navigation form. hub-legibility.test.ts guards them.
+   1. A letter-spaced eyebrow that cannot wrap runs into the next grid column
+      when its column is narrow (the car hub's FAQ block at 1920px wide).
+      Let it wrap; a line that fits is not changed.
+   2. The car, truck and motorcycle hub heroes darken the photo on the left
+      only, which suits a desktop layout. On a phone the text spans the full
+      width, so its right part sat on bright sky (WCAG 1.4.3). Below 768px
+      one even veil of .75 keeps the gold text at 4.96:1 over white. */
+.v3-page p:is([style*="letter-spacing:.2"], [style*="letter-spacing: 0.2"]):is([style*="white-space:nowrap"], [style*="white-space: nowrap"]) {
+  white-space: normal !important;
+}
+
+@media (max-width: 767px) {
+  .v3-page :is([style*="linear-gradient(90deg,rgba(14,20,25,"], [style*="linear-gradient(90deg, rgba(14, 20, 25,"]) {
+    background: rgba(14, 20, 25, 0.75) !important;
+  }
+}
