@@ -17,10 +17,10 @@ test("alerts follow each target's own PUSH_ALERTS var", () => {
   assert.equal(alertsFor(config, "elsewhere"), "off");
 });
 
-test("the real wrangler.jsonc: staging on, production off until the go-live change", () => {
+test("the real wrangler.jsonc: alerts on for staging and, since the go-live change, production", () => {
   const config = parseJsonc(readFileSync(new URL("../../wrangler.jsonc", import.meta.url), "utf8"));
   assert.equal(alertsFor(config, "staging"), "on");
-  assert.equal(alertsFor(config, "production"), "off");
+  assert.equal(alertsFor(config, "production"), "on");
 });
 
 test("a made pair is a 65-byte point and a 32-byte scalar that sign and verify together", async () => {

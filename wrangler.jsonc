@@ -80,7 +80,11 @@
     "STORAGE_PROVIDER": "r2",
     "MAX_REVALIDATE_CONCURRENCY": "2",
     "NEXT_CACHE_DO_QUEUE_MAX_REVALIDATION": "2",
-    "NEXT_CACHE_DO_QUEUE_MAX_RETRIES": "2"
+    "NEXT_CACHE_DO_QUEUE_MAX_RETRIES": "2",
+    // OPS-495: the desk's phone alerts, live on the owner's yes (Dec 18). "on" sends an alert to
+    // each admin phone that turned alerts on in Settings; the deploy makes production's VAPID key
+    // pair the first time (scripts/deploy/vapid-keys.mjs). Way back: remove this line and deploy.
+    "PUSH_ALERTS": "on"
   },
   // No routes: the public hostnames belong to the front Worker
   // (wrangler.front.jsonc), which calls this one through a service binding.
@@ -158,7 +162,7 @@
         "LEADS_REHEARSAL": "1",
         // OPS-495: the desk's phone alerts. "on" sends an alert to each admin phone that turned
         // alerts on in Settings; the deploy makes this Worker's VAPID key pair the first time it is
-        // on (scripts/deploy/vapid-keys.mjs). Production has no such line until the go-live change.
+        // on (scripts/deploy/vapid-keys.mjs). Production has it on too since the go-live change.
         "PUSH_ALERTS": "on"
       },
       "observability": { "enabled": true }
