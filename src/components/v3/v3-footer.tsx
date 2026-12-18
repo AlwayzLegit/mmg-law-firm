@@ -78,7 +78,7 @@ export async function V3Footer() {
           <div className="v3f-langs">
             {FIRM.languages.join(" / ")}
             {localePagesLive() ? (
-              <div className="v3f-langs-links">
+              <div className="v3f-langs-links v3f-langs-row">
                 {ROUTED_LOCALES.map((l) => (
                   <Link key={l} href={localePath(l, "/")} hrefLang={l} lang={l}>
                     {LOCALE_NAMES[l].native}
