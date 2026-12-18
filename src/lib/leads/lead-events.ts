@@ -5,10 +5,14 @@
  *   not-stored      an enquiry or text the database refused (the visitor still got an answer,
  *                   the front Worker holds the enquiry, OPS-398)
  *   pointer-failed  a stored enquiry whose pointer to the Leads board was refused or not sent
+ *   draft-ok        a reply draft was made and stored for an enquiry (OPS-728)
+ *   draft-failed    a reply draft was asked for and not made; the marker also holds one reason
+ *                   word from a closed set (OPS-728), so a run can read why from /api/health
  *
  * Each event is one small object in the private R2 bucket the app Worker already binds
  * (NEXT_INC_CACHE_R2_BUCKET), under lead-events/[kind]/[YYYY-MM-DD UTC]/[id].json. The object
- * holds only the kind, the lead id and a time: no name, phone, email or text. R2 answers when
+ * holds only the kind, the lead id and a time (and, for draft-failed, the reason word): no name,
+ * phone, email or text a visitor typed or a model wrote. R2 answers when
  * Supabase does not, and needs no migration and no key.
  *
  * Standard: a transactional outbox counts what it could not deliver; data minimisation, the
@@ -17,7 +21,12 @@
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 
 export const EVENT_PREFIX = "lead-events/";
-export const EVENT_KINDS = ["not-stored", "pointer-failed"] as const;
+export const EVENT_KINDS = [
+  "not-stored",
+  "pointer-failed",
+  "draft-ok",
+  "draft-failed",
+] as const;
 export type LeadEventKind = (typeof EVENT_KINDS)[number];
 
 export const WRITE_TIMEOUT_MS = 2_000;
@@ -44,6 +53,18 @@ export type EventBucket = {
 
 const day = (d: Date) => d.toISOString().slice(0, 10);
 
+const REASON = /^[a-z0-9 :]{1,40}$/;
+
+/**
+ * The reason word of a draft-failed marker (OPS-728): cut to 40 characters and kept only when it is
+ * lower-case letters, digits, spaces and colons, else "other". The words come from the site's own
+ * code (drafts.ts), never from visitor text, but the check keeps it so whatever the code does later.
+ */
+export function cleanReason(reason: unknown): string {
+  const cut = typeof reason === "string" ? reason.slice(0, 40) : "";
+  return REASON.test(cut) ? cut : "other";
+}
+
 export function eventKey(kind: LeadEventKind, id: string, now: Date): string {
   return `${EVENT_PREFIX}${kind}/${day(now)}/${id}.json`;
 }
@@ -56,12 +77,16 @@ function within<T>(work: Promise<T>, ms: number): Promise<T> {
   return Promise.race([work, timeout]).finally(() => clearTimeout(timer));
 }
 
-/** Writes one marker. Returns false when it could not (no bucket, a bad id, an error, a timeout). */
+/**
+ * Writes one marker. Returns false when it could not (no bucket, a bad id, an error, a timeout).
+ * `reason` is written for draft-failed only (OPS-728), after cleanReason.
+ */
 export async function recordLeadEventWith(
   bucket: EventBucket | null,
   kind: LeadEventKind,
   id: string,
   now: Date = new Date(),
+  reason?: string,
 ): Promise<boolean> {
   try {
     if (!bucket || !ID.test(id) || !EVENT_KINDS.includes(kind)) return false;
@@ -69,7 +94,12 @@ export async function recordLeadEventWith(
       Promise.resolve(
         bucket.put(
           eventKey(kind, id, now),
-          JSON.stringify({ kind, id, at: now.toISOString() }),
+          JSON.stringify({
+            kind,
+            id,
+            at: now.toISOString(),
+            ...(kind === "draft-failed" ? { reason: cleanReason(reason) } : {}),
+          }),
           {
             httpMetadata: { contentType: "application/json" },
           },
@@ -118,6 +148,67 @@ export async function countLeadEvents24hWith(
     return await within(count(), COUNT_TIMEOUT_MS);
   } catch {
     console.warn(`[leads] events not counted: ${kind}`);
+    return null;
+  }
+}
+
+export type NewestLeadEvent = {
+  id: string;
+  at: string;
+  /** The reason word of a draft-failed marker; null for any other kind. */
+  reason: string | null;
+};
+
+/**
+ * The newest marker of one kind in today's and yesterday's prefix (UTC), read back, or null when
+ * there is none or it cannot be read (no bucket, an error, no answer in 3 seconds). Never throws.
+ */
+export async function readNewestLeadEventWith(
+  bucket: EventBucket | null,
+  kind: LeadEventKind,
+  now: Date = new Date(),
+): Promise<NewestLeadEvent | null> {
+  if (!bucket) return null;
+  const read = async (): Promise<NewestLeadEvent | null> => {
+    let newest: { key: string; at: number } | null = null;
+    for (const d of [now, new Date(now.getTime() - 24 * 3_600_000)]) {
+      let cursor: string | undefined;
+      for (let page = 0; page < MAX_PAGES; page++) {
+        const res = await bucket.list({
+          prefix: `${EVENT_PREFIX}${kind}/${day(d)}/`,
+          limit: LIST_PAGE,
+          cursor,
+        });
+        for (const o of res.objects) {
+          const at = new Date(o.uploaded).getTime();
+          if (Number.isFinite(at) && (!newest || at > newest.at))
+            newest = { key: o.key, at };
+        }
+        if (!res.truncated || !res.cursor) break;
+        cursor = res.cursor;
+      }
+    }
+    if (!newest) return null;
+    const obj = await bucket.get(newest.key);
+    if (!obj) return null;
+    const m = JSON.parse(await obj.text()) as {
+      id?: unknown;
+      at?: unknown;
+      reason?: unknown;
+    };
+    const at = typeof m.at === "string" ? new Date(m.at) : null;
+    if (typeof m.id !== "string" || !ID.test(m.id)) return null;
+    if (!at || !Number.isFinite(at.getTime())) return null;
+    return {
+      id: m.id,
+      at: at.toISOString(),
+      reason: kind === "draft-failed" ? cleanReason(m.reason) : null,
+    };
+  };
+  try {
+    return await within(read(), COUNT_TIMEOUT_MS);
+  } catch {
+    console.warn(`[leads] newest event not read: ${kind}`);
     return null;
   }
 }
@@ -182,10 +273,34 @@ export function recordLeadEvent(
   return recordLeadEventWith(eventBucket(), kind, id);
 }
 
+/**
+ * Records how a reply draft ended (OPS-728): draft-ok when `reason` is null, else draft-failed with
+ * that reason word. A separate function from recordLeadEvent, which stays the two failure kinds of
+ * OPS-372 (not-stored, pointer-failed) with two arguments.
+ */
+export function recordDraftEvent(
+  id: string,
+  reason: string | null,
+): Promise<boolean> {
+  return recordLeadEventWith(
+    eventBucket(),
+    reason === null ? "draft-ok" : "draft-failed",
+    id,
+    new Date(),
+    reason ?? undefined,
+  );
+}
+
 export function countLeadEvents24h(
   kind: LeadEventKind,
 ): Promise<number | null> {
   return countLeadEvents24hWith(eventBucket(), kind);
+}
+
+export function readNewestLeadEvent(
+  kind: LeadEventKind,
+): Promise<NewestLeadEvent | null> {
+  return readNewestLeadEventWith(eventBucket(), kind);
 }
 
 export function recordLastStored(): Promise<boolean> {

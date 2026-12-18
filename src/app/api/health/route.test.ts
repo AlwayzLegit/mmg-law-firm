@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   limit: vi.fn(),
   countEvents: vi.fn(),
   lastStored: vi.fn(),
+  newestEvent: vi.fn(),
   heldBucket: vi.fn(),
 }));
 vi.mock("@/lib/leads/held-bucket", () => ({ getHeldBucket: mocks.heldBucket }));
@@ -25,6 +26,7 @@ vi.mock("@/lib/supabase/server", () => ({
 vi.mock("@/lib/leads/lead-events", () => ({
   countLeadEvents24h: mocks.countEvents,
   readLastStoredAt: mocks.lastStored,
+  readNewestLeadEvent: mocks.newestEvent,
 }));
 vi.mock("@/lib/env", () => ({
   env: {
@@ -74,8 +76,19 @@ describe("GET /api/health", () => {
       error: null,
     });
     mocks.countEvents.mockImplementation(async (kind: string) =>
-      kind === "not-stored" ? 2 : 1,
+      kind === "not-stored"
+        ? 2
+        : kind === "draft-ok"
+          ? 5
+          : kind === "draft-failed"
+            ? 3
+            : 1,
     );
+    mocks.newestEvent.mockResolvedValue({
+      id: "lead-9",
+      at: "2026-11-29T13:00:00.000Z",
+      reason: "no text: no end",
+    });
     mocks.lastStored.mockResolvedValue("2026-11-29T14:00:00.000Z");
     mocks.rpc.mockReturnValue({ abortSignal: mocks.rpcAbortSignal });
     mocks.rpcAbortSignal.mockResolvedValue({
@@ -120,19 +133,61 @@ describe("GET /api/health", () => {
     }
   });
 
-  it("carries the leads block: last stored time and two counts, counts only", async () => {
+  it("carries the leads block: last stored time, two counts, the draft counts and the newest draft failure (OPS-728), counts and words only", async () => {
     const body = await (await GET()).json();
     expect(body.leads).toEqual({
       lastStoredAt: "2026-11-29T14:00:00.000Z",
       failedStores24h: 2,
       failedPointers24h: 1,
+      drafts24h: { ok: 5, failed: 3 },
+      lastDraftFailure: {
+        reason: "no text: no end",
+        at: "2026-11-29T13:00:00.000Z",
+        rehearsal: false,
+      },
     });
     expect(mocks.countEvents).toHaveBeenCalledWith("not-stored");
     expect(mocks.countEvents).toHaveBeenCalledWith("pointer-failed");
+    expect(mocks.countEvents).toHaveBeenCalledWith("draft-ok");
+    expect(mocks.countEvents).toHaveBeenCalledWith("draft-failed");
+    expect(mocks.newestEvent).toHaveBeenCalledWith("draft-failed");
+    // the lead id of the marker never reaches the page
+    expect(JSON.stringify(body)).not.toContain("lead-9");
+  });
+
+  it("marks the failure as the rehearsal when the marker is of a selftest id", async () => {
+    mocks.newestEvent.mockResolvedValue({
+      id: "selftest-after-ab12cd34",
+      at: "2026-11-29T13:00:00.000Z",
+      reason: "timeout",
+    });
+    const body = await (await GET()).json();
+    expect(body.leads.lastDraftFailure).toEqual({
+      reason: "timeout",
+      at: "2026-11-29T13:00:00.000Z",
+      rehearsal: true,
+    });
+    expect(JSON.stringify(body)).not.toContain("selftest-after");
+  });
+
+  it("shows drafts24h as zeros and no failure when no draft was tried, and null when the draft counts cannot be read", async () => {
+    mocks.countEvents.mockImplementation(async (kind: string) =>
+      kind.startsWith("draft") ? 0 : 1,
+    );
+    mocks.newestEvent.mockResolvedValue(null);
+    let body = await (await GET()).json();
+    expect(body.leads.drafts24h).toEqual({ ok: 0, failed: 0 });
+    expect(body.leads.lastDraftFailure).toBeNull();
+    mocks.countEvents.mockImplementation(async (kind: string) =>
+      kind === "draft-failed" ? null : 1,
+    );
+    body = await (await GET()).json();
+    expect(body.leads.drafts24h).toBeNull();
   });
 
   it("gives null leads counts, and stays 200 healthy, when the bucket cannot be read", async () => {
     mocks.countEvents.mockResolvedValue(null);
+    mocks.newestEvent.mockResolvedValue(null);
     mocks.lastStored.mockResolvedValue(null);
     const res = await GET();
     const body = await res.json();
@@ -142,6 +197,8 @@ describe("GET /api/health", () => {
       lastStoredAt: null,
       failedStores24h: null,
       failedPointers24h: null,
+      drafts24h: null,
+      lastDraftFailure: null,
     });
   });
 

@@ -10,7 +10,9 @@ import {
   retireDraftWith,
   openDraftWith,
   readDraftStream,
+  readDraftStreamDetail,
   readStoredDraftWith,
+  recordDraftOutcome,
   type DraftBucket,
   type DraftDeps,
 } from "./drafts";
@@ -69,6 +71,61 @@ describe("readDraftStream", () => {
     ).toBeNull();
     expect(await readDraftStream(stream([{ t: "text", v: "x" }]))).toBeNull();
     expect(await readDraftStream(stream([{ t: "end" }]))).toBeNull();
+  });
+});
+
+describe("readDraftStreamDetail (OPS-728)", () => {
+  const raw = (text: string) =>
+    new Response(text).body as ReadableStream<Uint8Array>;
+
+  it("gives the text when the stream is whole", async () => {
+    expect(await readDraftStreamDetail(stream(good()))).toEqual({
+      ok: true,
+      text: GOOD,
+    });
+  });
+
+  it("says bad line for a line that is not JSON", async () => {
+    expect(
+      await readDraftStreamDetail(raw('{"t":"text","v":"x"}\nnot json\n')),
+    ).toEqual({ ok: false, why: "bad line" });
+  });
+
+  it("says error line for an error line, and error [word] when it carries a short why", async () => {
+    expect(
+      await readDraftStreamDetail(
+        stream([{ t: "text", v: "x" }, { t: "error" }]),
+      ),
+    ).toEqual({ ok: false, why: "error line" });
+    expect(
+      await readDraftStreamDetail(stream([{ t: "error", why: "overloaded" }])),
+    ).toEqual({ ok: false, why: "error overloaded" });
+  });
+
+  it("reads nothing else from an error line: a long or odd why is ignored", async () => {
+    for (const why of ["x".repeat(25), "Has Capitals", "a:b", 7, null]) {
+      expect(
+        await readDraftStreamDetail(stream([{ t: "error", why }])),
+      ).toEqual({ ok: false, why: "error line" });
+    }
+    // the text and v of an error line never come back
+    const r = await readDraftStreamDetail(
+      stream([{ t: "error", v: "secret words Ana Lopez" }]),
+    );
+    expect(JSON.stringify(r)).not.toContain("Ana");
+  });
+
+  it("says no end for a stream that stopped before its end line", async () => {
+    expect(
+      await readDraftStreamDetail(stream([{ t: "text", v: "x" }])),
+    ).toEqual({ ok: false, why: "no end" });
+  });
+
+  it("says empty for an end line with no text", async () => {
+    expect(await readDraftStreamDetail(stream([{ t: "end" }]))).toEqual({
+      ok: false,
+      why: "empty",
+    });
   });
 });
 
@@ -136,13 +193,52 @@ describe("draftWith", () => {
       },
     });
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    // OPS-728: the reason now says which case it was (it was the one word "no text").
     expect(await draftWith(d, { leadId: LEAD, facts: "f" })).toEqual({
       ok: false,
-      reason: "no text",
+      reason: "no text: error line",
     });
     expect(bucket.put).not.toHaveBeenCalled();
     expect(updateLead).not.toHaveBeenCalled();
     warn.mockRestore();
+  });
+
+  it("logs no text: no end for a stream with text and no end line (OPS-728)", async () => {
+    const { d, bucket } = deps({
+      binding: {
+        chat: async () => ({
+          ok: true as const,
+          stream: stream([
+            { t: "meta", v: {} },
+            { t: "text", v: GOOD },
+          ]),
+        }),
+      },
+    });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    expect(await draftWith(d, { leadId: LEAD, facts: "f" })).toEqual({
+      ok: false,
+      reason: "no text: no end",
+    });
+    expect(warn).toHaveBeenCalledWith("[drafts] no draft: no text: no end");
+    expect(bucket.put).not.toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
+  it("names a timeout of the model call as timeout, not Error (OPS-728)", async () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const { d } = deps({
+        binding: { chat: () => new Promise(() => {}) },
+      });
+      const p = draftWith(d, { leadId: LEAD, facts: "f" });
+      await vi.advanceTimersByTimeAsync(20_100);
+      expect(await p).toEqual({ ok: false, reason: "timeout" });
+    } finally {
+      vi.useRealTimers();
+      warn.mockRestore();
+    }
   });
 
   it("stores no draft that breaks a rule (a dollar figure) and says only the rule word", async () => {
@@ -281,5 +377,17 @@ describe("deleting a draft", () => {
     expect(await deleteDraftWith(withDelete, LEAD)).toBe(true);
     expect(withDelete.delete).toHaveBeenCalledWith(draftKey(LEAD));
     expect(await readStoredDraftWith(withDelete, LEAD)).toBeNull();
+  });
+});
+
+describe("recordDraftOutcome (OPS-728)", () => {
+  it("never throws, outside a request, for a made draft and a failed one", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    await expect(
+      recordDraftOutcome(LEAD, { ok: true, chars: 10 }),
+    ).resolves.toBeUndefined();
+    await expect(
+      recordDraftOutcome(LEAD, { ok: false, reason: "budget" }),
+    ).resolves.toBeUndefined();
   });
 });

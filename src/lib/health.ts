@@ -1,7 +1,11 @@
 import { env } from "@/lib/env";
 import { envName } from "@/lib/cloudflare/error-count";
 import { dataProvider, type DataProvider } from "@/lib/db/provider";
-import { countLeadEvents24h, readLastStoredAt } from "@/lib/leads/lead-events";
+import {
+  countLeadEvents24h,
+  readLastStoredAt,
+  readNewestLeadEvent,
+} from "@/lib/leads/lead-events";
 import { isDataConfigured } from "@/lib/db/configured";
 import { getStaticSupabase } from "@/lib/supabase/server";
 
@@ -44,6 +48,12 @@ import { getStaticSupabase } from "@/lib/supabase/server";
  * the same bucket (the leads table is admin-only and this route never uses the
  * service role). Counts and one time only. They never change ok, status,
  * failing or the 503, which keep meaning that the database does not answer.
+ *
+ * Reply drafts (OPS-728): the leads block also holds drafts24h, the reply drafts made (ok) and not made
+ * (failed) in the last 24 hours, and lastDraftFailure, the newest failure as one reason word from the
+ * site's own fixed list (drafts.ts, such as "no text: no end" or "budget"), its time, and whether it
+ * was the staging rehearsal (an id that starts selftest-). Same markers, same rules: counts, a time
+ * and one word, null when not read, and never a change to ok, status, failing or the 503.
  *
  * What it never returns: error text, row data, keys, project names, a path.
  * The body holds exactly the keys of PublicHealth (db since OPS-467), plus databaseFailure
@@ -128,6 +138,14 @@ export interface LeadHealth {
   failedStores24h: number | null;
   /** Pointers to the Leads board that were refused or not sent in the last 24 hours; null when not counted. */
   failedPointers24h: number | null;
+  /** Reply drafts made and not made in the last 24 hours (OPS-728); null when either is not counted. */
+  drafts24h: { ok: number; failed: number } | null;
+  /** The newest reply draft failure: one reason word, its time, and whether it was the rehearsal; null when none or not read. */
+  lastDraftFailure: {
+    reason: string;
+    at: string;
+    rehearsal: boolean;
+  } | null;
 }
 
 export interface ErrorCounts {
@@ -198,12 +216,37 @@ export async function checkDatabase(
 }
 
 export async function readLeadHealth(): Promise<LeadHealth> {
-  const [lastStoredAt, failedStores24h, failedPointers24h] = await Promise.all([
+  const [
+    lastStoredAt,
+    failedStores24h,
+    failedPointers24h,
+    draftsOk,
+    draftsFailed,
+    newestFailure,
+  ] = await Promise.all([
     readLastStoredAt(),
     countLeadEvents24h("not-stored"),
     countLeadEvents24h("pointer-failed"),
+    countLeadEvents24h("draft-ok"),
+    countLeadEvents24h("draft-failed"),
+    readNewestLeadEvent("draft-failed"),
   ]);
-  return { lastStoredAt, failedStores24h, failedPointers24h };
+  return {
+    lastStoredAt,
+    failedStores24h,
+    failedPointers24h,
+    drafts24h:
+      draftsOk === null || draftsFailed === null
+        ? null
+        : { ok: draftsOk, failed: draftsFailed },
+    lastDraftFailure: newestFailure
+      ? {
+          reason: newestFailure.reason ?? "other",
+          at: newestFailure.at,
+          rehearsal: newestFailure.id.startsWith("selftest-"),
+        }
+      : null,
+  };
 }
 
 export async function publicHealth(
