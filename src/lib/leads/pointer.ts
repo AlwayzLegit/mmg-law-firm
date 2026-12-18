@@ -12,11 +12,16 @@
  *
  * Follows JetNine's src/lib/leads/pointer.ts (OPS-373). Counts are R2 markers here, because MMG
  * Law has no D1 in production yet and its database fails part of the day (OPS-345).
+ *
+ * OPS-661: a pointer may carry one more key, `channel` ("Google Ads"), left out when the enquiry was
+ * not from an ad. The receiver must allow it first (OPS-671, AlwayzLegit-Crew intake/src/validate.ts),
+ * and the Leads board needs its Channel select (OPS-672), or crew-intake refuses the pointer.
  */
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 
 import { siteUrl } from "@/lib/seo/canonical";
 
+import type { LeadChannelWord } from "./channel";
 import { recordLeadEvent, type LeadEventKind } from "./lead-events";
 import { SLA_TARGET_MINUTES } from "./sla";
 
@@ -40,6 +45,8 @@ export type PointerArgs = {
   /** Path of the admin page, no query: "/admin/leads/<id>" or "/admin/leads". */
   adminPath: string;
   status?: "New" | "Not stored";
+  /** OPS-661: "Google Ads" when the enquiry came from an ad click. Absent otherwise. */
+  channel?: LeadChannelWord;
 };
 
 export type PointerDeps = {
@@ -75,6 +82,8 @@ export function buildLeadInput(
     score: null,
     status: args.status ?? "New",
     rehearsal: deps.rehearsal,
+    // Left out, never sent as null, so a pointer from a non-ad enquiry is unchanged.
+    ...(args.channel ? { channel: args.channel } : {}),
   };
 }
 

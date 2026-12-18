@@ -231,6 +231,17 @@ describe("lead persistence acknowledgement (all transports mocked)", () => {
     expect(mocks.recordLastStored).toHaveBeenCalledTimes(1);
     expect(mocks.recordEvent).not.toHaveBeenCalled();
   });
+  it("sends channel Google Ads when the lead has a click id, and no channel key otherwise (OPS-661)", async () => {
+    await POST(request({ ...fixture, gclid: "test123" }));
+    expect(mocks.sendPointer.mock.calls[0][0].channel).toBe("Google Ads");
+    expect(JSON.stringify(mocks.sendPointer.mock.calls[0][0])).not.toContain(
+      "test123",
+    );
+    mocks.sendPointer.mockClear();
+    await POST(request());
+    expect(mocks.sendPointer).toHaveBeenCalledTimes(1);
+    expect(mocks.sendPointer.mock.calls[0][0].channel).toBeUndefined();
+  });
   it("sends no pointer for spam, and counts a refused store as not stored", async () => {
     await POST(request({ ...fixture, company: "honeypot" }));
     expect(mocks.sendPointer).not.toHaveBeenCalled();
