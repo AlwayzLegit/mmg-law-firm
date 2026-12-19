@@ -254,6 +254,7 @@
 
 /* ------------------------------------------------------------------------
    Brand tokens for every public page (v3: charcoal, gold, ivory, serif).
+   The shadcn and scale values below read the brand kit in tokens.css (OPS-693).
    Pages still on the shared shadcn components (blog, locations, remaining
    practice areas, legal) pick these up through the design tokens; the
    admin app keeps the original palette because it sits outside .theme-v3.
@@ -268,41 +269,41 @@
   /* Squared-off corners and a brick red that sits with the gold palette;
      the shadcn radius scale (rounded-lg … rounded-4xl) derives from these. */
   --radius: 2px;
-  --destructive: #a12a1d;
+  --destructive: var(--mmg-error);
 
-  --background: #f8f4ed;
-  --foreground: #131a20;
-  --card: #fffdf8;
-  --card-foreground: #131a20;
-  --popover: #fffdf8;
-  --popover-foreground: #131a20;
-  --primary: #8a5a1c;
-  --primary-foreground: #fff8e8;
-  --secondary: #f4ecdb;
-  --secondary-foreground: #131a20;
-  --muted: #f2eadb;
-  --muted-foreground: #4a5157;
-  --accent: #f1e6cf;
-  --accent-foreground: #131a20;
-  --border: #e3d6bb;
-  --input: #e3d3b2;
-  --ring: #987022;
+  --background: var(--mmg-ivory);
+  --foreground: var(--mmg-ink);
+  --card: var(--mmg-card);
+  --card-foreground: var(--mmg-ink);
+  --popover: var(--mmg-card);
+  --popover-foreground: var(--mmg-ink);
+  --primary: var(--mmg-bronze);
+  --primary-foreground: var(--mmg-card);
+  --secondary: var(--mmg-sand);
+  --secondary-foreground: var(--mmg-ink);
+  --muted: var(--mmg-sand);
+  --muted-foreground: var(--mmg-muted);
+  --accent: var(--mmg-sand);
+  --accent-foreground: var(--mmg-ink);
+  --border: var(--mmg-line);
+  --input: var(--mmg-field-border);
+  --ring: var(--mmg-bronze);
 
   --color-brand-50: #fbf8f1;
   --color-brand-100: #f4ecdb;
   --color-brand-200: #e9d9b8;
   --color-brand-300: #d5b174;
   --color-brand-400: #b98b35;
-  --color-brand-500: #8a5a1c;
-  --color-brand-600: #6f4512;
-  --color-brand-700: #1b2228;
-  --color-brand-800: #12202a;
-  --color-brand-900: #12171b;
+  --color-brand-500: var(--mmg-bronze);
+  --color-brand-600: var(--mmg-bronze-hover);
+  --color-brand-700: var(--mmg-ink);
+  --color-brand-800: var(--mmg-ink);
+  --color-brand-900: var(--mmg-ink);
   --color-gold-50: #fbf8f1;
-  --color-gold-300: #e8c384;
-  --color-gold-500: #c9a35a;
-  --color-gold-600: #a8813f;
-  --color-gold-700: #987022;
+  --color-gold-300: var(--mmg-gold);
+  --color-gold-500: var(--mmg-bronze);
+  --color-gold-600: var(--mmg-bronze);
+  --color-gold-700: var(--mmg-bronze);
 
   background: var(--background);
   color: var(--foreground);

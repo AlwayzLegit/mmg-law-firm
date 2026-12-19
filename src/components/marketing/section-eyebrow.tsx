@@ -26,11 +26,18 @@ export function SectionEyebrow({ children, className, inverted }: Props) {
           className={cn(
             "block h-[2px] w-8 rounded-full",
             inverted
-              ? "bg-gradient-to-r from-transparent to-[var(--color-gold-500)]"
+              ? "bg-gradient-to-r from-transparent to-[var(--mmg-gold)]"
               : "bg-gradient-to-r from-transparent to-[var(--color-gold-500)]",
           )}
         />
-        <span className="block h-1.5 w-1.5 rounded-full bg-[var(--color-gold-500)] shadow-[0_0_0_3px_color-mix(in_oklab,var(--color-gold-500)_18%,transparent)]" />
+        <span
+          className={cn(
+            "block h-1.5 w-1.5 rounded-full",
+            inverted
+              ? "bg-[var(--mmg-gold)] shadow-[0_0_0_3px_color-mix(in_oklab,var(--mmg-gold)_18%,transparent)]"
+              : "bg-[var(--color-gold-500)] shadow-[0_0_0_3px_color-mix(in_oklab,var(--color-gold-500)_18%,transparent)]",
+          )}
+        />
       </span>
       {children}
     </p>

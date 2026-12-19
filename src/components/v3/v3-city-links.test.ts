@@ -22,7 +22,14 @@ describe("city directory accessibility", () => {
     expect(markup).toContain('color:var(--color-brand-500)">SERVING CALIFORNIA</p>');
     expect(markup).toContain("background:#fbf8f1");
     const css = readFileSync("src/components/v3/v3.css", "utf8");
-    const color = css.match(/--color-brand-500:\s*(#[\da-f]{6})/i)?.[1];
+    // OPS-693: --color-brand-500 now reads the brand kit's bronze, so resolve
+    // it through tokens.css and keep the same value and contrast assertions.
+    const kit = css.match(/--color-brand-500:\s*var\((--mmg-[\w-]+)\)/)?.[1];
+    expect(kit).toBe("--mmg-bronze");
+    const tokens = readFileSync("src/components/v3/tokens.css", "utf8");
+    const color = tokens.match(
+      new RegExp(`${kit}:\\s*(#[\\da-f]{6})`, "i"),
+    )?.[1];
     expect(color).toBe("#8a5a1c");
     expect((luminance("#fbf8f1") + 0.05) / (luminance(color!) + 0.05)).toBeGreaterThanOrEqual(4.5);
   });
