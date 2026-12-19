@@ -19,25 +19,17 @@ export function CtaBand({
   return (
     <section
       className={cn(
-        "relative isolate overflow-hidden border-y border-border bg-[var(--color-brand-700)]",
+        "relative isolate overflow-hidden border-y border-border bg-[var(--mmg-ink)]",
         className,
       )}
     >
       <div
         aria-hidden
-        className="absolute inset-0 -z-10"
-        style={{
-          background:
-            "linear-gradient(120deg, var(--color-brand-700) 0%, var(--color-brand-500) 55%, var(--color-brand-700) 100%)",
-        }}
+        className="absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-[var(--mmg-gold)] to-transparent"
       />
       <div
         aria-hidden
-        className="absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-[var(--color-gold-500)] to-transparent"
-      />
-      <div
-        aria-hidden
-        className="absolute inset-x-0 bottom-0 h-px bg-gradient-to-r from-transparent via-[var(--color-gold-500)] to-transparent"
+        className="absolute inset-x-0 bottom-0 h-px bg-gradient-to-r from-transparent via-[var(--mmg-gold)] to-transparent"
       />
       <div
         aria-hidden
@@ -51,7 +43,7 @@ export function CtaBand({
 
       <div className="container-page flex flex-col items-start justify-between gap-8 py-20 md:flex-row md:items-center md:py-28">
         <div className="max-w-2xl text-primary-foreground">
-          <p className="text-xs font-semibold uppercase tracking-[0.22em] text-[var(--color-gold-300)]">
+          <p className="text-xs font-semibold uppercase tracking-[0.22em] text-[var(--mmg-gold)]">
             Free consultation
           </p>
           <h2 className="mt-3 font-display text-3xl font-medium tracking-tight md:text-4xl">
@@ -64,7 +56,7 @@ export function CtaBand({
             href="/contact"
             className={cn(
               buttonVariants({ variant: "secondary", size: "marketing" }),
-              "group/cta bg-primary-foreground text-primary hover:bg-primary-foreground/90",
+              "group/cta bg-[var(--mmg-gold)] text-[var(--mmg-ink)] hover:bg-[var(--mmg-ivory-on-ink)] focus-visible:ring-[var(--mmg-gold)]",
             )}
           >
             <span>Request consultation</span>
@@ -77,7 +69,7 @@ export function CtaBand({
             href={`tel:${FIRM.phoneTel}`}
             className={cn(
               buttonVariants({ variant: "outline", size: "marketing" }),
-              "border-primary-foreground/30 bg-transparent text-primary-foreground hover:border-primary-foreground/60 hover:bg-primary-foreground/10 hover:text-primary-foreground",
+              "border-[var(--mmg-gold)] bg-transparent text-[var(--mmg-gold)] hover:bg-[var(--mmg-gold)] hover:text-[var(--mmg-ink)] focus-visible:ring-[var(--mmg-gold)]",
             )}
           >
             <Phone className="h-4 w-4" aria-hidden />
