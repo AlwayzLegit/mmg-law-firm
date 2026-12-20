@@ -10,6 +10,7 @@ import {
   FORM_MARKERS,
   HELD_QUIET_UNTIL,
   MAX_ERRORS_3H,
+  PATH_TEST_EXPECTED_BY,
   PATH_TEST_MAX_AGE_MS,
   PATH_TEST_QUIET_MS,
   PRODUCTION_URL,
@@ -459,10 +460,27 @@ test("path test: an ok result prints one line after the held line", async () => 
   assert.equal(r.lines.at(-1), "health: OK");
 });
 
-test("path test: no field and no result are not failures", () => {
-  assert.equal(checkPathTest({ leads: {} }), "path test: not deployed yet");
-  assert.equal(checkPathTest({}), "path test: not deployed yet");
-  assert.equal(checkPathTest({ leads: { pathTest: null } }), "path test: no result yet");
+const P_EARLY = Date.parse(PATH_TEST_EXPECTED_BY) - 60_000;
+const P_LATE = Date.parse(PATH_TEST_EXPECTED_BY) + 60_000;
+
+test("path test: no field and no result are not failures while the test is new", () => {
+  assert.equal(checkPathTest({ leads: {} }, { now: P_EARLY }), "path test: not deployed yet");
+  assert.equal(checkPathTest({}, { now: P_EARLY }), "path test: not deployed yet");
+  assert.equal(checkPathTest({ leads: { pathTest: null } }, { now: P_EARLY }), "path test: no result yet");
+  assert.equal(checkPathTest({ leads: { pathTest: { at: "x" } } }, { now: P_EARLY }), "path test: not readable");
+});
+
+test("path test: a missing or unreadable result fails the run once the expected-by time has passed", () => {
+  assert.equal(checkPathTest({ leads: {} }, { now: P_LATE }), "path test: not deployed yet");
+  for (const [body, word] of [
+    [{ leads: { pathTest: null } }, "no result yet"],
+    [{ leads: { pathTest: { at: "x" } } }, "not readable"],
+  ]) {
+    assert.throws(
+      () => checkPathTest(body, { now: P_LATE }),
+      (e) => e instanceof CheckFailed && e.message.startsWith(`/api/health path test: ${word}, and none is expected after 2026-12-28`),
+    );
+  }
 });
 
 test("path test: a stage that failed fails the run after the quiet time, naming the stage", () => {

@@ -59,6 +59,13 @@ export const HELD_QUIET_UNTIL = "2026-12-15T08:00:00Z";
 // hours after the first test (pathTest.firstAt) it prints a warning and the run stays green.
 export const PATH_TEST_MAX_AGE_MS = 26 * 3_600_000;
 export const PATH_TEST_QUIET_MS = 24 * 3_600_000;
+// An app that shows the field with no result (the first cron did not write one, the marker cannot be
+// read, or it is not as written) is not a failure while the test is new, but not for ever: from this
+// time on it fails the run like a stale one, so a broken cron or marker store cannot keep the monitor
+// green. An app without the field at all (not deployed yet) is never a failure here: the release run
+// shows that. Monday 2026-12-28 00:00 PST, a week after the merge can deploy; if production ships later
+// than that, raise it in the same change that ships it.
+export const PATH_TEST_EXPECTED_BY = "2026-12-28T08:00:00Z";
 
 export class CheckFailed extends Error {
   constructor(path, reason) {
@@ -151,11 +158,13 @@ export function checkHeld(body, { now = Date.now(), log = () => {} } = {}) {
 // ok fails the run, except in the quiet time counted from the test's own first run.
 export function checkPathTest(body, { now = Date.now(), log = () => {} } = {}) {
   const t = body?.leads?.pathTest;
-  if (t === undefined) return "path test: not deployed yet";
-  if (t === null) return "path test: no result yet";
   const atMs = Date.parse(t?.at);
-  if (!Number.isFinite(atMs) || typeof t?.stages !== "object" || t.stages === null) {
-    return "path test: not readable";
+  const readable = Number.isFinite(atMs) && typeof t?.stages === "object" && t.stages !== null;
+  if (t === undefined) return "path test: not deployed yet";
+  if (!readable) {
+    const word = t === null ? "no result yet" : "not readable";
+    if (now < Date.parse(PATH_TEST_EXPECTED_BY)) return `path test: ${word}`;
+    throw new CheckFailed("/api/health path test", `${word}, and none is expected after ${PATH_TEST_EXPECTED_BY.slice(0, 10)} (is the cron running, can the marker be read?)`);
   }
   const w = (k) => (typeof t.stages[k] === "string" ? t.stages[k].slice(0, 10) : "?");
   const devices = isCount(t.devices) ? t.devices : "?";
