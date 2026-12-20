@@ -1,0 +1,119 @@
+name: Cloudflare release
+
+# The daily production release (OPS-729). A push to main deploys and checks
+# staging only (cloudflare-deploy.yml). Production ships here, once a day:
+#
+#   list        prints the commits and OPS refs since the last production
+#               deploy (scripts/deploy/release-list.mjs) and says whether any
+#               changed file deploys. A day with only docs, scripts, tests or
+#               workflows ships nothing and waits for no click. It also
+#               cancels older runs that still wait for a click, so one click
+#               always ships the newest list.
+#   staging     deploys main's head to staging and checks it (the same line as
+#               a push, on the commit that is about to ship).
+#   production  deploys the same commit, then checks it. The GitHub environment
+#               `cloudflare-production` holds this job until the owner's one
+#               click. Nothing here removes or answers that click.
+#
+# The time is set in UTC so it stays 8:05 PM in Pakistan all year: 15:05 UTC is
+# 7:05 AM Pacific standard time and 8:05 AM Pacific daylight time. GitHub may
+# start a scheduled run a few minutes late.
+#
+# The urgent path is not this file: a fix for something that loses leads or
+# bookings ships alone by hand (Actions, "Cloudflare deploy", target
+# production) and its click is asked for at once. A run like that is never
+# cancelled here.
+#
+# A schedule runs only on main. Started by hand, `dry_run` (the default) runs
+# the `list` job's read only and nothing else: no cancel, no deploy.
+
+on:
+  schedule:
+    - cron: "5 15 * * *" # 7:05 AM PST, 8:05 AM PDT, 8:05 PM PKT
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Only print the release list. No cancel of older waiting runs, no deploy. Uncheck to run the whole release (staging, then production behind the click)."
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+# No workflow-level concurrency group on purpose: a release that still waits for
+# its click would hold the next day's run in the queue, and the cancel step
+# below could never run. The deploy jobs are serialized by the job groups inside
+# cloudflare-deploy-target.yml (cloudflare-target-*).
+
+jobs:
+  list:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      deployments: read
+      actions: write
+    outputs:
+      ship: ${{ steps.list.outputs.ship }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+
+      - name: Release list
+        id: list
+        run: node scripts/deploy/release-list.mjs
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.sha }}
+
+      # Older runs that wait for a click would make this release queue behind
+      # them (one production deploy at a time) and ship a staler list. Only
+      # push runs of the deploy workflow and older release runs are cancelled:
+      # a run started by hand is the urgent path and stays.
+      - name: Cancel older waiting runs
+        if: ${{ github.event_name == 'schedule' || inputs.dry_run == false }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          mine=$(gh api "repos/$REPO/actions/runs/$RUN_ID" --jq .created_at)
+          for wf in cloudflare-deploy.yml cloudflare-release.yml; do
+            only_push=0
+            if [ "$wf" = cloudflare-deploy.yml ]; then only_push=1; fi
+            gh api "repos/$REPO/actions/workflows/$wf/runs?status=waiting&per_page=50" \
+              | jq -r --arg mine "$mine" --arg self "$RUN_ID" --argjson only_push "$only_push" \
+                '.workflow_runs[] | select((.id | tostring) != $self) | select(.created_at < $mine) | select($only_push == 0 or .event == "push") | "\(.id) \(.head_sha[0:7])"' \
+              | while read -r id sha; do
+                  if gh api -X POST "repos/$REPO/actions/runs/$id/cancel" > /dev/null; then
+                    echo "cancelled waiting run $id ($wf, $sha)"
+                  else
+                    echo "::warning::could not cancel waiting run $id ($wf, $sha)"
+                  fi
+                done
+          done
+
+  # Staging first, on the commit that is about to ship. Skipped on a dry run, on
+  # a day that ships nothing, and for any ref but main.
+  staging:
+    needs: list
+    if: ${{ needs.list.outputs.ship == 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.dry_run == false) }}
+    uses: ./.github/workflows/cloudflare-deploy-target.yml
+    with:
+      target: staging
+    secrets: inherit
+
+  # Production starts only when `staging` (its deploy and its check) finished
+  # green. No always(), !cancelled() or failure() here. The environment
+  # `cloudflare-production` holds the job until the owner's one click.
+  production:
+    needs: staging
+    uses: ./.github/workflows/cloudflare-deploy-target.yml
+    with:
+      target: production
+      cron_enabled: true
+    secrets: inherit
