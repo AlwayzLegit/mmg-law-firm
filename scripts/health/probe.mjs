@@ -61,11 +61,14 @@ import {
   FORM_MARKERS,
   HELD_QUIET_UNTIL,
   MAX_ERRORS_3H,
+  PATH_TEST_MAX_AGE_MS,
+  PATH_TEST_QUIET_MS,
   PRODUCTION_URL,
   REQUEST_TIMEOUT_MS,
   USER_AGENT,
   checkErrors,
   checkHeld,
+  checkPathTest,
   makeGet,
   runChecks,
 } from "./checks.mjs";
@@ -80,11 +83,14 @@ export {
   FORM_MARKERS,
   HELD_QUIET_UNTIL,
   MAX_ERRORS_3H,
+  PATH_TEST_MAX_AGE_MS,
+  PATH_TEST_QUIET_MS,
   PRODUCTION_URL,
   REQUEST_TIMEOUT_MS,
   USER_AGENT,
   checkErrors,
   checkHeld,
+  checkPathTest,
   makeGet,
   runChecks,
 };
@@ -119,7 +125,7 @@ export async function probe(opts, get, sleep = (ms) => new Promise((r) => setTim
   let last = null;
   for (let attempt = 1; attempt <= opts.attempts; attempt++) {
     try {
-      await runChecks(get, { log: (l) => console.log(l), withHealth: opts.withHealth, maxErrors3h: opts.maxErrors3h });
+      await runChecks(get, { log: (l) => console.log(l), withHealth: opts.withHealth, maxErrors3h: opts.maxErrors3h, pathTest: false });
       return 0;
     } catch (e) {
       if (!(e instanceof CheckFailed)) throw e;

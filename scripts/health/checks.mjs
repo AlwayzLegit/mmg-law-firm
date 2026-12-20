@@ -52,6 +52,14 @@ export const ERRORS_QUIET_UNTIL = "2026-11-18T08:00:00Z";
 // first appears in /api/health.
 export const HELD_QUIET_UNTIL = "2026-12-15T08:00:00Z";
 
+// OPS-736: /api/health leads.pathTest is the newest result of the daily rehearsal of the
+// after-response lead path (pointer, draft, email, phone alert), run by the production cron at
+// 16:41 UTC. The run fails when the newest result is more than 26 hours old (the cron did not run
+// or could not write it) or says a stage did not work. A new alarm starts quiet: for the first 24
+// hours after the first test (pathTest.firstAt) it prints a warning and the run stays green.
+export const PATH_TEST_MAX_AGE_MS = 26 * 3_600_000;
+export const PATH_TEST_QUIET_MS = 24 * 3_600_000;
+
 export class CheckFailed extends Error {
   constructor(path, reason) {
     super(`${path}: ${String(reason).slice(0, 200)}`);
@@ -138,9 +146,46 @@ export function checkHeld(body, { now = Date.now(), log = () => {} } = {}) {
   return line;
 }
 
+// The daily lead path test (OPS-736). Returns the line to print. No field (an app without it yet)
+// and no result (the first cron has not run) are not failures. An old result or a stage that is not
+// ok fails the run, except in the quiet time counted from the test's own first run.
+export function checkPathTest(body, { now = Date.now(), log = () => {} } = {}) {
+  const t = body?.leads?.pathTest;
+  if (t === undefined) return "path test: not deployed yet";
+  if (t === null) return "path test: no result yet";
+  const atMs = Date.parse(t?.at);
+  if (!Number.isFinite(atMs) || typeof t?.stages !== "object" || t.stages === null) {
+    return "path test: not readable";
+  }
+  const w = (k) => (typeof t.stages[k] === "string" ? t.stages[k].slice(0, 10) : "?");
+  const devices = isCount(t.devices) ? t.devices : "?";
+  const line = `path test: ${t.ok === true ? "ok" : "not ok"}, pointer ${w("pointer")}, draft ${w("draft")}, email ${w("email")}, alert ${w("alert")}, devices ${devices}, at ${new Date(atMs).toISOString()}`;
+
+  let problem = null;
+  if (now - atMs > PATH_TEST_MAX_AGE_MS) {
+    problem = `has not run since ${new Date(atMs).toISOString()}`;
+  } else if (t.ok !== true) {
+    const bad = ["pointer", "draft", "email", "alert"].filter((k) => t.stages[k] === "failed");
+    const parts = [];
+    if (bad.length > 0) parts.push(`${bad.join(", ")} failed`);
+    if (t.devices === 0) parts.push("no desk device");
+    else if (!isCount(t.devices)) parts.push("desk devices not counted");
+    problem = parts.length > 0 ? parts.join("; ") : "not ok";
+  }
+  if (problem === null) return line;
+
+  const firstMs = Date.parse(t.firstAt);
+  const quietUntil = (Number.isFinite(firstMs) ? firstMs : atMs) + PATH_TEST_QUIET_MS;
+  if (now < quietUntil) {
+    log(`::warning::health monitor (quiet): path test ${problem}`);
+    return `${line} (quiet)`;
+  }
+  throw new CheckFailed("/api/health path test", problem);
+}
+
 // Runs the checks once. Returns the lines it printed (for tests); throws
 // CheckFailed on the first failure.
-export async function runChecks(get, { log = () => {}, withHealth = false, now = Date.now(), maxErrors3h = MAX_ERRORS_3H } = {}) {
+export async function runChecks(get, { log = () => {}, withHealth = false, now = Date.now(), maxErrors3h = MAX_ERRORS_3H, pathTest = true } = {}) {
   const lines = [];
   const say = (line) => { lines.push(line); log(line); };
 
@@ -190,6 +235,9 @@ export async function runChecks(get, { log = () => {}, withHealth = false, now =
       // The last check of the run: a server error count never hides a page or database failure.
       say(checkErrors(body, { max: maxErrors3h, now, log }));
       say(checkHeld(body, { now, log }));
+      // The deploy probe passes pathTest false (probe.mjs): staging runs no cron, so its result would
+      // only age, and a deploy check must not go red for a cron. The monitor Worker reads it.
+      if (pathTest) say(checkPathTest(body, { now, log }));
     }
   }
 

@@ -667,6 +667,56 @@ jobs:
             echo "phone alert selftest: failed ${line:-$(echo "$body" | jq -r '.reason // "no answer"' 2>/dev/null)} (status ${status:-none})"
           fi
 
+      # OPS-736 (part 1 of OPS-730): the daily rehearsal of the after-response lead path, run on staging
+      # by hand so the behavior is seen before the production cron first fires. (a) One run with every
+      # stage: it makes one rehearsal row on the Leads board, one draft for a made-up person, one email
+      # to Resend's test inbox (delivered@resend.dev) and one phone alert for a made-up device, and
+      # writes the marker. The line reads: lead path test: ok, pointer ok, draft ok, email ok, alert ok,
+      # devices [n]. Staging may have no mail key or no desk device, so email and devices print their
+      # true words. (b) A second run with the draft switched off (honoured only where LEADS_REHEARSAL is
+      # 1, which only the staging Worker sets): draft must read failed and ok no. (c) /api/health then
+      # shows the draft failed. (d) The monitor's own check (scripts/health/checks.mjs) on that body,
+      # with the clock set 25 hours after the first test, must say it would alarm and name the draft.
+      # Two rehearsal rows on the board, inside crew-intake's cap of 3 an hour. Like the steps above it
+      # gates nothing. Staging has no cron, so nothing here ever runs on its own.
+      - name: Lead path test (OPS-730)
+        if: inputs.target == 'staging'
+        continue-on-error: true
+        env:
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          call() { curl -s --max-time 90 -X POST -H "authorization: Bearer $CRON_SECRET" -H 'content-type: application/json' -d "$1" -w '\n%{http_code}' "$SITE_URL/api/cron/lead-path-test" || true; }
+          words='"pointer \(.stages.pointer), draft \(.stages.draft), email \(.stages.email), alert \(.stages.alert)"'
+          res=$(call '{}'); status=$(echo "$res" | tail -1); body=$(echo "$res" | head -n -1)
+          if [ "$status" = 200 ]; then
+            echo "lead path test: $(echo "$body" | jq -r "(if .ok then \"ok\" else \"not ok\" end) + \", \" + $words + \", devices \(.devices // \"?\")\"")"
+          else
+            echo "lead path test: no answer (status ${status:-none})"
+          fi
+          res=$(call '{"off":"draft"}'); status=$(echo "$res" | tail -1); body=$(echo "$res" | head -n -1)
+          if [ "$status" = 200 ]; then
+            echo "lead path test, draft off: draft $(echo "$body" | jq -r '.stages.draft'), ok $(echo "$body" | jq -r 'if .ok then "yes" else "no" end')"
+          else
+            echo "lead path test, draft off: no answer (status ${status:-none})"
+          fi
+          health=$(curl -s --max-time 20 "$SITE_URL/api/health" || true)
+          echo "lead path test health: draft $(echo "$health" | jq -r '.leads.pathTest.stages.draft // "none"' 2>/dev/null || echo none), at $(echo "$health" | jq -r '.leads.pathTest.at // "none"' 2>/dev/null || echo none)"
+          printf '%s' "$health" > path-test-health.json
+          node --input-type=module -e '
+            import { readFileSync } from "node:fs";
+            import { checkPathTest } from "./scripts/health/checks.mjs";
+            let body = null;
+            try { body = JSON.parse(readFileSync("path-test-health.json", "utf8")); } catch {}
+            const first = Date.parse(body?.leads?.pathTest?.firstAt ?? body?.leads?.pathTest?.at);
+            const now = (Number.isFinite(first) ? first : Date.now()) + 25 * 3600 * 1000;
+            try {
+              console.log("path test check: would not alarm: " + checkPathTest(body, { now }));
+            } catch (e) {
+              console.log("path test check: would alarm: " + e.message);
+            }
+          ' || echo "path test check: not run"
+          rm -f path-test-health.json
+
   # Reads the live site from outside after the deploy (black box, GET only,
   # no secret, no environment; the one POST is stopped by Turnstile before any
   # insert, OPS-410). The caller's production job needs this job of

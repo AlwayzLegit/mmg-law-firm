@@ -6,6 +6,7 @@ import {
   readLastStoredAt,
   readNewestLeadEvent,
 } from "@/lib/leads/lead-events";
+import { readPathTest, type PathTestRead } from "@/lib/leads/path-test";
 import { isDataConfigured } from "@/lib/db/configured";
 import { getStaticSupabase } from "@/lib/supabase/server";
 
@@ -54,6 +55,12 @@ import { getStaticSupabase } from "@/lib/supabase/server";
  * site's own fixed list (drafts.ts, such as "no text: no end" or "budget"), its time, and whether it
  * was the staging rehearsal (an id that starts selftest-). Same markers, same rules: counts, a time
  * and one word, null when not read, and never a change to ok, status, failing or the 503.
+ *
+ * Daily lead path test (OPS-736): the leads block also holds pathTest, the newest result of the daily
+ * rehearsal of the after-response path (src/lib/leads/path-test.ts): its time, the time of the first
+ * one, ok, one word each for pointer, draft, email and alert ("ok", "failed" or "skipped") and the
+ * number of subscribed desk devices. Words, a count and times only; null when there is none yet or it
+ * cannot be read; never a change to ok, status, failing or the 503. The health monitor alarms on it.
  *
  * What it never returns: error text, row data, keys, project names, a path.
  * The body holds exactly the keys of PublicHealth (db since OPS-467), plus databaseFailure
@@ -146,6 +153,8 @@ export interface LeadHealth {
     at: string;
     rehearsal: boolean;
   } | null;
+  /** The newest daily lead path test (OPS-736); null when there is none yet or it cannot be read. */
+  pathTest: PathTestRead | null;
 }
 
 export interface ErrorCounts {
@@ -223,6 +232,7 @@ export async function readLeadHealth(): Promise<LeadHealth> {
     draftsOk,
     draftsFailed,
     newestFailure,
+    pathTest,
   ] = await Promise.all([
     readLastStoredAt(),
     countLeadEvents24h("not-stored"),
@@ -230,6 +240,7 @@ export async function readLeadHealth(): Promise<LeadHealth> {
     countLeadEvents24h("draft-ok"),
     countLeadEvents24h("draft-failed"),
     readNewestLeadEvent("draft-failed"),
+    readPathTest(),
   ]);
   return {
     lastStoredAt,
@@ -246,6 +257,7 @@ export async function readLeadHealth(): Promise<LeadHealth> {
           rehearsal: newestFailure.id.startsWith("selftest-"),
         }
       : null,
+    pathTest,
   };
 }
 
