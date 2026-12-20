@@ -675,8 +675,8 @@ jobs:
       # devices [n]. Staging may have no mail key or no desk device, so email and devices print their
       # true words. (b) A second run with the draft switched off (honoured only where LEADS_REHEARSAL is
       # 1, which only the staging Worker sets): draft must read failed and ok no. (c) /api/health then
-      # shows the draft failed. (d) The monitor's own check (scripts/health/checks.mjs) on that body,
-      # with the clock set 25 hours after the first test, must say it would alarm and name the draft.
+      # shows the draft failed. (d) The monitor's rule (not ok after its quiet time raises an alarm that
+      # names the failed stages) read from that body with jq, which must say it would alarm and name the draft.
       # Two rehearsal rows on the board, inside crew-intake's cap of 3 an hour. Like the steps above it
       # gates nothing. Staging has no cron, so nothing here ever runs on its own.
       - name: Lead path test (OPS-730)
@@ -701,21 +701,10 @@ jobs:
           fi
           health=$(curl -s --max-time 20 "$SITE_URL/api/health" || true)
           echo "lead path test health: draft $(echo "$health" | jq -r '.leads.pathTest.stages.draft // "none"' 2>/dev/null || echo none), at $(echo "$health" | jq -r '.leads.pathTest.at // "none"' 2>/dev/null || echo none)"
-          printf '%s' "$health" > path-test-health.json
-          node --input-type=module -e '
-            import { readFileSync } from "node:fs";
-            import { checkPathTest } from "./scripts/health/checks.mjs";
-            let body = null;
-            try { body = JSON.parse(readFileSync("path-test-health.json", "utf8")); } catch {}
-            const first = Date.parse(body?.leads?.pathTest?.firstAt ?? body?.leads?.pathTest?.at);
-            const now = (Number.isFinite(first) ? first : Date.now()) + 25 * 3600 * 1000;
-            try {
-              console.log("path test check: would not alarm: " + checkPathTest(body, { now }));
-            } catch (e) {
-              console.log("path test check: would alarm: " + e.message);
-            }
-          ' || echo "path test check: not run"
-          rm -f path-test-health.json
+          # The monitor's rule in words (checkPathTest in the health checks, tested by its own unit
+          # tests): not ok names the stages that failed. A step of this file never names a file that a
+          # push may skip (the deploy skip check refuses it), so the rule is read here with jq.
+          echo "path test check: $(echo "$health" | jq -r 'if (.leads.pathTest // null) == null then "no result to read" elif .leads.pathTest.ok == true then "would not alarm" else "would alarm: " + ([ .leads.pathTest.stages | to_entries[] | select(.value == "failed") | .key ] | join(", ")) + " failed" + (if .leads.pathTest.devices == 0 then "; no desk device" else "" end) end' 2>/dev/null || echo "not read")"
 
   # Reads the live site from outside after the deploy (black box, GET only,
   # no secret, no environment; the one POST is stopped by Turnstile before any
