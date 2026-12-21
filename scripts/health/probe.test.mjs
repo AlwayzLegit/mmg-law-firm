@@ -10,10 +10,14 @@ import {
   FORM_MARKERS,
   HELD_QUIET_UNTIL,
   MAX_ERRORS_3H,
+  PATH_TEST_EXPECTED_BY,
+  PATH_TEST_MAX_AGE_MS,
+  PATH_TEST_QUIET_MS,
   PRODUCTION_URL,
   USER_AGENT,
   checkErrors,
   checkHeld,
+  checkPathTest,
   makeGet,
   applyEnv,
   parseArgs,
@@ -418,4 +422,113 @@ test("no stale number (older app, or R2 not listed) is not a failure", async () 
   }
   assert.equal(checkHeld({ heldLeadsStale: "1" }), "held: not counted");
   assert.ok(Number.isFinite(Date.parse(HELD_QUIET_UNTIL)));
+});
+
+// OPS-736: the daily lead path test on /api/health (leads.pathTest).
+const P_FIRST = Date.parse("2026-12-21T16:41:30.000Z");
+const P_AT = "2026-12-22T16:41:30.000Z";
+const P_AFTER_QUIET = P_FIRST + PATH_TEST_QUIET_MS + 60_000;
+const P_BEFORE_QUIET = P_FIRST + PATH_TEST_QUIET_MS - 60_000;
+const pathBody = (over = {}) =>
+  JSON.stringify({
+    ok: true,
+    status: "healthy",
+    env: "production",
+    failing: [],
+    errors24h: 0,
+    errors3h: 0,
+    heldLeads: 0,
+    heldLeadsStale: 0,
+    leads: {
+      pathTest: {
+        at: P_AT,
+        firstAt: "2026-12-21T16:41:30.000Z",
+        ok: true,
+        stages: { pointer: "ok", draft: "ok", email: "ok", alert: "ok" },
+        devices: 2,
+        ...over,
+      },
+    },
+  });
+
+test("path test: an ok result prints one line after the held line", async () => {
+  const r = await withErrors(pathBody(), { now: Date.parse(P_AT) + 3_600_000 });
+  assert.equal(r.error, undefined);
+  const line = `path test: ok, pointer ok, draft ok, email ok, alert ok, devices 2, at ${P_AT}`;
+  assert.ok(r.lines.includes(line));
+  assert.ok(r.lines.indexOf(line) > r.lines.indexOf("held: 0 waiting, 0 over 2h"));
+  assert.equal(r.lines.at(-1), "health: OK");
+});
+
+const P_EARLY = Date.parse(PATH_TEST_EXPECTED_BY) - 60_000;
+const P_LATE = Date.parse(PATH_TEST_EXPECTED_BY) + 60_000;
+
+test("path test: no field and no result are not failures while the test is new", () => {
+  assert.equal(checkPathTest({ leads: {} }, { now: P_EARLY }), "path test: not deployed yet");
+  assert.equal(checkPathTest({}, { now: P_EARLY }), "path test: not deployed yet");
+  assert.equal(checkPathTest({ leads: { pathTest: null } }, { now: P_EARLY }), "path test: no result yet");
+  assert.equal(checkPathTest({ leads: { pathTest: { at: "x" } } }, { now: P_EARLY }), "path test: not readable");
+});
+
+test("path test: a missing or unreadable result fails the run once the expected-by time has passed", () => {
+  assert.equal(checkPathTest({ leads: {} }, { now: P_LATE }), "path test: not deployed yet");
+  for (const [body, word] of [
+    [{ leads: { pathTest: null } }, "no result yet"],
+    [{ leads: { pathTest: { at: "x" } } }, "not readable"],
+  ]) {
+    assert.throws(
+      () => checkPathTest(body, { now: P_LATE }),
+      (e) => e instanceof CheckFailed && e.message.startsWith(`/api/health path test: ${word}, and none is expected after 2026-12-28`),
+    );
+  }
+});
+
+test("path test: a stage that failed fails the run after the quiet time, naming the stage", () => {
+  const body = JSON.parse(pathBody({ ok: false, stages: { pointer: "ok", draft: "failed", email: "ok", alert: "ok" } }));
+  assert.throws(
+    () => checkPathTest(body, { now: P_AFTER_QUIET }),
+    (e) => e instanceof CheckFailed && e.message === "/api/health path test: draft failed",
+  );
+});
+
+test("path test: no desk device fails the run after the quiet time", () => {
+  const body = JSON.parse(pathBody({ ok: false, devices: 0 }));
+  assert.throws(
+    () => checkPathTest(body, { now: P_AFTER_QUIET }),
+    (e) => e instanceof CheckFailed && e.message === "/api/health path test: no desk device",
+  );
+});
+
+test("path test: before the quiet time a failure is a warning and the run stays green", () => {
+  const logged = [];
+  const body = JSON.parse(pathBody({ ok: false, stages: { pointer: "ok", draft: "failed", email: "ok", alert: "ok" } }));
+  const line = checkPathTest(body, { now: P_BEFORE_QUIET, log: (l) => logged.push(l) });
+  assert.match(line, /^path test: not ok, pointer ok, draft failed, email ok, alert ok, devices 2, at .* \(quiet\)$/);
+  assert.deepEqual(logged, ["::warning::health monitor (quiet): path test draft failed"]);
+});
+
+test("path test: a result older than 26 hours fails the run after the quiet time", () => {
+  const body = JSON.parse(pathBody());
+  const now = Date.parse(P_AT) + PATH_TEST_MAX_AGE_MS + 60_000;
+  assert.throws(
+    () => checkPathTest(body, { now }),
+    (e) => e instanceof CheckFailed && e.message === `/api/health path test: has not run since ${P_AT}`,
+  );
+  // and just inside 26 hours it passes
+  assert.doesNotThrow(() => checkPathTest(body, { now: Date.parse(P_AT) + PATH_TEST_MAX_AGE_MS - 60_000 }));
+});
+
+test("path test: a skipped draft (budget) is not a failure", () => {
+  const body = JSON.parse(pathBody({ stages: { pointer: "ok", draft: "skipped", email: "ok", alert: "ok" } }));
+  assert.match(checkPathTest(body, { now: Date.parse(P_AT) + 60_000 }), /^path test: ok, pointer ok, draft skipped/);
+});
+
+test("path test: the deploy probe leaves it out, the monitor's runChecks reads it (OPS-736)", async () => {
+  const bad = pathBody({ ok: false, stages: { pointer: "ok", draft: "failed", email: "ok", alert: "ok" } });
+  const now = Date.parse(P_AT) + 3_600_000;
+  const quiet = await withErrors(bad, { now: P_FIRST + PATH_TEST_QUIET_MS + 60_000 });
+  assert.match(quiet.error, /^\/api\/health path test: draft failed/);
+  const { get } = stub({ ...goodRoutes(), "/api/health": { text: bad } });
+  const lines = await runChecks(get, { withHealth: true, now, pathTest: false });
+  assert.ok(!lines.some((l) => l.startsWith("path test:")));
 });

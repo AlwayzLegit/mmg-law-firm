@@ -13,11 +13,12 @@ const mocks = vi.hoisted(() => ({
   lastStored: vi.fn(),
   newestEvent: vi.fn(),
   heldBucket: vi.fn(),
+  pathTest: vi.fn(),
 }));
 vi.mock("@/lib/leads/held-bucket", () => ({ getHeldBucket: mocks.heldBucket }));
 // The 15 second cache (audit MMG-M7) has its own test; here every call builds.
 vi.mock("@/lib/health-cache", () => ({
-  cachedHealth: <T,>(build: () => Promise<T>) => build(),
+  cachedHealth: <T>(build: () => Promise<T>) => build(),
 }));
 vi.mock("@/lib/supabase/server", () => ({
   isSupabaseConfigured: mocks.configured,
@@ -28,6 +29,7 @@ vi.mock("@/lib/leads/lead-events", () => ({
   readLastStoredAt: mocks.lastStored,
   readNewestLeadEvent: mocks.newestEvent,
 }));
+vi.mock("@/lib/leads/path-test", () => ({ readPathTest: mocks.pathTest }));
 vi.mock("@/lib/env", () => ({
   env: {
     NODE_ENV: "test",
@@ -58,6 +60,14 @@ const HEALTHY_KEYS = [
 
 // Twelve keys while the database check fails (OPS-348): the eleven and databaseFailure.
 const FAILING_KEYS = [...HEALTHY_KEYS, "databaseFailure"].sort();
+
+const PATH_TEST = {
+  at: "2026-12-21T16:41:30.000Z",
+  firstAt: "2026-12-21T16:41:30.000Z",
+  ok: true,
+  stages: { pointer: "ok", draft: "ok", email: "ok", alert: "ok" },
+  devices: 2,
+};
 
 describe("GET /api/health", () => {
   beforeEach(() => {
@@ -90,6 +100,7 @@ describe("GET /api/health", () => {
       reason: "no text: no end",
     });
     mocks.lastStored.mockResolvedValue("2026-11-29T14:00:00.000Z");
+    mocks.pathTest.mockResolvedValue(PATH_TEST);
     mocks.rpc.mockReturnValue({ abortSignal: mocks.rpcAbortSignal });
     mocks.rpcAbortSignal.mockResolvedValue({
       data: [{ errors24h: 4, errors3h: 1 }],
@@ -145,6 +156,7 @@ describe("GET /api/health", () => {
         at: "2026-11-29T13:00:00.000Z",
         rehearsal: false,
       },
+      pathTest: PATH_TEST,
     });
     expect(mocks.countEvents).toHaveBeenCalledWith("not-stored");
     expect(mocks.countEvents).toHaveBeenCalledWith("pointer-failed");
@@ -189,6 +201,7 @@ describe("GET /api/health", () => {
     mocks.countEvents.mockResolvedValue(null);
     mocks.newestEvent.mockResolvedValue(null);
     mocks.lastStored.mockResolvedValue(null);
+    mocks.pathTest.mockResolvedValue(null);
     const res = await GET();
     const body = await res.json();
     expect(res.status).toBe(200);
@@ -199,7 +212,24 @@ describe("GET /api/health", () => {
       failedPointers24h: null,
       drafts24h: null,
       lastDraftFailure: null,
+      pathTest: null,
     });
+  });
+
+  it("shows the daily lead path test (OPS-736) as words, a count and times, and never lets it change ok", async () => {
+    mocks.pathTest.mockResolvedValue({
+      ...PATH_TEST,
+      ok: false,
+      stages: { pointer: "ok", draft: "failed", email: "ok", alert: "ok" },
+      devices: 0,
+    });
+    const res = await GET();
+    const body = await res.json();
+    expect(res.status).toBe(200);
+    expect(body.ok).toBe(true);
+    expect(body.failing).toEqual([]);
+    expect(body.leads.pathTest.stages.draft).toBe("failed");
+    expect(body.leads.pathTest.devices).toBe(0);
   });
 
   it("shows the number of held enquiries, selftest objects left out, and never lets it change ok", async () => {
@@ -226,9 +256,15 @@ describe("GET /api/health", () => {
     mocks.heldBucket.mockResolvedValue({
       list: async () => ({
         objects: [
-          { key: "held-leads/d/old.json", uploaded: new Date(now - 3 * 3600_000) },
+          {
+            key: "held-leads/d/old.json",
+            uploaded: new Date(now - 3 * 3600_000),
+          },
           { key: "held-leads/d/new.json", uploaded: new Date(now - 60_000) },
-          { key: "held-leads/selftest/old.json", uploaded: new Date(now - 9 * 3600_000) },
+          {
+            key: "held-leads/selftest/old.json",
+            uploaded: new Date(now - 9 * 3600_000),
+          },
         ],
         truncated: false,
       }),

@@ -45,6 +45,12 @@ export const CRON_JOBS: readonly CronJob[] = [
     description:
       "Every 15 minutes, offset 7: replay enquiries the front Worker held while the database was down (OPS-399).",
   },
+  {
+    path: "/api/cron/lead-path-test",
+    schedule: "41 16 * * *",
+    description:
+      "Daily 16:41 UTC: rehearsal of the after-response lead path (OPS-730), result on /api/health.",
+  },
 ];
 
 /** Route for a fired cron expression (Cloudflare passes `event.cron`). */

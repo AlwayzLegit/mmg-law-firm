@@ -667,6 +667,45 @@ jobs:
             echo "phone alert selftest: failed ${line:-$(echo "$body" | jq -r '.reason // "no answer"' 2>/dev/null)} (status ${status:-none})"
           fi
 
+      # OPS-736 (part 1 of OPS-730): the daily rehearsal of the after-response lead path, run on staging
+      # by hand so the behavior is seen before the production cron first fires. (a) One run with every
+      # stage: it makes one rehearsal row on the Leads board, one draft for a made-up person, one email
+      # to Resend's test inbox (delivered@resend.dev) and one phone alert for a made-up device, and
+      # writes the marker. The line reads: lead path test: ok, pointer ok, draft ok, email ok, alert ok,
+      # devices [n]. Staging may have no mail key or no desk device, so email and devices print their
+      # true words. (b) A second run with the draft switched off (honoured only where LEADS_REHEARSAL is
+      # 1, which only the staging Worker sets): draft must read failed and ok no. (c) /api/health then
+      # shows the draft failed. (d) The monitor's rule (not ok after its quiet time raises an alarm that
+      # names the failed stages) read from that body with jq, which must say it would alarm and name the draft.
+      # Two rehearsal rows on the board, inside crew-intake's cap of 3 an hour. Like the steps above it
+      # gates nothing. Staging has no cron, so nothing here ever runs on its own.
+      - name: Lead path test (OPS-730)
+        if: inputs.target == 'staging'
+        continue-on-error: true
+        env:
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          call() { curl -s --max-time 90 -X POST -H "authorization: Bearer $CRON_SECRET" -H 'content-type: application/json' -d "$1" -w '\n%{http_code}' "$SITE_URL/api/cron/lead-path-test" || true; }
+          words='"pointer \(.stages.pointer), draft \(.stages.draft), email \(.stages.email), alert \(.stages.alert)"'
+          res=$(call '{}'); status=$(echo "$res" | tail -1); body=$(echo "$res" | head -n -1)
+          if [ "$status" = 200 ]; then
+            echo "lead path test: $(echo "$body" | jq -r "(if .ok then \"ok\" else \"not ok\" end) + \", \" + $words + \", devices \(.devices // \"?\")\"")"
+          else
+            echo "lead path test: no answer (status ${status:-none})"
+          fi
+          res=$(call '{"off":"draft"}'); status=$(echo "$res" | tail -1); body=$(echo "$res" | head -n -1)
+          if [ "$status" = 200 ]; then
+            echo "lead path test, draft off: draft $(echo "$body" | jq -r '.stages.draft'), ok $(echo "$body" | jq -r 'if .ok then "yes" else "no" end')"
+          else
+            echo "lead path test, draft off: no answer (status ${status:-none})"
+          fi
+          health=$(curl -s --max-time 20 "$SITE_URL/api/health" || true)
+          echo "lead path test health: draft $(echo "$health" | jq -r '.leads.pathTest.stages.draft // "none"' 2>/dev/null || echo none), at $(echo "$health" | jq -r '.leads.pathTest.at // "none"' 2>/dev/null || echo none)"
+          # The monitor's rule in words (checkPathTest in the health checks, tested by its own unit
+          # tests): not ok names the stages that failed. A step of this file never names a file that a
+          # push may skip (the deploy skip check refuses it), so the rule is read here with jq.
+          echo "path test check: $(echo "$health" | jq -r 'if (.leads.pathTest // null) == null then "no result to read" elif .leads.pathTest.ok == true then "would not alarm" else "would alarm: " + ([ .leads.pathTest.stages | to_entries[] | select(.value == "failed") | .key ] | join(", ")) + " failed" + (if .leads.pathTest.devices == 0 then "; no desk device" else "" end) end' 2>/dev/null || echo "not read")"
+
   # Reads the live site from outside after the deploy (black box, GET only,
   # no secret, no environment; the one POST is stopped by Turnstile before any
   # insert, OPS-410). The caller's production job needs this job of
