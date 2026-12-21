@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   recordEvent: vi.fn(),
   recordLastStored: vi.fn(),
   draftForLead: vi.fn(),
+  prepForLead: vi.fn(),
   notifyDesk: vi.fn(),
 }));
 vi.mock("@/lib/supabase/server", () => ({
@@ -37,6 +38,9 @@ vi.mock("@/lib/after-response", () => ({
 }));
 vi.mock("@/lib/leads/pointer", () => ({ sendPointer: mocks.sendPointer }));
 vi.mock("@/lib/leads/drafts", () => ({ draftForLead: mocks.draftForLead }));
+vi.mock("@/lib/leads/intake-prep-store", () => ({
+  prepForLead: mocks.prepForLead,
+}));
 vi.mock("@/lib/push/site", () => ({ notifyDesk: mocks.notifyDesk }));
 vi.mock("@/lib/leads/lead-events", () => ({
   recordLeadEvent: mocks.recordEvent,
@@ -79,6 +83,7 @@ describe("lead persistence acknowledgement (all transports mocked)", () => {
     }));
     mocks.sendPointer.mockResolvedValue("page");
     mocks.draftForLead.mockResolvedValue({ ok: true, chars: 100 });
+    mocks.prepForLead.mockResolvedValue({ ok: false, reason: "off" });
     mocks.recordEvent.mockResolvedValue(true);
     mocks.recordLastStored.mockResolvedValue(true);
     mocks.notifyDesk.mockResolvedValue("sent");
@@ -135,29 +140,44 @@ describe("lead persistence acknowledgement (all transports mocked)", () => {
   it("counts a failed attempt only toward the wide attempt limit, never toward the 5 enquiries (MMG-M8)", async () => {
     const res = await POST(request({ ...fixture, phone: "12" }));
     expect(res.status).toBe(400);
-    expect(mocks.limit.mock.calls.map((c) => [String(c[0]).split(":")[0], c[1]])).toEqual([
-      ["leads-attempt", 20],
-    ]);
+    expect(
+      mocks.limit.mock.calls.map((c) => [String(c[0]).split(":")[0], c[1]]),
+    ).toEqual([["leads-attempt", 20]]);
     mocks.limit.mockClear();
-    mocks.turnstile.mockResolvedValueOnce({ ok: false, reason: "invalid-input-response" });
+    mocks.turnstile.mockResolvedValueOnce({
+      ok: false,
+      reason: "invalid-input-response",
+    });
     expect((await POST(request())).status).toBe(400);
-    expect(mocks.limit.mock.calls.map((c) => String(c[0]).split(":")[0])).toEqual(["leads-attempt"]);
+    expect(
+      mocks.limit.mock.calls.map((c) => String(c[0]).split(":")[0]),
+    ).toEqual(["leads-attempt"]);
   });
   it("does not tell the client why the verification failed, and asks for the form's action (MMG-M10)", async () => {
-    mocks.turnstile.mockResolvedValueOnce({ ok: false, reason: "invalid-input-secret" });
+    mocks.turnstile.mockResolvedValueOnce({
+      ok: false,
+      reason: "invalid-input-secret",
+    });
     const response = await POST(request());
     expect(response.status).toBe(400);
-    expect(await response.json()).toEqual({ ok: false, error: "turnstile-failed" });
+    expect(await response.json()).toEqual({
+      ok: false,
+      error: "turnstile-failed",
+    });
     expect(mocks.turnstile.mock.calls[0][2]).toBe("lead-form");
   });
   it("counts a checked enquiry toward the limit of 5 and answers 429 when it is used up (MMG-M8)", async () => {
     await POST(request());
-    expect(mocks.limit.mock.calls.map((c) => [String(c[0]).split(":")[0], c[1]])).toEqual([
+    expect(
+      mocks.limit.mock.calls.map((c) => [String(c[0]).split(":")[0], c[1]]),
+    ).toEqual([
       ["leads-attempt", 20],
       ["leads", 5],
     ]);
     mocks.limit.mockImplementation(async (key: string) =>
-      key.startsWith("leads:") ? { allowed: false, retryAfterSeconds: 1200 } : { allowed: true },
+      key.startsWith("leads:")
+        ? { allowed: false, retryAfterSeconds: 1200 }
+        : { allowed: true },
     );
     mocks.insert.mockClear();
     const response = await POST(request());
@@ -290,6 +310,51 @@ describe("lead persistence acknowledgement (all transports mocked)", () => {
   });
   it("still answers 200 when the draft step fails", async () => {
     mocks.draftForLead.mockRejectedValue(new Error("crew-ai down"));
+    const response = await POST(request());
+    expect(response.status).toBe(200);
+  });
+  it("asks for the staff intake prep note from the submitted fields only, with no name, email or phone (OPS-497)", async () => {
+    await POST(
+      request({
+        ...fixture,
+        email: "visitor@example.test",
+        incident_date: "2026-11-02",
+        description: "Rear-ended on the 134",
+      }),
+    );
+    expect(mocks.prepForLead).toHaveBeenCalledTimes(1);
+    const [id, fields] = mocks.prepForLead.mock.calls[0] as [
+      string,
+      Record<string, unknown>,
+    ];
+    expect(id).toBe("private-stored-id");
+    expect(fields).toEqual({
+      incidentDate: "2026-11-02",
+      description: "Rear-ended on the 134",
+    });
+    const sent = JSON.stringify(fields);
+    expect(sent).not.toContain("visitor@example.test");
+    expect(sent).not.toContain("202-555-0123");
+    expect(sent).not.toContain("Test Fixture");
+  });
+  it("does not wait on the board pointer for the prep note, and makes none for spam or a failed store (OPS-497)", async () => {
+    mocks.sendPointer.mockResolvedValue(null);
+    await POST(request());
+    expect(mocks.prepForLead).toHaveBeenCalledTimes(1);
+
+    mocks.prepForLead.mockClear();
+    mocks.sendPointer.mockResolvedValue("page");
+    await POST(request({ ...fixture, company: "honeypot" }));
+    expect(mocks.prepForLead).not.toHaveBeenCalled();
+    mocks.single.mockResolvedValue({
+      data: null,
+      error: { message: "fixture failure" },
+    });
+    await POST(request());
+    expect(mocks.prepForLead).not.toHaveBeenCalled();
+  });
+  it("still answers 200 when the prep step fails (OPS-497)", async () => {
+    mocks.prepForLead.mockRejectedValue(new Error("crew-ai down"));
     const response = await POST(request());
     expect(response.status).toBe(200);
   });
@@ -442,7 +507,8 @@ describe("lead email fallback when the store fails (OPS-347)", () => {
         utm_medium: "cpc",
         utm_campaign: "central-valley",
         gclid: "TESTCLICKID123",
-        landing_url: "https://www.example.test/practice-areas/car-accidents?gclid=TESTCLICKID123",
+        landing_url:
+          "https://www.example.test/practice-areas/car-accidents?gclid=TESTCLICKID123",
       }),
     );
     expect(response.status).toBe(200);
@@ -459,7 +525,11 @@ describe("lead email fallback when the store fails (OPS-347)", () => {
     const req = new NextRequest("https://example.test/api/leads", {
       method: "POST",
       headers: { "content-type": "application/json", "sec-gpc": "1" },
-      body: JSON.stringify({ ...fixture, utm_source: "google", gclid: "TESTCLICKID123" }),
+      body: JSON.stringify({
+        ...fixture,
+        utm_source: "google",
+        gclid: "TESTCLICKID123",
+      }),
     });
     const response = await POST(req);
     expect(response.status).toBe(200);

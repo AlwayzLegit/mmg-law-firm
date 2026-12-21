@@ -4,6 +4,7 @@ const mocks = vi.hoisted(() => ({
   requireAdmin: vi.fn(),
   anonymize: vi.fn(),
   deleteDraft: vi.fn(),
+  deletePrep: vi.fn(),
   audit: vi.fn(),
   revalidate: vi.fn(),
   supabase: { from: vi.fn() },
@@ -13,6 +14,9 @@ vi.mock("next/cache", () => ({ revalidatePath: mocks.revalidate }));
 vi.mock("@/lib/auth/require-admin", () => ({ requireAdmin: mocks.requireAdmin }));
 vi.mock("@/lib/audit", () => ({ logAudit: mocks.audit }));
 vi.mock("@/lib/leads/drafts", () => ({ deleteStoredDraft: mocks.deleteDraft }));
+vi.mock("@/lib/leads/intake-prep-store", () => ({
+  deleteStoredPrep: mocks.deletePrep,
+}));
 vi.mock("@/lib/supabase/server", () => ({
   getServerSupabase: async () => mocks.supabase,
 }));
@@ -41,6 +45,7 @@ describe("deleteLeadPersonalData", () => {
     });
     mocks.anonymize.mockResolvedValue({ ok: true, leads: 1 });
     mocks.deleteDraft.mockResolvedValue(true);
+    mocks.deletePrep.mockResolvedValue(true);
   });
 
   it("refuses staff and intake admins and touches nothing", async () => {
@@ -65,13 +70,15 @@ describe("deleteLeadPersonalData", () => {
     expect(await deleteLeadPersonalData(form())).toEqual({ ok: true });
     expect(mocks.anonymize).toHaveBeenCalledWith(mocks.supabase, LEAD_ID);
     expect(mocks.deleteDraft).toHaveBeenCalledWith(LEAD_ID);
+    // OPS-497: the intake prep note quotes what the person wrote, so it goes too.
+    expect(mocks.deletePrep).toHaveBeenCalledWith(LEAD_ID);
     const entry = mocks.audit.mock.calls[0][0];
     expect(entry).toMatchObject({
       actor_id: "owner-1",
       entity: "leads",
       entity_id: LEAD_ID,
       action: "personal_data_deleted",
-      diff: { leads: 1, draft_deleted: true },
+      diff: { leads: 1, draft_deleted: true, prep_deleted: true },
     });
     expect(entry.diff.fields).toContain("full_name");
     expect(mocks.revalidate).toHaveBeenCalledWith(`/admin/leads/${LEAD_ID}`);
@@ -85,6 +92,14 @@ describe("deleteLeadPersonalData", () => {
     expect(mocks.audit.mock.calls[0][0].diff).toMatchObject({ draft_deleted: false });
   });
 
+  it("tells the owner when the saved intake prep note could not be removed (OPS-497)", async () => {
+    mocks.deletePrep.mockResolvedValue(false);
+    const res = await deleteLeadPersonalData(form());
+    expect(res.ok).toBe(false);
+    expect(res.ok ? "" : res.error).toContain("intake prep note could not be removed");
+    expect(mocks.audit.mock.calls[0][0].diff).toMatchObject({ prep_deleted: false });
+  });
+
   it("reports a failed update and writes no audit row", async () => {
     mocks.anonymize.mockResolvedValue({ ok: false, error: "leads: refused" });
     expect(await deleteLeadPersonalData(form())).toEqual({
@@ -92,6 +107,7 @@ describe("deleteLeadPersonalData", () => {
       error: "leads: refused",
     });
     expect(mocks.deleteDraft).not.toHaveBeenCalled();
+    expect(mocks.deletePrep).not.toHaveBeenCalled();
     expect(mocks.audit).not.toHaveBeenCalled();
   });
 });

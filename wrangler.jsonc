@@ -160,6 +160,9 @@
         // OPS-372: staging only. Marks every pointer a rehearsal on the Leads board and turns on
         // POST /api/cron/lead-pointer-selftest (404 everywhere else).
         "LEADS_REHEARSAL": "1",
+        // OPS-497: staff-only intake prep on each new lead. Staging only; production makes no call
+        // until the owner turns it on (set it to "1" at the top level).
+        "LEAD_INTAKE_PREP": "1",
         // OPS-495: the desk's phone alerts. "on" sends an alert to each admin phone that turned
         // alerts on in Settings; the deploy makes this Worker's VAPID key pair the first time it is
         // on (scripts/deploy/vapid-keys.mjs). Production has it on too since the go-live change.

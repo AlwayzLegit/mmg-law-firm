@@ -13,9 +13,21 @@ import {
   recordDraftOutcome,
   storeDraftWith,
 } from "@/lib/leads/drafts";
+import { openIntakeItems } from "@/lib/leads/intake-prep";
+import {
+  deletePrepWith,
+  prepKey,
+  prepWith,
+  readPrepWith,
+} from "@/lib/leads/intake-prep-store";
 import { buildLeadInput, realDeps } from "@/lib/leads/pointer";
 import { runPushSelftest } from "@/lib/push/selftest";
-import { DESK_NAME, deviceStore, pushAlertsOn, vapidFromEnv } from "@/lib/push/site";
+import {
+  DESK_NAME,
+  deviceStore,
+  pushAlertsOn,
+  vapidFromEnv,
+} from "@/lib/push/site";
 import { checkRateLimit } from "@/lib/rate-limit";
 
 export const runtime = "nodejs";
@@ -52,6 +64,15 @@ export const dynamic = "force-dynamic";
  * yes, again 0, edit 1 edited yes, drop 0, audit 3". ok is true only when every value is that
  * expected one. It has its own cap of 3 an hour.
  *
+ * With the body {"case":"intake-prep"} (OPS-497) it rehearses the staff prep note: no pointer and
+ * no database row, two made-up enquiries (A: no practice area and two dates in words, B: a picked
+ * practice area and no date) go through the real prepWith and the CREW_AI_DRAFTS binding, are read
+ * back from the staging bucket as lead-prep/selftest-[8 hex].json, then deleted. It answers { ok,
+ * likelyA, datesA, verbatimA, datesB, openItems, stored, deleted }, so the deploy workflow can
+ * print "intake prep selftest: likely A [slug], dates A [n] verbatim yes, dates B 0, open items 6,
+ * stored yes, deleted yes". ok is true only when datesB is 0, every date of A is a word for word
+ * quote, openItems is 6, and stored and deleted are true. It has its own cap of 3 an hour.
+ *
  * With the body {"case":"phone-alert"} (OPS-495) it rehearses the desk's phone alert: the real
  * sender with this Worker's VAPID keys and PUSH_ALERTS switch, to one made-up device whose keys exist
  * only for this check, through a fetch that never leaves the Worker and checks the signature and
@@ -65,8 +86,12 @@ export async function POST(request: Request) {
   const deps = realDeps();
   if (!deps.rehearsal) return new NextResponse(null, { status: 404 });
 
-  let kase: "pointer" | "reply-draft" | "draft-approval" | "phone-alert" =
-    "pointer";
+  let kase:
+    | "pointer"
+    | "reply-draft"
+    | "draft-approval"
+    | "intake-prep"
+    | "phone-alert" = "pointer";
   try {
     const body: unknown = await request.json();
     const asked =
@@ -76,6 +101,7 @@ export async function POST(request: Request) {
     if (
       asked === "reply-draft" ||
       asked === "draft-approval" ||
+      asked === "intake-prep" ||
       asked === "phone-alert"
     )
       kase = asked;
@@ -88,9 +114,11 @@ export async function POST(request: Request) {
       ? "reply-draft-selftest"
       : kase === "draft-approval"
         ? "draft-approval-selftest"
-        : kase === "phone-alert"
-          ? "phone-alert-selftest"
-          : "lead-pointer-selftest",
+        : kase === "intake-prep"
+          ? "intake-prep-selftest"
+          : kase === "phone-alert"
+            ? "phone-alert-selftest"
+            : "lead-pointer-selftest",
     3,
   );
   if (!limit.allowed) {
@@ -100,6 +128,7 @@ export async function POST(request: Request) {
     );
   }
   if (kase === "draft-approval") return draftApprovalCase();
+  if (kase === "intake-prep") return intakePrepCase();
   if (kase === "phone-alert") return phoneAlertCase();
   if (!deps.binding) {
     return NextResponse.json(
@@ -279,6 +308,95 @@ async function draftApprovalCase(): Promise<NextResponse> {
     for (const id of ids) {
       try {
         await bucket.delete?.(draftKey(id));
+      } catch {
+        // a leftover selftest object is harmless
+      }
+    }
+  }
+}
+
+const PREP_A =
+  "Rear-ended on Brand Blvd on 2026-11-02. The insurer wrote that I must answer by December 20.";
+const PREP_B = "A neighbour's dog bit my hand at the park.";
+
+/**
+ * The OPS-497 rehearsal. Two made-up enquiries (no person, no database row) go through the real
+ * prepWith and the binding; each note is read back from the bucket and deleted. A has no practice
+ * area and two dates in words; B has a picked practice area and no date, so it must come back with
+ * no date. Nothing is sent to anyone.
+ */
+async function intakePrepCase(): Promise<NextResponse> {
+  const { binding, bucket } = await realDraftDeps();
+  if (!bucket || !binding) {
+    return NextResponse.json(
+      { ok: false, reason: bucket ? "no binding" : "no bucket" },
+      { status: 503 },
+    );
+  }
+  const hex = () => crypto.randomUUID().replace(/-/g, "").slice(0, 8);
+  const idA = `selftest-${hex()}`;
+  const idB = `selftest-${hex()}`;
+  const deps = { binding, bucket };
+  try {
+    const a = await prepWith(deps, {
+      leadId: idA,
+      input: { description: PREP_A },
+    });
+    const b = await prepWith(deps, {
+      leadId: idB,
+      input: { practiceArea: "dog-bites", description: PREP_B },
+    });
+    if (!a.ok || !b.ok) {
+      const reason = !a.ok ? a.reason : !b.ok ? b.reason : "failed";
+      return NextResponse.json(
+        { ok: false, reason: String(reason).slice(0, 60) },
+        { status: 502 },
+      );
+    }
+    const readA = await readPrepWith(bucket, idA);
+    const readB = await readPrepWith(bucket, idB);
+    const stored = Boolean(readA && readB);
+    const flat = (t: string) => t.replace(/\s+/g, " ").trim().toLowerCase();
+    const verbatimA = (readA?.dates ?? []).every((d) =>
+      flat(PREP_A).includes(flat(d.quote)),
+    );
+    const delA = await deletePrepWith(bucket, idA);
+    const delB = await deletePrepWith(bucket, idB);
+    const deleted =
+      delA &&
+      delB &&
+      (await readPrepWith(bucket, idA)) === null &&
+      (await readPrepWith(bucket, idB)) === null;
+    const answer = {
+      likelyA: a.prep.likelyArea ?? "unclear",
+      datesA: a.prep.dates.length,
+      verbatimA,
+      datesB: b.prep.dates.length,
+      openItems: openIntakeItems({}).length,
+      stored,
+      deleted,
+    };
+    const expected =
+      answer.datesB === 0 &&
+      verbatimA &&
+      answer.openItems === 6 &&
+      stored &&
+      deleted;
+    return NextResponse.json(
+      expected
+        ? { ok: true, ...answer }
+        : { ok: false, reason: "unexpected", ...answer },
+      { status: expected ? 200 : 502 },
+    );
+  } catch {
+    return NextResponse.json(
+      { ok: false, reason: "prep failed" },
+      { status: 502 },
+    );
+  } finally {
+    for (const id of [idA, idB]) {
+      try {
+        await bucket.delete?.(prepKey(id));
       } catch {
         // a leftover selftest object is harmless
       }

@@ -646,6 +646,23 @@ jobs:
             echo "draft approval selftest: failed $(echo "$body" | jq -r '.reason // "no answer"' 2>/dev/null) (status ${status:-none})"
           fi
 
+      # OPS-497: the intake prep rehearsal. Two made-up enquiries go through the real prep code and
+      # the crew-ai binding, are read back from the staging bucket and deleted. Prints
+      # intake prep selftest: likely A [slug], dates A [n] verbatim [yes|no], dates B [n],
+      # open items [n], stored [yes|no], deleted [yes|no]. Like the steps above it gates nothing.
+      # The route answers 404 unless LEADS_REHEARSAL is 1, which only the staging Worker sets.
+      - name: Intake prep selftest
+        if: inputs.target == 'staging'
+        continue-on-error: true
+        run: |
+          res=$(curl -s --max-time 90 -X POST -H 'content-type: application/json' -d '{"case":"intake-prep"}' -w '\n%{http_code}' "$SITE_URL/api/cron/lead-pointer-selftest" || true)
+          status=$(echo "$res" | tail -1); body=$(echo "$res" | head -n -1)
+          if [ "$status" = 200 ] && [ "$(echo "$body" | jq -r '.ok')" = true ]; then
+            echo "$body" | jq -r '"intake prep selftest: likely A \(.likelyA), dates A \(.datesA) verbatim \(if .verbatimA then "yes" else "no" end), dates B \(.datesB), open items \(.openItems), stored \(if .stored then "yes" else "no" end), deleted \(if .deleted then "yes" else "no" end)"'
+          else
+            echo "intake prep selftest: failed $(echo "$body" | jq -r '.reason // "no answer"' 2>/dev/null) (status ${status:-none})"
+          fi
+
       # OPS-495: rehearses the desk's phone alert on staging. The real sender, with this Worker's
       # VAPID keys and PUSH_ALERTS switch, sends one alert to a made-up device through a fetch that
       # never leaves the Worker; the route checks the signature and decrypts the alert as a phone
