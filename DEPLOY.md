@@ -208,11 +208,11 @@ Without these, the lead form will fail every submission server-side.
 > `www.mmg-lawfirm.com` and the apex are custom domains of the
 > `mmg-law-firm` Worker (`routes` in `wrangler.jsonc`). Every merge to
 > `main` that changes a file the Worker build reads starts the "Cloudflare deploy"
-> workflow: it deploys staging first, reads the staging site from outside,
-> and only then starts the production deploy, which waits for your approval
-> in the Actions tab (OPS-58, see "What starts a production deploy"). If
-> several merges pile up, cancel the older waiting runs and
-> approve the newest: it ships everything merged so far. The Worker runs the scheduled jobs (`vercel.json` crons
+> workflow: it deploys staging and reads the staging site from outside. Since
+> OPS-729 a push no longer reaches production: the "Cloudflare release"
+> workflow does that once a day at 15:05 UTC (7:05 AM Pacific standard time,
+> 8:05 PM in Pakistan), and waits for your one approval click in the Actions tab
+> (see "Daily production release (OPS-729)"). The Worker runs the scheduled jobs (`vercel.json` crons
 > are empty). Vercel still builds every push but serves no traffic; it is
 > kept, env vars untouched, as the rollback until 2026-11-24
 > (`docs/cloudflare-migration-plan.md` §E). Production env vars therefore
@@ -475,9 +475,9 @@ does not. It is not part of the site's two Workers and shares nothing with them.
 ## What starts a production deploy (OPS-33)
 
 A push to `main` starts the "Cloudflare deploy" workflow, unless every changed
-file is on the skip list. The run deploys staging, checks it, and then deploys
-production, which waits for your approval (see "The staging gate" below). The
-list is the `paths:` block between the two `deploy-skip` comments in
+file is on the skip list. The run deploys staging and checks it. Production is
+not part of a push since OPS-729: it ships once a day, after your approval (see
+"Daily production release (OPS-729)" below). The list is the `paths:` block between the two `deploy-skip` comments in
 `.github/workflows/cloudflare-deploy.yml`. It skips prose and things that run
 outside the Worker: `docs/`, `*.md` outside `src/` and `public/`, `.github/`
 (except the deploy workflow itself), `scripts/`, `tools/`, `supabase/`, tests
@@ -500,14 +500,15 @@ the lockfile and the Worker configs.
   runs after the deploy and which the build never reads.
 - A push touching more than 3,000 files may be judged wrongly by GitHub: check
   the Actions tab after such a merge.
-- To ship by hand at any time: Actions, "Cloudflare deploy", Run workflow, target
-  production. A change that was skipped by mistake ships with that run, after
-  your approval. The approval on the `cloudflare-production` environment is
+- To ship by hand at any time (the urgent path): Actions, "Cloudflare deploy", Run
+  workflow, target production. A change that was skipped by mistake ships with that
+  run, after your approval. The approval on the `cloudflare-production` environment is
   your setting and this list never touches it.
 
 ## The staging gate (OPS-58)
 
-A deploy of a merge to `main` is a line of stages, and a failed stage stops it:
+A deploy is a line of stages, and a failed stage stops it. A push to `main` runs
+stages 1 and 2 only; the daily release (OPS-729) and the rehearsal run all four:
 
 1. `staging / deploy`: build and ship the staging Worker
    (`mmg-law-firm-staging` behind `mmg-law-firm-front-staging`, on
@@ -518,8 +519,10 @@ A deploy of a merge to `main` is a line of stages, and a failed stage stops it:
    staging site from outside (home page, the lead form twice, one page script,
    a practice page, `/api/health`). Read-only, no secret.
 3. `production / deploy`: starts only when step 2 is green (`needs: staging`,
-   no `always()` anywhere on the path). It still waits for the owner's click on
+   no `always()` anywhere on the path). It waits for the owner's click on
    the `cloudflare-production` environment until the owner removes that click.
+   In "Cloudflare deploy" only the rehearsal reaches this job; the daily release
+   has its own copy of the line.
 4. `production / check`: the same probe against `https://www.mmg-lawfirm.com`.
    A red run here means the site is up on the new build but unhealthy: read
    `/api/health` and the Worker logs, then fix forward or ship by hand.
@@ -539,13 +542,56 @@ The three targets by hand (Actions, "Cloudflare deploy", Run workflow):
   rehearsal, cancel the run: the gate is wrong. The guard in the called workflow
   also refuses a rehearsal that reaches production.
 
-Cost: about 18 billed minutes for every merge that touches the app (staging 9,
-check 1, production 7, check 1) once the repo is private, against 7 before.
-Public repos bill 0.
+Cost: about 10 billed minutes for every merge that touches the app (staging 9,
+check 1) and about 18 for each daily release that ships (staging, check,
+production, check), once the repo is private. Public repos bill 0.
 
 Way back: revert the merge commit. While the owner's click exists that restores
 the old single job. Once the click is gone, fix forward or ship by hand with
 target `production`, because a revert would deploy unchecked.
+
+## Daily production release (OPS-729)
+
+Before OPS-729 every merge to `main` queued a production deploy that waited for
+the owner's click, and the next merge's run could not even start its staging
+part until that click was made. Now a push deploys staging and checks it and
+stops there. Production ships once a day from `main`'s head, behind one click.
+
+- **What starts it.** `.github/workflows/cloudflare-release.yml`, "Cloudflare
+  release", on a schedule at `5 15 * * *` UTC: 7:05 AM Pacific standard time,
+  8:05 AM daylight time, 8:05 PM in Pakistan all year. GitHub may start a
+  scheduled run a few minutes late. A schedule runs only on `main`.
+- **The list.** Its `list` job runs `scripts/deploy/release-list.mjs` and prints
+  one line, then one line per commit:
+  `release: 3 commits since 1214b73 to cdacda7, deploys yes: OPS-693, OPS-728`.
+  "Since" is the newest deployment of the GitHub environment
+  `cloudflare-production` whose newest status is `success` (a newer one that
+  still waits for a click, or failed, is passed over). The same text is in the
+  run's summary. That list is what the click ships.
+- **A day with nothing to ship.** When the commits since then change only files on
+  the skip list (docs, scripts, tests, workflows), or there are none, `deploys no`
+  is printed and no deploy job runs: nothing waits for a click.
+- **Staging, then one click.** When it deploys, staging is deployed again from the
+  same commit and checked, then `production / deploy` waits on the environment
+  `cloudflare-production`. Your click on that run is the one click of the day;
+  `production / check` follows it. Nothing here removes the click.
+- **Older waiting runs are cancelled.** The `list` job cancels older runs of
+  "Cloudflare release" and older push runs of "Cloudflare deploy" that still wait
+  for a click, and prints `cancelled waiting run [id]` for each, so one click always
+  ships the newest list. A run you started by hand is never cancelled.
+- **The urgent path.** A fix for something that loses leads or bookings ships alone,
+  at once: Actions, "Cloudflare deploy", Run workflow, target `production`, then the
+  click. It is also the way back.
+- **By hand.** "Cloudflare release", Run workflow, with `dry_run` on (the default)
+  prints the list and does nothing else: no cancel, no deploy. With `dry_run`
+  unchecked, from `main`, it runs the whole release now.
+- **Proof.** The list is tested with fixtures only
+  (`node --test scripts/deploy/release-list.test.mjs`). The first live read is a dry run on
+  `main` right after the merge; the first scheduled run is the second.
+- **Way back.** Revert the merge commit: a push deploys production again behind the
+  click, and `cloudflare-release.yml` is gone.
+- **Not covered.** "Monitor deploy" (`monitor-deploy.yml`) is a different workflow
+  and still waits for its own click when `scripts/health/` changes.
 
 ## D1 data layer (OPS-353 part 1)
 
@@ -1093,7 +1139,8 @@ updates `src/lib/db/stagingConfig.test.ts`.
 1. "Supabase safety export", hand run, `force` yes: a fresh export.
 2. "Staging copy (MMG Law)", target `production`, mode `full`, `dry_run` true, then
    false (owner approves): must print `copy complete`.
-3. Merge the switch; the push deploys staging, then production after the owner's approval.
+3. Merge the switch; the push deploys staging. Production ships at the next daily release
+   (or by hand, target `production`, if the window cannot wait), after the owner's approval.
 4. Checks: `/api/health` answers `"db":"d1"`; `/api/auth/ba/ok` answers 200; a `/media/`
    image answers 200 `image/*`; a TEST enquiry reaches the Leads board and the firm's inbox.
 5. "Supabase safety export" again, then the copy with mode `delta` (dry run, then write):

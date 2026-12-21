@@ -5,8 +5,14 @@ name: Cloudflare deploy
 # file decides which targets run and in what order:
 #
 #   push to main  → staging (deploy, then `check`: the health probe reads the
-#                   live staging site) → production (deploy, then `check`).
-#                   Production starts only when staging's check is green.
+#                   live staging site). Nothing more: since OPS-729 a push no
+#                   longer reaches production, so no run waits for a click and
+#                   the next merge's staging run starts at once.
+#   once a day    → production, from cloudflare-release.yml (15:05 UTC, 7:05 AM
+#                   Pacific standard time, 8:05 PM in Pakistan): it prints the
+#                   list of commits and OPS refs since the last production
+#                   deploy, deploys staging and checks it again, then waits for
+#                   the owner's one click on `cloudflare-production`.
 #   by hand       → target staging: staging only. target production: the way
 #                   back, production alone, not gated. target rehearse-gate:
 #                   staging with a check that must fail, then production,
@@ -33,8 +39,10 @@ name: Cloudflare deploy
 #                        that). Once the variable is 1, only main may be.
 #   target=production  → Worker `mmg-law-firm` behind `mmg-law-firm-front`
 #                        on www + apex (Cloudflare since the 2026-10-25
-#                        cutover, front Worker since Nov 2026). Pushes to main deploy this
-#                        target after staging passed. It is the only scheduler: scheduled()
+#                        cutover, front Worker since Nov 2026). The daily release
+#                        (cloudflare-release.yml) deploys this target after
+#                        staging passed; by hand it is the urgent path and the
+#                        way back. It is the only scheduler: scheduled()
 #                        no-ops unless CRON_ENABLED=1, so keep cron_enabled
 #                        on (the default) unless you mean to pause the jobs,
 #                        e.g. step 1 of the rollback.
@@ -46,15 +54,13 @@ name: Cloudflare deploy
 # step as well as to the Worker.
 
 on:
-  # Every merge to main deploys staging, checks it, then deploys production
-  # with crons on (the Worker is the only scheduler since the cutover). The
-  # production job still waits for the owner's approval on the
-  # cloudflare-production environment until the owner removes that click. Runs queue one at a
-  # time; if several merges pile up, cancel the older waiting runs and
-  # approve the newest, which ships everything merged so far.
+  # Every merge to main deploys staging and checks it (OPS-729). Production
+  # ships once a day from cloudflare-release.yml, after the owner's one click
+  # on the cloudflare-production environment, and by hand with target
+  # production (the urgent path: a fix that loses leads goes out alone).
   push:
     branches: [main]
-    # A push starts a production deploy unless every changed file is skipped
+    # A push starts a staging deploy unless every changed file is skipped
     # below. Patterns are read in order: a later "!" pattern skips what an
     # earlier one matched, a later plain pattern deploys it again. Deny by
     # default: a path is skipped only when the Worker build provably never
@@ -91,6 +97,10 @@ on:
       - "!scripts/deploy/staging-isolation.test.mjs"
       - "!scripts/deploy/providers.test.mjs"
       - "!scripts/deploy/vapid-keys.test.mjs"
+      # The daily release list runs in cloudflare-release.yml on GitHub, never in
+      # the Worker build or in a deploy (OPS-729); it and its test skip.
+      - "!scripts/deploy/release-list.mjs"
+      - "!scripts/deploy/release-list.test.mjs"
       # Put back: everything under src is shipped (next.config.ts makes .md and
       # .mdx files pages). Tests are skipped again right below.
       - "src/**"
@@ -119,8 +129,11 @@ on:
 # The workflow-level group differs from the job-level group inside
 # cloudflare-deploy-target.yml (cloudflare-target-*): the same name in both
 # makes GitHub cancel the run as a deadlock.
+# OPS-729: a push run ends after staging, so it never waits for a click. Its
+# group is not the old `cloudflare-deploy-pipeline`, so a merge's staging run is
+# not held behind an older run that still waits for a production click.
 concurrency:
-  group: cloudflare-deploy-${{ github.event_name == 'push' && 'pipeline' || inputs.target }}
+  group: cloudflare-deploy-${{ github.event_name == 'push' && 'push-staging' || inputs.target }}
   cancel-in-progress: false
 
 permissions:
@@ -156,9 +169,12 @@ jobs:
   # green. No always(), !cancelled() or failure() here: a failed or skipped
   # staging job skips this one. The rehearsal flag makes the guard refuse a
   # production deploy, so a rehearsal can never ship even if this wiring broke.
+  # Since OPS-729 only the rehearsal reaches this job: a push stops after
+  # staging, and the daily release (cloudflare-release.yml) has its own
+  # staging-then-production line with the same gate.
   production:
     needs: staging
-    if: github.event_name == 'push' || inputs.target == 'rehearse-gate'
+    if: inputs.target == 'rehearse-gate'
     uses: ./.github/workflows/cloudflare-deploy-target.yml
     with:
       target: production

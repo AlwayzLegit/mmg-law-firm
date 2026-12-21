@@ -12,7 +12,7 @@
 
 - **Front Worker** `mmg-law-firm-front` (`cloudflare/front.ts`, `wrangler.front.jsonc`) owns `www.mmg-lawfirm.com` and the apex. It serves stored pages from the R2 bucket `mmg-law-firm-cache` and calls the app Worker through a service binding.
 - **App Worker** `mmg-law-firm` (`cloudflare/worker.ts`, `wrangler.jsonc`) is the Next.js app built by OpenNext. Crons are declared in `wrangler.jsonc` and mirrored in `src/lib/cron/schedules.ts` (a test keeps them equal); they run on production only.
-- Deploys go through `.github/workflows/cloudflare-deploy.yml` and `cloudflare-deploy-target.yml`: staging first, a probe, then production behind the owner's approval click. Deploy only through these workflows, and never a branch to production.
+- Deploys go through `.github/workflows/cloudflare-deploy.yml`, `cloudflare-release.yml` and `cloudflare-deploy-target.yml`. A push to `main` deploys and probes staging only. Production ships once a day through `cloudflare-release.yml` (15:05 UTC), which prints the list of commits and OPS refs and then waits for the owner's one approval click; the urgent path is a hand run of `cloudflare-deploy.yml` with target production (OPS-729). Deploy only through these workflows, and never a branch to production.
 - Vercel is retired (its rollback window ended Nov 24, 2026). Do not add anything that depends on it.
 
 ### Three provider switches
