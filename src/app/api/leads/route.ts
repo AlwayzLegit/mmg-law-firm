@@ -12,6 +12,7 @@ import { consentTextFor } from "@/lib/i18n";
 import { LOCALE_LEAD_TAG, LOCALE_NAMES, type Locale } from "@/lib/i18n/config";
 import { detectSpam, escapeHtml, parseClientIp } from "@/lib/leads/intake";
 import { recordLastStored, recordLeadEvent } from "@/lib/leads/lead-events";
+import { channelFor } from "@/lib/leads/channel";
 import { draftForLead } from "@/lib/leads/drafts";
 import { prepForLead } from "@/lib/leads/intake-prep-store";
 import { sendPointer } from "@/lib/leads/pointer";
@@ -467,6 +468,7 @@ export async function POST(request: NextRequest) {
             kind: "case evaluation",
             receivedAt,
             adminPath: `/admin/leads/${pointerLeadId}`,
+            channel: channelFor(parsed.data) ?? undefined,
           });
           if (!pageId) return;
           const draft = await draftForLead(pointerLeadId, {
