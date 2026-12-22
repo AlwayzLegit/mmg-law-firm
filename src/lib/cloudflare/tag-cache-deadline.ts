@@ -115,7 +115,12 @@ export function withReadDeadline<T extends object>(
 
 /** The one call of an R2 bucket the count uses (same shape as held-count.ts). */
 export type TimeoutBucket = {
-  list(options: { prefix: string; limit?: number; cursor?: string }): Promise<{
+  list(options: {
+    prefix: string;
+    limit?: number;
+    cursor?: string;
+    startAfter?: string;
+  }): Promise<{
     objects: { key: string; uploaded?: Date | string }[];
     truncated: boolean;
     cursor?: string;
@@ -136,7 +141,9 @@ function markerTime(object: {
 
 /**
  * How many hangs this app absorbed in the last 24 hours (markers under
- * TIMEOUT_PREFIX). At most 1,000 keys are read. null when there is no bucket
+ * TIMEOUT_PREFIX). Keys are ISO times, so they sort oldest first: the listing
+ * starts after the 24 hour cutoff, and markers older than that (which nothing
+ * deletes) can never use up the read budget. At most 1,000 keys are read. null when there is no bucket
  * or the list fails: "not counted", never an error. A number only.
  */
 export async function readTagCacheTimeouts(
@@ -148,11 +155,13 @@ export async function readTagCacheTimeouts(
     let count = 0;
     let read = 0;
     let cursor: string | undefined;
+    const startAfter = TIMEOUT_PREFIX + new Date(now - DAY_MS).toISOString();
     do {
       const page = await bucket.list({
         prefix: TIMEOUT_PREFIX,
         limit: MAX_KEYS - read,
         cursor,
+        startAfter,
       });
       for (const object of page.objects) {
         read++;

@@ -163,6 +163,38 @@ describe("readTagCacheTimeouts (OPS-755)", () => {
     );
   });
 
+  it("starts the listing after the 24 hour cutoff, so 1,000 old markers cannot hide a recent one (Codex review of OPS-755)", async () => {
+    const old = Array.from({ length: 1000 }, (_, i) => ({
+      key: `${TIMEOUT_PREFIX}2026-11-${String(1 + (i % 28)).padStart(2, "0")}T00:00:${String(i % 60).padStart(2, "0")}.${String(i).padStart(3, "0")}Z`,
+      uploaded: new Date(now - 40 * 24 * 3600_000),
+    }));
+    const recent = {
+      key: `${TIMEOUT_PREFIX}2026-12-21T19:30:00.000Z`,
+      uploaded: new Date(now - 1800_000),
+    };
+    // A bucket like R2: keys in order, startAfter exclusive, then the limit.
+    const all = [...old, recent].sort((a, b) => (a.key < b.key ? -1 : 1));
+    const list = vi.fn(
+      async (o: { prefix: string; limit?: number; startAfter?: string }) => {
+        const rows = all.filter(
+          (r) =>
+            r.key.startsWith(o.prefix) &&
+            (o.startAfter === undefined || r.key > o.startAfter),
+        );
+        return {
+          objects: rows.slice(0, o.limit ?? 1000),
+          truncated: rows.length > (o.limit ?? 1000),
+        };
+      },
+    );
+    expect(await readTagCacheTimeouts({ list }, now)).toBe(1);
+    expect(list).toHaveBeenCalledWith(
+      expect.objectContaining({
+        startAfter: `${TIMEOUT_PREFIX}2026-12-20T20:00:00.000Z`,
+      }),
+    );
+  });
+
   it("is 0, a number, when there are no markers", async () => {
     const list = async () => ({ objects: [], truncated: false });
     expect(await readTagCacheTimeouts({ list }, now)).toBe(0);
