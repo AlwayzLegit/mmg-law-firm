@@ -67,6 +67,10 @@ export const PATH_TEST_QUIET_MS = 24 * 3_600_000;
 // than that, raise it in the same change that ships it.
 export const PATH_TEST_EXPECTED_BY = "2026-12-28T08:00:00Z";
 
+// OPS-764: the six requests whose time the monitor shows on its status page (/status, field
+// timings). Fixed names, never a path from a page. The order is the order of the run.
+export const CHECK_NAMES = ["home", "contact stored", "contact app Worker", "contact script", "practice area", "api health"];
+
 export class CheckFailed extends Error {
   constructor(path, reason) {
     super(`${path}: ${String(reason).slice(0, 200)}`);
@@ -194,20 +198,34 @@ export function checkPathTest(body, { now = Date.now(), log = () => {} } = {}) {
 
 // Runs the checks once. Returns the lines it printed (for tests); throws
 // CheckFailed on the first failure.
-export async function runChecks(get, { log = () => {}, withHealth = false, now = Date.now(), maxErrors3h = MAX_ERRORS_3H, pathTest = true } = {}) {
+//
+// OPS-764: when a timings array is given, each of the six requests of CHECK_NAMES pushes
+// { check, ms } to it, also when the request throws (a timeout is the time worth seeing). Times
+// come from clock (Date.now by default; on the Workers runtime it moves on at each I/O, so the
+// time across one awaited fetch and its body is a true wall time). No line, no order and no
+// failure condition changes.
+export async function runChecks(get, { log = () => {}, withHealth = false, now = Date.now(), maxErrors3h = MAX_ERRORS_3H, pathTest = true, timings = null, clock = Date.now } = {}) {
   const lines = [];
   const say = (line) => { lines.push(line); log(line); };
+  const timed = async (check, path) => {
+    const t0 = clock();
+    try {
+      return await get(path);
+    } finally {
+      if (Array.isArray(timings)) timings.push({ check, ms: Math.round(clock() - t0) });
+    }
+  };
 
-  expectPage("/", await get("/"), ["MMG"]);
+  expectPage("/", await timed("home", "/"), ["MMG"]);
   say("home: ok");
 
-  const contact = await get("/contact");
+  const contact = await timed("contact stored", "/contact");
   expectPage("/contact", contact, FORM_MARKERS);
   say("contact: form present (stored page)");
   expectNoFallback("/contact", contact, now, log);
   say("contact: no fallback (stored page)");
 
-  const fresh = await get("/contact?_rsc=health");
+  const fresh = await timed("contact app Worker", "/contact?_rsc=health");
   expectPage("/contact?_rsc=health", fresh, FORM_MARKERS);
   say("contact: form present (app Worker)");
   expectNoFallback("/contact?_rsc=health", fresh, now, log);
@@ -215,15 +233,15 @@ export async function runChecks(get, { log = () => {}, withHealth = false, now =
 
   const script = /\/_next\/static\/[^"'\s<>]*\.js/.exec(contact.text);
   if (!script) throw new CheckFailed("/contact", "names no script file under /_next/static/");
-  const js = await get(script[0]);
+  const js = await timed("contact script", script[0]);
   if (js.status !== 200) throw new CheckFailed(script[0], `status ${js.status}`);
   say("contact: page script loads");
 
-  expectPage("/practice-areas/car-accidents", await get("/practice-areas/car-accidents"), ["Car Accident"]);
+  expectPage("/practice-areas/car-accidents", await timed("practice area", "/practice-areas/car-accidents"), ["Car Accident"]);
   say("practice area: ok");
 
   if (withHealth) {
-    const health = await get("/api/health");
+    const health = await timed("api health", "/api/health");
     if (health.status === 404) {
       say("database: not deployed yet");
       log("::warning::/api/health answers 404: the endpoint is not deployed yet (waiting for the production deploy approval)");

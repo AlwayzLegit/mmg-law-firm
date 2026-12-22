@@ -2,6 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { CHECK_NAMES } from "./checks.mjs";
 import {
   CheckFailed,
   ERRORS_QUIET_UNTIL,
@@ -71,6 +72,27 @@ test("the good path passes, prints the proof lines and sends only GET", async ()
   assert.ok(sent.every((s) => s.method === "GET"));
   assert.ok(sent.every((s) => s.ua === USER_AGENT));
   assert.ok(sent.every((s) => !s.url.includes("/api/leads")), "never touches the lead endpoint");
+});
+
+test("OPS-764: runChecks with a timings array and a fake clock fills six entries and prints the same lines", async () => {
+  const routes = { ...goodRoutes(), "/api/health": { text: JSON.stringify({ ok: true, status: "healthy" }) } };
+  const plain = await runChecks(stub(routes).get, { withHealth: true, pathTest: false });
+  let t = 0;
+  const timings = [];
+  const timed = await runChecks(stub(routes).get, { withHealth: true, pathTest: false, timings, clock: () => (t += 7) });
+  assert.deepEqual(timed, plain);
+  assert.deepEqual(timings.map((x) => x.check), CHECK_NAMES);
+  assert.ok(timings.every((x) => x.ms === 7));
+  // Without the array nothing is recorded and nothing throws.
+  await runChecks(stub(routes).get, { withHealth: true, pathTest: false, clock: () => 1 });
+});
+
+test("OPS-764: a request that fails is still timed", async () => {
+  const routes = goodRoutes();
+  routes["/practice-areas/car-accidents"] = { text: "oops", status: 500 };
+  const timings = [];
+  await assert.rejects(() => runChecks(stub(routes).get, { timings, clock: () => 0 }), CheckFailed);
+  assert.deepEqual(timings.map((x) => x.check), ["home", "contact stored", "contact app Worker", "contact script", "practice area"]);
 });
 
 test("a 404 fails", async () => {

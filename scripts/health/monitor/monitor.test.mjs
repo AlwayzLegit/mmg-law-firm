@@ -3,11 +3,11 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
-import { FORM_MARKERS } from "../checks.mjs";
+import { CHECK_NAMES, FORM_MARKERS } from "../checks.mjs";
 import { alertsConfigured, composeAlert, sendAlert } from "./alert.mjs";
 import { RETRY_WAIT_MS, handleFetch, runChecksTwice, runRound } from "./handler.mjs";
 import { STATUS_URL, alertFor, fileAlert } from "./inbox.mjs";
-import { HOUR_MS, MAX_KEPT, REMINDER_MS, nextRound, nextRows, quietHours, quietUntilMs } from "./round.mjs";
+import { HOUR_MS, MAX_KEPT, REMINDER_MS, TIMING_ROUNDS_KEPT, nextRound, nextRows, quietHours, quietUntilMs } from "./round.mjs";
 import { STATUS_MAX_AGE_MS, publicStatus, words } from "./status.mjs";
 
 const SITE = "https://www.mmg-lawfirm.com";
@@ -155,7 +155,7 @@ test("a failed check is tried once more after 30 seconds, and a second failure c
 
 test("an error that is not a CheckFailed is a failed round with the fixed reason probe error", async () => {
   const r = await runChecksTwice({ SITE_URL: SITE }, { fetchImpl: async () => new Response("x", { status: 200 }), sleep: async () => {}, now: () => { throw new Error("boom"); } });
-  assert.deepEqual(r, { ok: false, lines: [], failure: "probe error" });
+  assert.deepEqual(r, { ok: false, lines: [], failure: "probe error", timings: [] });
 });
 
 // ----------------------------------------------------------------- alerts
@@ -460,7 +460,7 @@ test("the real monitor never rehearses: without REHEARSAL it asks the site", asy
 
 // ----------------------------------------------------------------- status
 
-const FIELDS = ["alerts", "checkedAt", "failingSince", "firstRoundAt", "incidents", "lastFailure", "lines", "ok", "quietUntil", "rowAlerts", "streak", "v", "wouldHaveFiled", "wouldHaveRaised"];
+const FIELDS = ["alerts", "checkedAt", "failingSince", "firstRoundAt", "incidents", "lastFailure", "lines", "ok", "quietUntil", "rowAlerts", "streak", "timings", "v", "wouldHaveFiled", "wouldHaveRaised"];
 
 test("/status holds only the fixed fields and never what the stored state adds", async () => {
   const { env, poke } = fakeEnv();
@@ -481,6 +481,87 @@ test("/status holds only the fixed fields and never what the stored state adds",
   assert.deepEqual(body.wouldHaveFiled, []);
   assert.equal(body.firstRoundAt, new Date(T0).toISOString());
   assert.equal(body.quietUntil, new Date(T0 + 24 * HOUR_MS).toISOString());
+});
+
+// ---------------------------------------------------------- OPS-764: check times
+
+// A clock that moves 10 ms per reading, so each of the two readings around a request gives 10.
+function stepClock(step = 10) {
+  let t = 0;
+  return () => (t += step);
+}
+
+test("OPS-764: a passing round shows the six checks in the order of CHECK_NAMES, each a whole number of ms", async () => {
+  const { env, peek } = fakeEnv();
+  const stub = stubFetch(goodRoutes());
+  await runRound(env, { now: T0, fetchImpl: stub.fetchImpl, alertFetch: async () => new Response("{}"), sleep: async () => {}, log: () => {}, clock: stepClock(12.4) });
+  const res = await handleFetch(new Request("https://m.example/status"), env, T0 + 60_000);
+  const body = await res.json();
+  assert.deepEqual(body.timings.map((t) => t.check), CHECK_NAMES);
+  assert.equal(CHECK_NAMES.length, 6);
+  for (const t of body.timings) {
+    assert.ok(Number.isInteger(t.ms) && t.ms >= 0 && t.ms <= 60_000, JSON.stringify(t));
+    assert.ok(Number.isInteger(t.max3h) && t.max3h >= t.ms, JSON.stringify(t));
+  }
+  // The lines do not change: the last one is still "health: OK".
+  assert.equal(body.lines.at(-1), "health: OK");
+  assert.ok(peek().timings["contact app Worker"] >= 0);
+});
+
+test("OPS-764: a request that times out still shows its time, and only the checks reached", async () => {
+  const routes = goodRoutes();
+  const fetchImpl = async (url, init) => {
+    if (url === `${SITE}/contact?_rsc=health`) throw new DOMException("timed out", "TimeoutError");
+    return stubFetch(routes).fetchImpl(url, init);
+  };
+  const r = await runChecksTwice({ SITE_URL: SITE }, { fetchImpl, sleep: async () => {}, clock: stepClock(10) });
+  assert.equal(r.ok, false);
+  assert.match(r.failure, /contact\?_rsc=health: no answer \(TimeoutError\)/);
+  assert.deepEqual(r.timings.map((t) => t.check), ["home", "contact stored", "contact app Worker"]);
+  assert.equal(r.timings.at(-1).ms, 10);
+});
+
+test("OPS-764: a stored unknown check name, a string or an out of range time never reaches /status", () => {
+  const state = nextRound(null, { ...PASS, timings: [
+    { check: "home", ms: 120.6 },
+    { check: "/secret/path", ms: 5 },
+    { check: "contact stored", ms: "7" },
+    { check: "contact script", ms: -1 },
+    { check: "practice area", ms: 60_001 },
+    { check: "api health", ms: Number.NaN },
+  ] }, T0, "24").state;
+  assert.deepEqual(state.timings, { home: 121 });
+  const poked = { ...state, timings: { ...state.timings, "<b>x</b>": 4, "contact stored": "7" } };
+  const body = publicStatus(poked, T0 + 1000, { alertsConfigured: false, quietHours: "24" }).body;
+  assert.deepEqual(body.timings, [{ check: "home", ms: 121, max3h: 121 }]);
+  assert.ok(!JSON.stringify(body).includes("secret") && !JSON.stringify(body).includes("<b>"));
+});
+
+test("OPS-764: max3h is the highest time of the last 12 rounds", () => {
+  let state = null;
+  const times = [200, 5000, 100, 90, 80, 70, 60, 50, 40, 30, 20, 10, 15];
+  times.forEach((ms, i) => {
+    state = nextRound(state, { ...PASS, timings: [{ check: "contact app Worker", ms }] }, T0 + i * 15 * 60_000, "24").state;
+  });
+  assert.equal(state.timingHistory.length, TIMING_ROUNDS_KEPT);
+  const at = (i) => publicStatus(state, T0 + i * 15 * 60_000, { alertsConfigured: false, quietHours: "24" }).body.timings;
+  // 13 rounds were run, so the first (200) has left the 12 kept, but 5000 is still in.
+  assert.deepEqual(at(12), [{ check: "contact app Worker", ms: 15, max3h: 5000 }]);
+  // One more round pushes 5000 out.
+  state = nextRound(state, { ...PASS, timings: [{ check: "contact app Worker", ms: 25 }] }, T0 + 13 * 15 * 60_000, "24").state;
+  assert.deepEqual(at(13), [{ check: "contact app Worker", ms: 25, max3h: 100 }]);
+});
+
+test("OPS-764: a stored state without the fields (as today's) gives timings [] and never an error", () => {
+  const old = { firstRoundAt: T0, checkedAt: T0, ok: true, streak: 0, since: null, lines: ["home: ok"], lastFailure: null, incidents: [], wouldHaveRaised: [], open: null };
+  assert.deepEqual(publicStatus(old, T0 + 1000, { alertsConfigured: false, quietHours: "24" }).body.timings, []);
+  for (const bad of [null, "x", 5, { timings: "no", timingHistory: "no" }, { timings: { home: 5 }, timingHistory: [null, 3, { t: "x" }] }]) {
+    const out = publicStatus(bad, T0, { alertsConfigured: false, quietHours: "24" }).body.timings;
+    assert.ok(Array.isArray(out));
+  }
+  // A round with no times (a rehearsal) keeps the history it had.
+  const next = nextRound({ ...old, timingHistory: [{ at: T0, t: { home: 9 } }] }, { ...PASS, timings: [] }, T0 + 1, "24").state;
+  assert.equal(next.timingHistory.length, 1);
 });
 
 test("/status answers 503 for an empty or stale state and 404 for everything else", async () => {

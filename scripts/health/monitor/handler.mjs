@@ -11,7 +11,7 @@ import { publicStatus, words } from "./status.mjs";
 export const RETRY_WAIT_MS = 30_000;
 
 /** The one result a rehearsal round uses: no request to the site, a forced failure. */
-export const REHEARSAL_RESULT = { ok: false, lines: [], failure: "rehearsal: forced failure" };
+export const REHEARSAL_RESULT = { ok: false, lines: [], failure: "rehearsal: forced failure", timings: [] };
 
 const stub = (env) => env.MONITOR_STATE.get(env.MONITOR_STATE.idFromName("monitor"));
 const sleepReal = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -19,22 +19,25 @@ const sleepReal = (ms) => new Promise((r) => setTimeout(r, ms));
 /**
  * Runs the checks once, and once more after 30 seconds when a check failed, as
  * probe.mjs does. Any other error is a failed round with the fixed reason
- * "probe error". Returns { ok, lines, failure }. Never throws.
+ * "probe error". Returns { ok, lines, failure, timings }: timings (OPS-764) are the
+ * { check, ms } of the last attempt, also for the requests that failed. Never throws.
  */
-export async function runChecksTwice(env, { fetchImpl = fetch, sleep = sleepReal, now = Date.now } = {}) {
+export async function runChecksTwice(env, { fetchImpl = fetch, sleep = sleepReal, now = Date.now, clock = Date.now } = {}) {
   const get = makeGet(env.SITE_URL, fetchImpl);
   let failure = "check failed";
+  let timings = [];
   for (let attempt = 1; attempt <= 2; attempt++) {
+    timings = [];
     try {
-      const lines = await runChecks(get, { withHealth: true, now: now() });
-      return { ok: true, lines, failure: null };
+      const lines = await runChecks(get, { withHealth: true, now: now(), timings, clock });
+      return { ok: true, lines, failure: null, timings };
     } catch (e) {
-      if (!(e instanceof CheckFailed)) return { ok: false, lines: [], failure: "probe error" };
+      if (!(e instanceof CheckFailed)) return { ok: false, lines: [], failure: "probe error", timings };
       failure = words(e.message);
       if (attempt === 1) await sleep(RETRY_WAIT_MS);
     }
   }
-  return { ok: false, lines: [], failure };
+  return { ok: false, lines: [], failure, timings };
 }
 
 /**
@@ -50,7 +53,7 @@ export async function runRound(env, deps = {}) {
   const log = deps.log ?? console.log;
   const rehearsal = env.REHEARSAL === "1";
   const s = stub(env);
-  const result = rehearsal ? REHEARSAL_RESULT : await runChecksTwice(env, { fetchImpl: deps.fetchImpl, sleep: deps.sleep });
+  const result = rehearsal ? REHEARSAL_RESULT : await runChecksTwice(env, { fetchImpl: deps.fetchImpl, sleep: deps.sleep, clock: deps.clock });
   const prev = await s.get();
   const { state, events } = nextRound(prev, result, now, env.QUIET_HOURS, { skipQuiet: rehearsal });
   const { rows, toFile } = nextRows(prev && prev.rows, { bound: Boolean(env.CREW_INTAKE), events, now, rehearsal });
