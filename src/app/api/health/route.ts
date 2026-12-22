@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { publicHealth } from "@/lib/health";
 import { cachedHealth } from "@/lib/health-cache";
 import { getHeldBucket } from "@/lib/leads/held-bucket";
+import { readTagCacheTimeouts } from "@/lib/cloudflare/tag-cache-deadline";
 import { readHeldLeads } from "@/lib/leads/held-count";
 
 export const runtime = "nodejs";
@@ -26,14 +27,27 @@ export const dynamic = "force-dynamic";
  * The body is built at most once every 15 seconds per isolate (audit MMG-M7,
  * src/lib/health-cache.ts), so a loop of requests cannot turn into a loop of
  * database and R2 reads. The answer to the client is still never stored.
+ *
+ * `tagCacheTimeouts24h` (OPS-755) is how many times in the last 24 hours a
+ * tag cache read hit its 2 second deadline and was answered without waiting
+ * (src/lib/cloudflare/tag-cache-deadline.ts), or null when it cannot be
+ * counted. A number or null only; it never changes `ok`, `failing` or the
+ * status code.
  */
 export async function GET() {
   const body = await cachedHealth(async () => {
-    const [health, held] = await Promise.all([
+    const bucketRead = getHeldBucket();
+    const [health, held, tagCacheTimeouts24h] = await Promise.all([
       publicHealth(),
-      getHeldBucket().then((bucket) => readHeldLeads(bucket)),
+      bucketRead.then((bucket) => readHeldLeads(bucket)),
+      bucketRead.then((bucket) => readTagCacheTimeouts(bucket)),
     ]);
-    return { ...health, heldLeads: held.count, heldLeadsStale: held.stale };
+    return {
+      ...health,
+      heldLeads: held.count,
+      heldLeadsStale: held.stale,
+      tagCacheTimeouts24h,
+    };
   });
   return NextResponse.json(body, {
     status: body.ok ? 200 : 503,

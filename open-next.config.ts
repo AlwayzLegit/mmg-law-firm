@@ -5,6 +5,7 @@ import doShardedTagCache from "@opennextjs/cloudflare/overrides/tag-cache/do-sha
 
 import { purgeStoredPages, type PurgeBucket } from "./src/lib/cloudflare/page-purge";
 import { getPageRenderer, warmStoredPages } from "./src/lib/cloudflare/page-warm";
+import { TIMEOUT_PREFIX, withReadDeadline } from "./src/lib/cloudflare/tag-cache-deadline";
 
 type PurgeEnv = {
   NEXT_INC_CACHE_R2_BUCKET: PurgeBucket & { put(key: string, value: ArrayBuffer): Promise<unknown> };
@@ -47,6 +48,30 @@ tagCache.writeTags = async (tags) => {
     console.error("[page-purge] failed", err);
   }
 };
+
+/**
+ * OPS-755: one stuck tag cache shard held the lead form page for over 15 s on
+ * 2026-12-21, because OpenNext awaits every shard read with no timeout. The
+ * three read methods now answer as OpenNext does on an error after 2 s, and
+ * skip the reads for 60 s after a hang (src/lib/cloudflare/tag-cache-deadline.ts).
+ * Each absorbed hang leaves an empty marker object named by its time in R2,
+ * counted as tagCacheTimeouts24h on /api/health. writeTags is not touched.
+ */
+withReadDeadline(tagCache, {
+  onTimeout: () => {
+    try {
+      const { env, ctx } = getCloudflareContext();
+      const bucket = (env as unknown as PurgeEnv).NEXT_INC_CACHE_R2_BUCKET;
+      ctx.waitUntil(
+        Promise.resolve(
+          bucket.put(TIMEOUT_PREFIX + new Date().toISOString(), new ArrayBuffer(0)),
+        ).catch((err) => console.error("[tag-cache-deadline] marker failed", err)),
+      );
+    } catch (err) {
+      console.error("[tag-cache-deadline] marker failed", err);
+    }
+  },
+});
 
 /**
  * OpenNext → Cloudflare Workers build (docs/cloudflare-migration-plan.md).
