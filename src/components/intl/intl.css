@@ -42,11 +42,11 @@
   padding: 8px 0;
   font-size: clamp(14px, 1.1vw, 16.5px);
   white-space: nowrap;
-  color: #eeece8;
+  color: var(--mmg-ivory-on-ink);
 }
 .intl-nav a:hover,
 .intl-nav a[aria-current="page"] {
-  color: #e8c384;
+  color: var(--mmg-gold);
 }
 .intl-nav a[aria-current="page"]::after {
   content: "";
@@ -55,10 +55,10 @@
   right: 0;
   bottom: -2px;
   height: 2px;
-  background: #e8c384;
+  background: var(--mmg-gold);
 }
 .intl-nav-en {
-  border: 1px solid #554630;
+  border: 1px solid var(--mmg-gold);
   border-radius: 2px;
   padding: 6px 10px !important;
   font-size: 13.5px !important;
@@ -77,8 +77,8 @@
 
 /* page */
 .intl-page {
-  background: #fbf8f1;
-  color: #131a20;
+  background: var(--mmg-ivory);
+  color: var(--mmg-ink);
 }
 .intl-wrap {
   max-width: 1536px;
@@ -99,7 +99,7 @@
   font-weight: 700;
   letter-spacing: 0.14em;
   text-transform: uppercase;
-  color: #83601d;
+  color: var(--mmg-bronze);
 }
 .intl-h1 {
   margin-top: 16px;
@@ -112,7 +112,7 @@
   margin-top: 18px;
   font-size: clamp(18px, 1.6vw, 23px);
   line-height: 1.45;
-  color: #2b343b;
+  color: var(--mmg-text);
   max-width: 44ch;
 }
 .intl-ctas {
@@ -134,28 +134,28 @@
   transition: background 0.2s, color 0.2s;
 }
 .intl-btn-primary {
-  background: #86662f;
-  color: #fff8e8;
+  background: var(--mmg-bronze);
+  color: var(--mmg-card);
 }
 .intl-btn-primary:hover {
-  background: #6f4512;
+  background: var(--mmg-bronze-hover);
 }
 .intl-btn-secondary {
-  border: 1.5px solid #d5b174;
-  color: #131a20;
+  border: 1.5px solid var(--mmg-bronze);
+  color: var(--mmg-ink);
 }
 .intl-btn-secondary:hover {
-  background: #f4ecdb;
+  background: var(--mmg-sand);
 }
 .intl-fee {
   margin-top: 22px;
   font-size: 17px;
-  color: #2b343b;
+  color: var(--mmg-text);
 }
 .intl-fee strong {
-  color: #131a20;
+  color: var(--mmg-ink);
   font-weight: 400;
-  border-bottom: 2px solid #e8c384;
+  border-bottom: 2px solid var(--mmg-bronze);
 }
 .intl-hero-art {
   justify-self: center;
@@ -175,8 +175,8 @@
   padding-top: clamp(44px, 6vw, 80px);
 }
 .intl-section-dark {
-  background: #12171b;
-  color: #eeece8;
+  background: var(--mmg-ink);
+  color: var(--mmg-ivory-on-ink);
   padding-bottom: clamp(44px, 6vw, 80px);
   margin-top: clamp(44px, 6vw, 80px);
 }
@@ -195,15 +195,15 @@
 .intl-card {
   display: block;
   padding: 24px 24px 26px;
-  border: 1px solid #e3d6bb;
+  border: 1px solid var(--mmg-line);
   border-radius: 2px;
-  background: #fffdf8;
+  background: var(--mmg-card);
   color: inherit;
   text-decoration: none;
   transition: border-color 0.2s, transform 0.2s;
 }
 a.intl-card:hover {
-  border-color: #b98b35;
+  border-color: var(--mmg-bronze);
   transform: translateY(-2px);
 }
 .intl-card h3 {
@@ -215,20 +215,20 @@ a.intl-card:hover {
   margin-top: 10px;
   font-size: 16px;
   line-height: 1.55;
-  color: #3a434a;
+  color: var(--mmg-muted);
 }
 .intl-card .intl-card-more {
   display: inline-block;
   margin-top: 14px;
   font-size: 14px;
-  color: #83601d;
+  color: var(--mmg-bronze);
 }
 .intl-section-dark .intl-card {
-  background: #1b2228;
-  border-color: #2e3a44;
+  background: var(--mmg-ink);
+  border-color: var(--mmg-muted);
 }
 .intl-section-dark .intl-card p {
-  color: #c9c4b8;
+  color: var(--mmg-muted-on-ink);
 }
 .intl-two {
   display: grid;
@@ -243,30 +243,30 @@ a.intl-card:hover {
 .intl-prose p {
   font-size: 17.5px;
   line-height: 1.6;
-  color: #2b343b;
+  color: var(--mmg-text);
   margin-top: 12px;
 }
 .intl-prose a {
-  color: #83601d;
+  color: var(--mmg-bronze);
 }
 .intl-notice {
   margin-top: clamp(44px, 6vw, 80px);
   padding: 18px 22px;
-  border-left: 3px solid #e8c384;
-  background: #f4ecdb;
+  border-left: 3px solid var(--mmg-bronze);
+  background: var(--mmg-sand);
   font-size: 15px;
   line-height: 1.55;
-  color: #3a434a;
+  color: var(--mmg-muted);
 }
 .intl-notice strong {
   font-weight: 400;
-  color: #131a20;
+  color: var(--mmg-ink);
 }
 .intl-form-box {
   margin-top: 28px;
-  border: 1px solid #e3d6bb;
+  border: 1px solid var(--mmg-line);
   border-radius: 2px;
-  background: #fffdf8;
+  background: var(--mmg-card);
   padding: clamp(20px, 3vw, 36px);
 }
 .intl-contact-grid {
@@ -291,7 +291,7 @@ a.intl-card:hover {
   font-weight: 700;
   letter-spacing: 0.12em;
   text-transform: uppercase;
-  color: #83601d;
+  color: var(--mmg-bronze);
 }
 .intl-aside dd {
   margin-top: 6px;
@@ -299,7 +299,7 @@ a.intl-card:hover {
   line-height: 1.5;
 }
 .intl-aside dd a {
-  color: #131a20;
+  color: var(--mmg-ink);
 }
 .intl-steps {
   margin-top: 12px;
@@ -314,21 +314,21 @@ a.intl-card:hover {
   gap: 10px;
   font-size: 16px;
   line-height: 1.5;
-  color: #2b343b;
+  color: var(--mmg-text);
 }
 .intl-steps li::before {
   content: "—";
-  color: #b98b35;
+  color: var(--mmg-bronze);
 }
 .intl-breadcrumb {
   display: flex;
   gap: 12px;
   padding-top: 28px;
   font-size: 16px;
-  color: #3a434a;
+  color: var(--mmg-muted);
 }
 .intl-breadcrumb a {
-  color: #83601d;
+  color: var(--mmg-bronze);
   text-decoration: none;
 }
 .intl-page-bottom {
@@ -349,8 +349,8 @@ a.intl-card:hover {
   margin-top: 6px;
 }
 .v3f-langs-links a[aria-current="true"] {
-  color: #e8c384;
-  border-bottom: 1px solid #e8c384;
+  color: var(--mmg-gold);
+  border-bottom: 1px solid var(--mmg-gold);
 }
 
 /* .v3-page a (gold, made for the English pages' dark sections) outranks
@@ -358,41 +358,65 @@ a.intl-card:hover {
    cards and inline links gold on ivory (contrast 1.5:1). Restate them at
    .intl-page.v3-page specificity; dark sections keep the gold. */
 .intl-page.v3-page a {
-  color: #83601d;
+  color: var(--mmg-bronze);
 }
 .intl-page.v3-page a:hover {
-  color: #6f4512;
+  color: var(--mmg-bronze-hover);
 }
 .intl-page.v3-page .intl-section-dark a {
-  color: #e8c384;
+  color: var(--mmg-gold);
 }
 .intl-page.v3-page .intl-btn-primary,
 .intl-page.v3-page .intl-btn-primary:hover {
-  color: #fff8e8;
+  color: var(--mmg-card);
 }
 .intl-page.v3-page .intl-btn-secondary,
 .intl-page.v3-page .intl-btn-secondary:hover {
-  color: #131a20;
+  color: var(--mmg-ink);
 }
 .intl-page.v3-page .intl-card {
-  color: #131a20;
+  color: var(--mmg-ink);
 }
 .intl-page.v3-page .intl-section-dark .intl-card {
-  color: #eeece8;
+  color: var(--mmg-ivory-on-ink);
 }
 .intl-page.v3-page .intl-card .intl-card-more {
-  color: #83601d;
+  color: var(--mmg-bronze);
 }
 .intl-page.v3-page .intl-section-dark .intl-card .intl-card-more {
-  color: #e8c384;
+  color: var(--mmg-gold);
 }
 
 /* Armenian headings carry long words ("խորհրդատվության" is 336px at 36px)
    that overflowed the 332px heading box on a 375px phone and broke
    mid-word. Scale with the viewport on small screens so the longest word
-   fits down to 320px. */
+   fits down to 320px. At weight 600 (OPS-694) the word is 9.70 times the
+   font size wide, so 9vw is the largest whole vw that fits at 320 (28.8px,
+   279 of 280px) and at 375 (33.8px, 327 of 335px). */
 @media (max-width: 600px) {
   .lang-hy .intl-h1 {
-    font-size: clamp(28px, 9.2vw, 36px);
+    font-size: clamp(28px, 9vw, 36px);
   }
+}
+
+/* OPS-694: the brand kit's type rules for the localized pages. Armenian
+   headings at weight 600 and line height 1.3, Armenian eyebrows neither
+   uppercased nor tracked, Russian headings on the Georgia token. */
+.lang-hy .intl-page .intl-h1,
+.lang-hy .intl-page .intl-h2,
+.lang-hy .intl-page .intl-card h3 {
+  font-family: var(--mmg-font-heading-armenian);
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: 0;
+}
+.lang-hy .intl-eyebrow,
+.lang-hy .intl-aside dt {
+  text-transform: none;
+  letter-spacing: normal;
+}
+.lang-ru .intl-page .intl-h1,
+.lang-ru .intl-page .intl-h2,
+.lang-ru .intl-page .intl-card h3 {
+  font-family: var(--mmg-font-heading-russian);
 }

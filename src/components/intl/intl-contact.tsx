@@ -42,7 +42,7 @@ export function IntlContact({ locale }: { locale: RoutedLocale }) {
               <dd>{t.contact.hours}</dd>
             </dl>
             <div>
-              <h2 className="intl-h2" style={{ fontSize: 24 }}>{t.contact.whatToExpectTitle}</h2>
+              <h2 className="intl-h2" style={{ fontSize: 25 }}>{t.contact.whatToExpectTitle}</h2>
               <ul className="intl-steps">
                 <li>{t.contact.whatToExpect.call}</li>
                 <li>{t.contact.whatToExpect.free}</li>

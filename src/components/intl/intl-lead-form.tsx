@@ -20,9 +20,7 @@ export function IntlLeadForm({ locale, id }: { locale: RoutedLocale; id?: string
       submitLabel={f.submit}
       formStyle={{ display: "grid", gap: 18 }}
       rowStyle={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(min(100%,240px),1fr))", gap: 18 }}
-      inputStyle={{ height: 52, border: "1px solid #d6cdbd", fontSize: 17, outline: "none" }}
-      textareaStyle={{ minHeight: 128, border: "1px solid #d6cdbd", fontSize: 17 }}
-      buttonStyle={{ height: 62, background: "#86662f", color: "#fff8e8", fontSize: "clamp(18px,1.5vw,22px)", whiteSpace: "normal", textAlign: "center" }}
+      buttonStyle={{ height: 62, background: "var(--mmg-bronze)", color: "var(--mmg-card)", fontSize: "clamp(18px,1.5vw,22px)", whiteSpace: "normal", textAlign: "center" }}
       fields={[
         { name: "name", placeholder: f.fullName, required: true, tag: "input", row: true },
         { name: "phone", placeholder: f.phone, required: true, tag: "input", row: true },
