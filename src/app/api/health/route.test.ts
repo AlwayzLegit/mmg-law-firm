@@ -40,10 +40,11 @@ import * as routeModule from "./route";
 import { DATABASE_TIMEOUT_MS, classifyDatabaseFailure } from "@/lib/health";
 
 const { GET } = routeModule;
-// Eleven keys since MMG-L1: the five of OPS-27, two server-error counts (OPS-21),
+// Twelve keys since OPS-755: the five of OPS-27, two server-error counts (OPS-21),
 // the leads block (OPS-372), the number of held enquiries (OPS-399), the
-// database in use (db, OPS-467) and the number of held enquiries older than
-// two hours (heldLeadsStale, MMG-L1).
+// database in use (db, OPS-467), the number of held enquiries older than
+// two hours (heldLeadsStale, MMG-L1) and the tag cache hangs absorbed in the
+// last 24 hours (tagCacheTimeouts24h, OPS-755).
 const HEALTHY_KEYS = [
   "db",
   "env",
@@ -55,10 +56,11 @@ const HEALTHY_KEYS = [
   "leads",
   "ok",
   "status",
+  "tagCacheTimeouts24h",
   "timestamp",
 ];
 
-// Twelve keys while the database check fails (OPS-348): the eleven and databaseFailure.
+// Thirteen keys while the database check fails (OPS-348): the twelve and databaseFailure.
 const FAILING_KEYS = [...HEALTHY_KEYS, "databaseFailure"].sort();
 
 const PATH_TEST = {
@@ -109,7 +111,7 @@ describe("GET /api/health", () => {
   });
   afterEach(() => vi.restoreAllMocks());
 
-  it("answers 200 healthy with only the eleven keys, and reads one published row", async () => {
+  it("answers 200 healthy with only the twelve keys, and reads one published row", async () => {
     const res = await GET();
     const body = await res.json();
     expect(res.status).toBe(200);
@@ -275,6 +277,52 @@ describe("GET /api/health", () => {
     expect(body.ok).toBe(true);
     expect(body.heldLeads).toBe(2);
     expect(body.heldLeadsStale).toBe(1);
+  });
+
+  it("shows tagCacheTimeouts24h as a number (0 with no markers), counts only the last 24 hours, and never lets it change ok (OPS-755)", async () => {
+    let body = await (await GET()).json();
+    expect(body.tagCacheTimeouts24h).toBe(0);
+    const now = Date.now();
+    mocks.heldBucket.mockResolvedValue({
+      list: async ({ prefix }: { prefix: string }) => ({
+        objects:
+          prefix === "diagnostics/tag-cache-timeouts/"
+            ? [
+                {
+                  key: "diagnostics/tag-cache-timeouts/a",
+                  uploaded: new Date(now - 3600_000),
+                },
+                {
+                  key: "diagnostics/tag-cache-timeouts/b",
+                  uploaded: new Date(now - 30 * 3600_000),
+                },
+              ]
+            : [],
+        truncated: false,
+      }),
+    });
+    const res = await GET();
+    body = await res.json();
+    expect(res.status).toBe(200);
+    expect(body.ok).toBe(true);
+    expect(body.failing).toEqual([]);
+    expect(body.tagCacheTimeouts24h).toBe(1);
+    expect(body.heldLeads).toBe(0);
+    expect(JSON.stringify(body)).not.toContain("diagnostics/");
+  });
+
+  it("answers tagCacheTimeouts24h null when there is no bucket or the list throws, and stays healthy (OPS-755)", async () => {
+    mocks.heldBucket.mockResolvedValue(null);
+    const none = await (await GET()).json();
+    expect(none.tagCacheTimeouts24h).toBeNull();
+    mocks.heldBucket.mockResolvedValue({
+      list: async () => {
+        throw new Error("r2 down");
+      },
+    });
+    const res = await GET();
+    expect(res.status).toBe(200);
+    expect((await res.json()).tagCacheTimeouts24h).toBeNull();
   });
 
   it("answers heldLeads null when there is no bucket or the list throws, and stays healthy", async () => {

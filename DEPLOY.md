@@ -683,6 +683,10 @@ Neither builds or deploys the app, sets secrets or pre-loads pages. The build id
 
 A crawler (the daily Semrush Site Audit) can find thousands of stale pages at once, and each one queues a background refresh that reads the database. `wrangler.jsonc` (production and staging) sets three vars that cap that queue: `MAX_REVALIDATE_CONCURRENCY` 2 (queue shards, OpenNext default 10), `NEXT_CACHE_DO_QUEUE_MAX_REVALIDATION` 2 (refreshes at once per shard, default 5) and `NEXT_CACHE_DO_QUEUE_MAX_RETRIES` 2 (default 6). That is at most 4 refreshes at once instead of 50. No page's `revalidate` time changed. A test in `src/lib/cron/schedules.test.ts` keeps both environments equal. If a stale page refreshes too slowly, raise the numbers; reverting the change puts back OpenNext's defaults.
 
+## A stuck tag cache shard no longer holds a page render (OPS-755)
+
+On 2026-12-21 the lead form page took over 15 s to render because one `DOShardedTagCache` shard stopped answering for about a minute (Workers Logs, OPS-758). OpenNext awaits every shard a page's tags fall in with no timeout, so a call that never answers held the page. `open-next.config.ts` now wraps the three read methods (`getLastRevalidated`, `hasBeenRevalidated`, `isStale`) with `withReadDeadline` (`src/lib/cloudflare/tag-cache-deadline.ts`): a read that has not answered after 2 s gets the answer OpenNext gives when a read fails (0 or false, serve the cached entry), and after one timeout the isolate skips tag reads for 60 s. An admin edit can therefore show late on a page for up to a minute in that isolate. `writeTags` is not touched. Each absorbed hang leaves an empty object named by its time under `diagnostics/tag-cache-timeouts/` in the cache bucket (no path, tag or visitor data), and `/api/health` shows the last 24 hours as `tagCacheTimeouts24h` (a number, or null when it cannot be counted; it never changes `ok`). Way back: revert the merge commit and ship it alone through the by-hand target production; the marker objects can stay.
+
 ## D1 functions in code (OPS-364, part 2a of OPS-353)
 
 `src/lib/db/d1Rpcs.ts` ports the six Postgres functions the app calls through

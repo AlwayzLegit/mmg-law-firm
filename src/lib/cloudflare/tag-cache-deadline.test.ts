@@ -1,0 +1,201 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import {
+  TAG_READ_DEADLINE_MS,
+  TAG_READ_SKIP_MS,
+  TIMEOUT_PREFIX,
+  readTagCacheTimeouts,
+  withReadDeadline,
+} from "./tag-cache-deadline";
+
+const never = () => new Promise<never>(() => {});
+
+type Method = (...args: unknown[]) => Promise<unknown>;
+type Cache = {
+  getLastRevalidated: Method;
+  hasBeenRevalidated: Method;
+  isStale: Method;
+  writeTags: Method;
+};
+
+function makeCache(overrides: Partial<Cache> = {}): Cache {
+  return {
+    getLastRevalidated: vi.fn(async () => 1234),
+    hasBeenRevalidated: vi.fn(async () => true),
+    isStale: vi.fn(async () => true),
+    writeTags: vi.fn(async () => {}),
+    ...overrides,
+  };
+}
+
+describe("withReadDeadline (OPS-755)", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-21T18:48:00.000Z"));
+  });
+  afterEach(() => vi.useRealTimers());
+
+  it("uses the 2 s deadline and 60 s skip the plan names", () => {
+    expect(TAG_READ_DEADLINE_MS).toBe(2000);
+    expect(TAG_READ_SKIP_MS).toBe(60000);
+    expect(TIMEOUT_PREFIX).toBe("diagnostics/tag-cache-timeouts/");
+  });
+
+  it("(a) passes a fast answer through unchanged for all three methods", async () => {
+    const cache = makeCache();
+    const onTimeout = vi.fn();
+    withReadDeadline(cache, { onTimeout });
+    expect(await cache.getLastRevalidated(["t"])).toBe(1234);
+    expect(await cache.hasBeenRevalidated(["t"])).toBe(true);
+    expect(await cache.isStale(["t"])).toBe(true);
+    expect(onTimeout).not.toHaveBeenCalled();
+  });
+
+  it("(b) answers 0 or false at 2,000 ms for a read that never settles, and calls onTimeout once", async () => {
+    const cache = makeCache({
+      getLastRevalidated: vi.fn(never),
+      hasBeenRevalidated: vi.fn(never),
+      isStale: vi.fn(never),
+    });
+    const onTimeout = vi.fn();
+    withReadDeadline(cache, { onTimeout });
+    const a = cache.getLastRevalidated(["t"]);
+    const b = cache.hasBeenRevalidated(["t"]);
+    const c = cache.isStale(["t"]);
+    await vi.advanceTimersByTimeAsync(1999);
+    expect(onTimeout).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await a).toBe(0);
+    expect(await b).toBe(false);
+    expect(await c).toBe(false);
+    expect(onTimeout).toHaveBeenCalledTimes(1);
+    expect(onTimeout).toHaveBeenCalledWith("getLastRevalidated");
+  });
+
+  it("(c) the next call within 60 s answers at once without calling the original", async () => {
+    const original = vi.fn(never);
+    const cache = makeCache({ getLastRevalidated: original });
+    withReadDeadline(cache);
+    const first = cache.getLastRevalidated(["t"]);
+    await vi.advanceTimersByTimeAsync(2000);
+    await first;
+    expect(original).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(await cache.getLastRevalidated(["t"])).toBe(0);
+    expect(await cache.isStale(["t"])).toBe(false);
+    expect(original).toHaveBeenCalledTimes(1);
+  });
+
+  it("(d) after 60 s the original is called again", async () => {
+    const original = vi.fn(never);
+    const cache = makeCache({ getLastRevalidated: original });
+    withReadDeadline(cache);
+    const first = cache.getLastRevalidated(["t"]);
+    await vi.advanceTimersByTimeAsync(2000);
+    await first;
+    await vi.advanceTimersByTimeAsync(60_000);
+    const second = cache.getLastRevalidated(["t"]);
+    expect(original).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(await second).toBe(0);
+  });
+
+  it("(e) a rejected original rejects as before, and starts no skip window", async () => {
+    const original = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("shard error"))
+      .mockResolvedValueOnce(77);
+    const cache = makeCache({ getLastRevalidated: original });
+    const onTimeout = vi.fn();
+    withReadDeadline(cache, { onTimeout });
+    await expect(cache.getLastRevalidated(["t"])).rejects.toThrow(
+      "shard error",
+    );
+    expect(await cache.getLastRevalidated(["t"])).toBe(77);
+    expect(onTimeout).not.toHaveBeenCalled();
+  });
+
+  it("(f) writeTags is the same function after wrapping", () => {
+    const cache = makeCache();
+    const writeTags = cache.writeTags;
+    withReadDeadline(cache);
+    expect(cache.writeTags).toBe(writeTags);
+  });
+
+  it("a failing onTimeout never fails the page", async () => {
+    const cache = makeCache({ isStale: vi.fn(never) });
+    withReadDeadline(cache, {
+      onTimeout: () => {
+        throw new Error("marker failed");
+      },
+    });
+    const p = cache.isStale(["t"]);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(await p).toBe(false);
+  });
+
+  it("leaves a method the instance does not have alone", () => {
+    const cache: Record<string, unknown> = {
+      getLastRevalidated: vi.fn(async () => 1),
+    };
+    withReadDeadline(cache);
+    expect("isStale" in cache).toBe(false);
+  });
+});
+
+describe("readTagCacheTimeouts (OPS-755)", () => {
+  const now = Date.parse("2026-12-21T20:00:00.000Z");
+
+  it("(g) counts only keys uploaded in the last 24 hours", async () => {
+    const list = vi.fn(async () => ({
+      objects: [
+        { key: `${TIMEOUT_PREFIX}a`, uploaded: new Date(now - 60_000) },
+        { key: `${TIMEOUT_PREFIX}b`, uploaded: new Date(now - 23 * 3600_000) },
+        { key: `${TIMEOUT_PREFIX}c`, uploaded: new Date(now - 25 * 3600_000) },
+        { key: `${TIMEOUT_PREFIX}2026-12-21T19:00:00.000Z` },
+        { key: `${TIMEOUT_PREFIX}2026-12-01T19:00:00.000Z` },
+      ],
+      truncated: false,
+    }));
+    expect(await readTagCacheTimeouts({ list }, now)).toBe(3);
+    expect(list).toHaveBeenCalledWith(
+      expect.objectContaining({ prefix: TIMEOUT_PREFIX }),
+    );
+  });
+
+  it("is 0, a number, when there are no markers", async () => {
+    const list = async () => ({ objects: [], truncated: false });
+    expect(await readTagCacheTimeouts({ list }, now)).toBe(0);
+  });
+
+  it("follows the cursor and stops at 1,000 keys", async () => {
+    const page = (n: number) =>
+      Array.from({ length: n }, (_, i) => ({
+        key: `${TIMEOUT_PREFIX}${i}`,
+        uploaded: new Date(now - 1000),
+      }));
+    const list = vi
+      .fn()
+      .mockResolvedValueOnce({
+        objects: page(600),
+        truncated: true,
+        cursor: "c1",
+      })
+      .mockResolvedValueOnce({
+        objects: page(400),
+        truncated: true,
+        cursor: "c2",
+      });
+    expect(await readTagCacheTimeouts({ list }, now)).toBe(1000);
+    expect(list).toHaveBeenCalledTimes(2);
+  });
+
+  it("returns null when there is no bucket or the list fails", async () => {
+    expect(await readTagCacheTimeouts(null, now)).toBeNull();
+    expect(await readTagCacheTimeouts(undefined, now)).toBeNull();
+    const list = async () => {
+      throw new Error("r2 down");
+    };
+    expect(await readTagCacheTimeouts({ list }, now)).toBeNull();
+  });
+});
