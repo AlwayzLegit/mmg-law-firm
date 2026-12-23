@@ -6,14 +6,19 @@
 // no endpoint on the site):
 //
 //   1. What is live? The newest deployment of the GitHub environment
-//      `cloudflare-production` whose newest status is `success`. A newer
-//      deployment that still waits for the click, or failed, is passed over.
+//      `cloudflare-production` whose newest status is `success` AND that an app
+//      deploy made: the job `production / deploy` of cloudflare-release.yml or
+//      the job `production-by-hand / deploy` of cloudflare-deploy.yml (OPS-784).
+//      A newer deployment that still waits for the click, or failed, is passed
+//      over; so is a success of Monitor deploy, Staging copy or the front-only
+//      job, which use the same environment but ship no app.
 //   2. What would ship? The commits from that deployment to HEAD_SHA, the OPS
 //      refs in their first lines, and whether any changed file deploys, by the
 //      same skip list a push uses (scripts/deploy-skip/check.mjs).
 //
-// It prints one summary line and one line per commit, writes the same to the
-// step summary, and sets the step output `ship` (true or false). A day whose
+// It prints one summary line, one `live:` line naming the run and job picked,
+// one `passed over:` line per success it did not count, and one line per commit,
+// writes the same to the step summary, and sets the step output `ship` (true or false). A day whose
 // commits touch only skipped files (docs, scripts, tests, workflows) ships
 // nothing and waits for no click.
 //
@@ -56,17 +61,54 @@ export function decideShip(patterns, files, commitCount) {
   return { ship: false, why: "only skipped files changed (docs, scripts, tests, workflows)" };
 }
 
+// The two jobs that ship the app to production. An allowlist, not a denylist:
+// a workflow added to the environment later is not counted until it is added
+// here on purpose (OPS-784).
+export const APP_DEPLOYS = [
+  { path: ".github/workflows/cloudflare-release.yml", job: "production / deploy" },
+  { path: ".github/workflows/cloudflare-deploy.yml", job: "production-by-hand / deploy" },
+];
+
+/** True only for the two (workflow path, job name) pairs of APP_DEPLOYS, by exact match. */
+export function isAppDeploy({ path, job }) {
+  return APP_DEPLOYS.some((a) => a.path === path && a.job === job);
+}
+
+/** The run and job ids in a deployment status's log_url, or null when it names no job. */
+export function runJobFrom(logUrl) {
+  const m = /\/actions\/runs\/(\d+)\/job\/(\d+)/.exec(String(logUrl ?? ""));
+  return m ? { run: m[1], job: m[2] } : null;
+}
+
 /**
  * The commit that is live: the newest deployment whose newest status is
- * success. `deployments` is newest first, as the API returns it. `stateOf(id)`
- * returns that deployment's newest status state, or "" when it has none.
- * Returns the sha, or null when no deployment succeeded.
+ * success and that an app deploy made. `deployments` is newest first, as the
+ * API returns it. `inspect(id)` returns { state, path, job, run } for that
+ * deployment's newest status ("" for what is unknown). A success that is not an
+ * app deploy is passed over and kept in `passed`. Returns
+ * { sha, id, path, job, run, passed }, or { sha: null, passed } when no app
+ * deploy succeeded.
  */
-export async function pickBase(deployments, stateOf) {
+export async function pickBase(deployments, inspect) {
+  const passed = [];
   for (const d of deployments) {
-    if ((await stateOf(d.id)) === "success") return d.sha;
+    const i = await inspect(d.id);
+    if (i.state !== "success") continue;
+    const at = { path: i.path ?? "", job: i.job ?? "", run: i.run ?? "" };
+    if (isAppDeploy(at)) return { sha: d.sha, id: d.id, ...at, passed };
+    passed.push({ id: d.id, sha: d.sha, ...at });
   }
-  return null;
+  return { sha: null, passed };
+}
+
+/** The `live:` line and the `passed over:` lines a run prints after the summary line. */
+export function baseLines(pick) {
+  const lines = [];
+  if (pick.sha) lines.push(`live: ${pick.sha.slice(0, 7)} from deployment ${pick.id}, run ${pick.run} (${pick.path}, ${pick.job})`);
+  for (const p of pick.passed) {
+    lines.push(`passed over: deployment ${p.id} ${String(p.sha).slice(0, 7)}, run ${p.run || "unknown"} (${p.path || "unknown"}, ${p.job || "unknown"}): not an app deploy`);
+  }
+  return lines;
 }
 
 /** The line a run prints and the test of the plan reads. */
@@ -122,14 +164,23 @@ async function main() {
   const get = api(token);
 
   const deployments = await get(`/repos/${repo}/deployments?environment=${ENVIRONMENT}&per_page=30`);
-  const base = await pickBase(deployments, async (id) => {
+  // For a success, the status's log_url names the run and job that made the
+  // deployment; the job's name and the run's workflow path tell an app deploy
+  // from Monitor deploy or Staging copy, which share the environment.
+  const pick = await pickBase(deployments, async (id) => {
     const s = await get(`/repos/${repo}/deployments/${id}/statuses?per_page=1`);
-    return s[0]?.state ?? "";
+    const state = s[0]?.state ?? "";
+    if (state !== "success") return { state };
+    const ids = runJobFrom(s[0]?.log_url);
+    if (!ids) return { state, path: "", job: "", run: "" };
+    const [j, r] = await Promise.all([get(`/repos/${repo}/actions/jobs/${ids.job}`), get(`/repos/${repo}/actions/runs/${ids.run}`)]);
+    return { state, path: String(r.path ?? "").split("@")[0], job: j.name ?? "", run: ids.run };
   });
+  const base = pick.sha;
 
   let line;
   let ship;
-  const detail = [];
+  const detail = baseLines(pick);
   if (!base) {
     // Nothing to compare with: say so and let the click decide.
     ship = true;

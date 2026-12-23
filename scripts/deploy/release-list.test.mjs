@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import { WORKFLOW, readList } from "../deploy-skip/check.mjs";
-import { FILE_CAP, decideShip, parseRefs, pickBase, summaryLine } from "./release-list.mjs";
+import { APP_DEPLOYS, FILE_CAP, baseLines, decideShip, isAppDeploy, parseRefs, pickBase, runJobFrom, summaryLine } from "./release-list.mjs";
 
 const patterns = readList(readFileSync(WORKFLOW, "utf8"));
 
@@ -54,26 +54,165 @@ test("OPS refs are read from first lines, deduplicated and sorted by number", ()
   assert.deepEqual(parseRefs(["SOPS-5 and OPS-12x"]), []);
 });
 
-test("the live commit is the newest deployment that succeeded; a waiting newer one is passed over", async () => {
+const REL = { path: ".github/workflows/cloudflare-release.yml", job: "production / deploy" };
+const HAND = { path: ".github/workflows/cloudflare-deploy.yml", job: "production-by-hand / deploy" };
+const MONITOR = { path: ".github/workflows/monitor-deploy.yml", job: "deploy" };
+// inspect(id) answers from a table of fixtures and records what was asked.
+const inspector = (table, asked = []) => async (id) => {
+  asked.push(id);
+  return table[id] ?? { state: "" };
+};
+
+test("the live commit is the newest app deploy that succeeded; a waiting newer one is passed over", async () => {
   const deployments = [
     { id: 3, sha: "cdacda7" }, // waits for the click
     { id: 2, sha: "bbbbbbb" }, // failed
     { id: 1, sha: "1214b73" }, // success
     { id: 0, sha: "0000000" }, // older success, never reached
   ];
-  const state = { 3: "waiting", 2: "failure", 1: "success", 0: "success" };
   const asked = [];
-  const base = await pickBase(deployments, async (id) => {
-    asked.push(id);
-    return state[id] ?? "";
-  });
-  assert.equal(base, "1214b73");
-  assert.deepEqual(asked, [3, 2, 1], "stops at the first success");
+  const pick = await pickBase(
+    deployments,
+    inspector(
+      {
+        3: { state: "waiting" },
+        2: { state: "failure" },
+        1: { state: "success", ...REL, run: "10" },
+        0: { state: "success", ...REL, run: "9" },
+      },
+      asked,
+    ),
+  );
+  assert.equal(pick.sha, "1214b73");
+  assert.equal(pick.id, 1);
+  assert.equal(pick.run, "10");
+  assert.deepEqual(pick.passed, [], "a waiting or failed deployment is not listed as passed over");
+  assert.deepEqual(asked, [3, 2, 1], "stops at the first app deploy");
 });
 
 test("no successful deployment gives no base, and a deployment without a status is not live", async () => {
-  assert.equal(await pickBase([], async () => "success"), null);
-  assert.equal(await pickBase([{ id: 1, sha: "aaaaaaa" }], async () => ""), null);
+  assert.equal((await pickBase([], inspector({}))).sha, null);
+  assert.equal((await pickBase([{ id: 1, sha: "aaaaaaa" }], inspector({}))).sha, null);
+});
+
+test("OPS-784 (a): today's case, Monitor deploy after the last app deploy, picks the app deploy", async () => {
+  const deployments = [
+    { id: 8764806938, sha: "b8efab0" },
+    { id: 8762603019, sha: "a322e41" },
+    { id: 8732710130, sha: "730b2bd" },
+  ];
+  const pick = await pickBase(
+    deployments,
+    inspector({
+      8764806938: { state: "success", ...MONITOR, run: "51111700610" },
+      8762603019: { state: "success", ...REL, run: "51092349700" },
+      8732710130: { state: "success", ...REL, run: "51000000000" },
+    }),
+  );
+  assert.equal(pick.sha, "a322e41");
+  assert.equal(pick.id, 8762603019);
+  assert.equal(pick.run, "51092349700");
+  assert.equal(pick.passed.length, 1);
+  assert.equal(pick.passed[0].id, 8764806938);
+  assert.equal(pick.passed[0].path, MONITOR.path);
+});
+
+test("OPS-784 (b): a newer success of Cloudflare deploy by hand, production-by-hand / deploy, is the base", async () => {
+  const pick = await pickBase(
+    [
+      { id: 5, sha: "b8efab0" },
+      { id: 4, sha: "a322e41" },
+    ],
+    inspector({ 5: { state: "success", ...HAND, run: "51392260999" }, 4: { state: "success", ...REL, run: "51092349700" } }),
+  );
+  assert.equal(pick.sha, "b8efab0");
+  assert.deepEqual(pick.passed, []);
+});
+
+test("OPS-784 (c): the front-only job and the rehearsal of Cloudflare deploy are passed over", async () => {
+  const pick = await pickBase(
+    [
+      { id: 7, sha: "ccccccc" },
+      { id: 6, sha: "bbbbbbb" },
+      { id: 5, sha: "aaaaaaa" },
+    ],
+    inspector({
+      7: { state: "success", path: HAND.path, job: "front-production / deploy", run: "3" },
+      6: { state: "success", path: HAND.path, job: "production / deploy", run: "2" },
+      5: { state: "success", ...REL, run: "1" },
+    }),
+  );
+  assert.equal(pick.sha, "aaaaaaa");
+  assert.deepEqual(pick.passed.map((p) => p.id), [7, 6]);
+});
+
+test("OPS-784 (d): a Staging copy success is passed over", async () => {
+  const pick = await pickBase(
+    [
+      { id: 2, sha: "bbbbbbb" },
+      { id: 1, sha: "aaaaaaa" },
+    ],
+    inspector({
+      2: { state: "success", path: ".github/workflows/staging-copy.yml", job: "production", run: "8" },
+      1: { state: "success", ...REL, run: "7" },
+    }),
+  );
+  assert.equal(pick.sha, "aaaaaaa");
+  assert.equal(pick.passed[0].path, ".github/workflows/staging-copy.yml");
+});
+
+test("OPS-784 (e): a success with no path and job is passed over, and with no app deploy the sha is null", async () => {
+  const pick = await pickBase(
+    [
+      { id: 2, sha: "bbbbbbb" },
+      { id: 1, sha: "aaaaaaa" },
+    ],
+    inspector({ 2: { state: "success", path: "", job: "", run: "" }, 1: { state: "success", ...MONITOR, run: "4" } }),
+  );
+  assert.equal(pick.sha, null);
+  assert.deepEqual(pick.passed.map((p) => p.id), [2, 1]);
+});
+
+test("OPS-784: only the two app jobs count, matched exactly", () => {
+  assert.equal(APP_DEPLOYS.length, 2);
+  assert.equal(isAppDeploy(REL), true);
+  assert.equal(isAppDeploy(HAND), true);
+  assert.equal(isAppDeploy(MONITOR), false);
+  assert.equal(isAppDeploy({ path: REL.path, job: HAND.job }), false, "the path and the job must belong together");
+  assert.equal(isAppDeploy({ path: REL.path, job: "production / deploy " }), false);
+  assert.equal(isAppDeploy({ path: "", job: "" }), false);
+  assert.equal(isAppDeploy({}), false);
+});
+
+test("OPS-784 (f): the run and job come from a status log_url", () => {
+  assert.deepEqual(runJobFrom("https://github.com/AlwayzLegit/mmg-law-firm/actions/runs/51111700610/job/157833460386"), {
+    run: "51111700610",
+    job: "157833460386",
+  });
+  assert.equal(runJobFrom("https://github.com/AlwayzLegit/mmg-law-firm/actions/runs/51111700610"), null);
+  assert.equal(runJobFrom(""), null);
+  assert.equal(runJobFrom(undefined), null);
+});
+
+test("OPS-784: the live and passed over lines name the run, the workflow and the job", async () => {
+  const pick = await pickBase(
+    [
+      { id: 8764806938, sha: "b8efab0f00" },
+      { id: 8762603019, sha: "a322e41abc" },
+    ],
+    inspector({
+      8764806938: { state: "success", ...MONITOR, run: "51111700610" },
+      8762603019: { state: "success", ...REL, run: "51092349700" },
+    }),
+  );
+  assert.deepEqual(baseLines(pick), [
+    "live: a322e41 from deployment 8762603019, run 51092349700 (.github/workflows/cloudflare-release.yml, production / deploy)",
+    "passed over: deployment 8764806938 b8efab0, run 51111700610 (.github/workflows/monitor-deploy.yml, deploy): not an app deploy",
+  ]);
+  assert.deepEqual(baseLines({ sha: null, passed: [{ id: 1, sha: "aaaaaaa", path: "", job: "", run: "" }] }), [
+    "passed over: deployment 1 aaaaaaa, run unknown (unknown, unknown): not an app deploy",
+  ]);
+  assert.deepEqual(baseLines({ sha: null, passed: [] }), []);
 });
 
 test("the summary line has the shape the proof reads", () => {
