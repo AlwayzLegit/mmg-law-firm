@@ -36,6 +36,23 @@ Logs and the job summary hold numbers and section names only, never the instruct
 
 The six desk points are judgment, made by the Blog desk against the site's published posts; the script only refuses a missing or empty verdict. The eleven measured points: `title_meta` (title, meta description and excerpt rules of `validate`), `one_h1` (no `# ` line in the body), `target_in_title_and_first_100_words` (the `primary_keyword`), `internal_links` (the brief's count and `site_urls`), `contact_link`, `faq` (3 questions, only when the brief requires a FAQ section), `image_alt` (10 to 200 characters when a hero image is set), `links_200` (every link answers 200; offline runs only check that links are well formed and say so), `no_competitor_links` (an external link must be https to a `.gov` host, the courts and the DMV included; any other host fails, and one that looks like another law firm, a directory or a lead seller is named as such), `no_dashes`, and `markdown` (the brief's word range, required sections, banned phrases and disclaimer, plain Markdown, no skipped heading level). Every problem `validate` reports lands under one of these points.
 
+## Refreshing a live post (OPS-565)
+
+`refresh.mjs` changes the copy of one post that is already published, at the same address, where `draft.mjs` only files new drafts. It exists because the site's API changes a live post the moment new words are sent, so the same quality check runs first and the old words are saved before anything changes. On the owner's answer A of 2026-12-23: the Crew sends the new words once they pass the check, and the attorney reads the live post afterwards.
+
+```
+node scripts/blog-drafter/refresh.mjs scripts/blog-drafter/fixtures/refresh-sample.json --dry-run --offline   # fixtures only
+node scripts/blog-drafter/refresh.mjs <refresh-slug.json> --dry-run                                           # live brief and posts, read-only
+node scripts/blog-drafter/refresh.mjs <refresh-slug.json>                                                     # real run
+```
+
+- The file carries `slug`, `title`, `meta_description`, `excerpt`, `body_md`, and for the check only `primary_keyword`, `tags` and `desk`. Any other field is refused, and so is any of `is_published`, `published_at`, `review_status`, `author_name`, `allow_duplicate`, `run_id`.
+- It sends only `title`, `meta_description`, `excerpt` and `body_md` (PATCH `/api/admin/blog/:id`), and only to a post that is published. A slug that is not a published post, a `sample-` slug in a real run, or a reached cap (the same 3 in 7 days as a new draft; a refresh creates no post and adds nothing to the count) is refused.
+- The same `validate()` against the live brief and the 17 points of the quality check run first. Any FAIL refuses the file and changes nothing.
+- Before the PATCH, the post's current four fields go to the job summary as JSON, so one PATCH with that JSON as the body puts them back.
+- After the PATCH it reads the page back and prints `refresh: <slug> <status>, h2 <n>, dashes <n>, words <before> to <after>`. The h2 count, dashes and words are counted on the stored body the PATCH returns; the status is the public page's.
+- One refresh per run. The workflow that would run it from a queue branch is a separate step (it changes a workflow file); until then the script is run by hand with `MMG_API_KEY` set.
+
 ## Try it
 
 ```

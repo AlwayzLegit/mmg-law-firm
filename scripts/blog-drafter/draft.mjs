@@ -192,7 +192,7 @@ function summary(text) {
 }
 const readJson = (p) => JSON.parse(readFileSync(p, "utf8"));
 
-async function api(key, method, path, { body, idem } = {}) {
+export async function api(key, method, path, { body, idem } = {}) {
   const headers = { authorization: `Bearer ${key}`, "content-type": "application/json" };
   if (idem) headers["idempotency-key"] = idem;
   const res = await fetch(`${SITE}${path}`, { method, headers, body: body ? JSON.stringify(body) : undefined });
@@ -200,7 +200,7 @@ async function api(key, method, path, { body, idem } = {}) {
   return { status: res.status, json };
 }
 
-async function listAllPosts(key) {
+export async function listAllPosts(key) {
   const all = [];
   for (let offset = 0; ; offset += 100) {
     const r = await api(key, "GET", `/api/admin/blog?status=all&limit=100&offset=${offset}`);
