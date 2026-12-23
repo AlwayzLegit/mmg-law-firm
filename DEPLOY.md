@@ -564,10 +564,14 @@ stops there. Production ships once a day from `main`'s head, behind one click.
 - **The list.** Its `list` job runs `scripts/deploy/release-list.mjs` and prints
   one line, then one line per commit:
   `release: 3 commits since 1214b73 to cdacda7, deploys yes: OPS-693, OPS-728`.
-  "Since" is the newest deployment of the GitHub environment
-  `cloudflare-production` whose newest status is `success` (a newer one that
-  still waits for a click, or failed, is passed over). The same text is in the
-  run's summary. That list is what the click ships.
+  "Since" is the newest successful deployment made by Cloudflare release
+  (`production / deploy`) or Cloudflare deploy by hand (`production-by-hand /
+  deploy`) on the GitHub environment `cloudflare-production`. A newer one that
+  still waits for a click, or failed, is passed over, and so is a success of
+  Monitor deploy, Staging copy or the front-only job: they use the same
+  environment but ship no app, and each is printed as `passed over:` with its run
+  and job (OPS-784). A `live:` line names the run and job that was counted. The
+  same text is in the run's summary. That list is what the click ships.
 - **A day with nothing to ship.** When the commits since then change only files on
   the skip list (docs, scripts, tests, workflows), or there are none, `deploys no`
   is printed and no deploy job runs: nothing waits for a click.
@@ -591,7 +595,8 @@ stops there. Production ships once a day from `main`'s head, behind one click.
 - **Way back.** Revert the merge commit: a push deploys production again behind the
   click, and `cloudflare-release.yml` is gone.
 - **Not covered.** "Monitor deploy" (`monitor-deploy.yml`) is a different workflow
-  and still waits for its own click when `scripts/health/` changes.
+  and still waits for its own click when `scripts/health/` changes. Its deployment
+  is passed over by the list, so it never becomes the "since" commit (OPS-784).
 
 ## D1 data layer (OPS-353 part 1)
 
