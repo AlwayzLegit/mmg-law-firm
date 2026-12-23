@@ -51,7 +51,7 @@ node scripts/blog-drafter/refresh.mjs <refresh-slug.json>                       
 - The same `validate()` against the live brief and the 17 points of the quality check run first. Any FAIL refuses the file and changes nothing.
 - Before the PATCH, the post's current four fields go to the job summary as JSON, so one PATCH with that JSON as the body puts them back.
 - After the PATCH it reads the page back and prints `refresh: <slug> <status>, h2 <n>, dashes <n>, words <before> to <after>`. The h2 count, dashes and words are counted on the stored body the PATCH returns; the status is the public page's.
-- One refresh per run. The workflow that would run it from a queue branch is a separate step (it changes a workflow file); until then the script is run by hand with `MMG_API_KEY` set.
+- One refresh per run. From a queue branch it runs like a draft: push exactly one file `scripts/blog-drafter/queue/refresh-<slug>.json` to `crew/post-<YYYY-MM-DD>`, and the workflow starts `queued.mjs`, which sends a file named `refresh-<slug>.json` (the `<slug>` must be the slug inside the file) to `refresh.mjs` and any other name to `draft.mjs`. A `refresh-` file whose name does not match its slug is refused. The job prints `route: <script> <file name>` first. By hand, the script is still run with `MMG_API_KEY` set.
 
 ## Try it
 

@@ -37,6 +37,16 @@ jobs:
         run: node --test scripts/blog-drafter/*.test.mjs
       - name: Offline dry run on the sample post
         run: node scripts/blog-drafter/draft.mjs scripts/blog-drafter/sample-post.json --dry-run --offline
+      - name: Offline route check (draft and refresh)
+        run: |
+          set -e
+          refresh_dir="$RUNNER_TEMP/route-refresh"
+          draft_dir="$RUNNER_TEMP/route-draft"
+          mkdir -p "$refresh_dir" "$draft_dir"
+          cp scripts/blog-drafter/fixtures/refresh-sample.json "$refresh_dir/refresh-sample-refresh-post.json"
+          cp scripts/blog-drafter/sample-post.json "$draft_dir/sample-post.json"
+          node scripts/blog-drafter/queued.mjs --dir "$refresh_dir" --dry-run --offline
+          node scripts/blog-drafter/queued.mjs --dir "$draft_dir" --dry-run --offline
 
   live-dry-run:
     if: github.event_name == 'workflow_dispatch'
@@ -51,6 +61,16 @@ jobs:
         env:
           MMG_API_KEY: ${{ secrets.MMG_API_KEY }}
         run: node scripts/blog-drafter/draft.mjs scripts/blog-drafter/sample-post.json --dry-run
+      - name: Offline route check (draft and refresh, no key, creates nothing)
+        run: |
+          set -e
+          refresh_dir="$RUNNER_TEMP/route-refresh"
+          draft_dir="$RUNNER_TEMP/route-draft"
+          mkdir -p "$refresh_dir" "$draft_dir"
+          cp scripts/blog-drafter/fixtures/refresh-sample.json "$refresh_dir/refresh-sample-refresh-post.json"
+          cp scripts/blog-drafter/sample-post.json "$draft_dir/sample-post.json"
+          node scripts/blog-drafter/queued.mjs --dir "$refresh_dir" --dry-run --offline
+          node scripts/blog-drafter/queued.mjs --dir "$draft_dir" --dry-run --offline
 
   draft:
     if: github.event_name == 'push'
@@ -66,17 +86,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version-file: .nvmrc
-      - name: File the queued post as a draft
+      - name: File the queued post (draft or refresh)
         env:
           MMG_API_KEY: ${{ secrets.MMG_API_KEY }}
-        run: |
-          shopt -s nullglob
-          files=(scripts/blog-drafter/queue/*.json)
-          if [ "${#files[@]}" -ne 1 ]; then
-            echo "expected exactly one queued post, found ${#files[@]}" >&2
-            exit 1
-          fi
-          node scripts/blog-drafter/draft.mjs "${files[0]}"
+        run: node scripts/blog-drafter/queued.mjs
       - name: Delete the queue branch
         if: success()
         run: git push origin --delete "${GITHUB_REF_NAME}"
