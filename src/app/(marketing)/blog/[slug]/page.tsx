@@ -21,7 +21,7 @@ import { getPostBySlug, getPublishedPosts, getRedirectMap } from "@/lib/data/blo
 import { absoluteUrl, canonicalUrl, defaultOgImageUrl } from "@/lib/seo/canonical";
 import { jsonLd } from "@/lib/seo/json-ld";
 import { buildMetadata } from "@/lib/seo/metadata";
-import { buildArticle } from "@/lib/seo/schema";
+import { articleModifiedAt, buildArticle } from "@/lib/seo/schema";
 
 export const dynamicParams = true;
 export const revalidate = 3600;
@@ -72,6 +72,7 @@ export default async function BlogPostPage({ params }: Props) {
     path,
     image: post.hero_image_url ? absoluteUrl(post.hero_image_url) : defaultOgImageUrl(),
     publishedAt: post.published_at ?? undefined,
+    modifiedAt: articleModifiedAt(post.published_at ?? undefined, post.updated_at),
     author: post.author_name,
   });
 
