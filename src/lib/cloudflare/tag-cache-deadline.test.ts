@@ -3,9 +3,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   TAG_READ_DEADLINE_MS,
   TAG_READ_SKIP_MS,
+  TAG_WRITE_DEADLINE_MS,
   TIMEOUT_PREFIX,
+  WRITE_TIMEOUT_PREFIX,
   readTagCacheTimeouts,
   withReadDeadline,
+  withWriteDeadline,
 } from "./tag-cache-deadline";
 
 const never = () => new Promise<never>(() => {});
@@ -229,5 +232,174 @@ describe("readTagCacheTimeouts (OPS-755)", () => {
       throw new Error("r2 down");
     };
     expect(await readTagCacheTimeouts({ list }, now)).toBeNull();
+  });
+});
+
+// A tag write that never answers, taking the tags like the real one.
+const neverWrite: (tags: string[]) => Promise<never> = () => never();
+
+describe("withWriteDeadline (OPS-796)", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-24T15:00:00.000Z"));
+  });
+  afterEach(() => vi.useRealTimers());
+
+  it("uses a 5 s deadline and a marker prefix apart from the read markers", () => {
+    expect(TAG_WRITE_DEADLINE_MS).toBe(5000);
+    expect(WRITE_TIMEOUT_PREFIX).toBe("diagnostics/tag-cache-write-timeouts/");
+    expect(WRITE_TIMEOUT_PREFIX.startsWith(TIMEOUT_PREFIX)).toBe(false);
+  });
+
+  it("(a) a write that answers in time resolves, calls the original once with the tags, and leaves no marker", async () => {
+    const write = vi.fn(async () => undefined);
+    const onTimeout = vi.fn();
+    const keepAlive = vi.fn();
+    const wrapped = withWriteDeadline<[string[]]>(write, {
+      onTimeout,
+      keepAlive,
+    });
+    const done = wrapped(["_N_T_/a"]);
+    await vi.advanceTimersByTimeAsync(10);
+    await expect(done).resolves.toBeUndefined();
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(write).toHaveBeenCalledWith(["_N_T_/a"]);
+    await vi.advanceTimersByTimeAsync(TAG_WRITE_DEADLINE_MS * 2);
+    expect(onTimeout).not.toHaveBeenCalled();
+    expect(keepAlive).not.toHaveBeenCalled();
+  });
+
+  it("(b) a write that rejects in time rejects as the original does, with no marker", async () => {
+    const boom = new Error("shard error");
+    const onTimeout = vi.fn();
+    const keepAlive = vi.fn();
+    const wrapped = withWriteDeadline<[string[]]>(
+      async () => {
+        throw boom;
+      },
+      { onTimeout, keepAlive },
+    );
+    await expect(wrapped(["t"])).rejects.toBe(boom);
+    await vi.advanceTimersByTimeAsync(TAG_WRITE_DEADLINE_MS * 2);
+    expect(onTimeout).not.toHaveBeenCalled();
+    expect(keepAlive).not.toHaveBeenCalled();
+  });
+
+  it("(c) a write that hangs resolves at 5000 ms, calls onTimeout once and hands the pending write to keepAlive", async () => {
+    const onTimeout = vi.fn();
+    const kept: Promise<unknown>[] = [];
+    const wrapped = withWriteDeadline<[string[]]>(neverWrite, {
+      onTimeout,
+      keepAlive: (p) => kept.push(p),
+    });
+    let resolved = false;
+    const done = wrapped(["t"]).then(() => {
+      resolved = true;
+    });
+    await vi.advanceTimersByTimeAsync(TAG_WRITE_DEADLINE_MS - 1);
+    expect(resolved).toBe(false);
+    expect(onTimeout).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await done;
+    expect(resolved).toBe(true);
+    expect(onTimeout).toHaveBeenCalledTimes(1);
+    expect(kept).toHaveLength(1);
+  });
+
+  it("(d) a hung write that later settles or rejects never throws, and the late failure is logged", async () => {
+    const err = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const keptA: Promise<unknown>[] = [];
+    const late = withWriteDeadline<[string[]]>(
+      () => new Promise<void>((resolve) => setTimeout(resolve, 8000)),
+      { keepAlive: (p) => keptA.push(p) },
+    );
+    const a = late(["t"]);
+    await vi.advanceTimersByTimeAsync(TAG_WRITE_DEADLINE_MS);
+    await a;
+    await vi.advanceTimersByTimeAsync(10_000);
+    await expect(keptA[0]).resolves.toBeUndefined();
+
+    const keptB: Promise<unknown>[] = [];
+    const lateFail = withWriteDeadline<[string[]]>(
+      () =>
+        new Promise<void>((_, reject) =>
+          setTimeout(() => reject(new Error("late")), 8000),
+        ),
+      { keepAlive: (p) => keptB.push(p) },
+    );
+    const b = lateFail(["t"]);
+    await vi.advanceTimersByTimeAsync(TAG_WRITE_DEADLINE_MS);
+    await b;
+    await vi.advanceTimersByTimeAsync(10_000);
+    await expect(keptB[0]).resolves.toBeUndefined();
+    expect(err).toHaveBeenCalledTimes(1);
+    err.mockRestore();
+  });
+
+  it("(e) a throwing onTimeout or keepAlive never fails the save, and each timed-out write is attempted and counted (no skip window)", async () => {
+    const onTimeout = vi.fn(() => {
+      throw new Error("marker failed");
+    });
+    const keepAlive = vi.fn(() => {
+      throw new Error("no ctx");
+    });
+    const wrapped = withWriteDeadline<[string[]]>(neverWrite, {
+      onTimeout,
+      keepAlive,
+    });
+    const first = wrapped(["a"]);
+    await vi.advanceTimersByTimeAsync(TAG_WRITE_DEADLINE_MS);
+    await expect(first).resolves.toBeUndefined();
+    const second = wrapped(["b"]);
+    await vi.advanceTimersByTimeAsync(TAG_WRITE_DEADLINE_MS);
+    await expect(second).resolves.toBeUndefined();
+    expect(onTimeout).toHaveBeenCalledTimes(2);
+  });
+
+  it("(f) a custom deadline is used", async () => {
+    const onTimeout = vi.fn();
+    const wrapped = withWriteDeadline<[string[]]>(neverWrite, {
+      deadlineMs: 100,
+      onTimeout,
+    });
+    const done = wrapped([]);
+    await vi.advanceTimersByTimeAsync(100);
+    await done;
+    expect(onTimeout).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("readTagCacheTimeouts with the write prefix (OPS-796)", () => {
+  const now = Date.parse("2026-12-24T20:00:00.000Z");
+
+  it("lists the write prefix and counts only write markers of the last 24 hours", async () => {
+    const list = vi.fn(async () => ({
+      objects: [
+        { key: `${WRITE_TIMEOUT_PREFIX}a`, uploaded: new Date(now - 60_000) },
+        {
+          key: `${WRITE_TIMEOUT_PREFIX}b`,
+          uploaded: new Date(now - 30 * 3600_000),
+        },
+        { key: `${WRITE_TIMEOUT_PREFIX}2026-12-24T19:00:00.000Z` },
+      ],
+      truncated: false,
+    }));
+    expect(
+      await readTagCacheTimeouts({ list }, now, WRITE_TIMEOUT_PREFIX),
+    ).toBe(2);
+    expect(list).toHaveBeenCalledWith(
+      expect.objectContaining({
+        prefix: WRITE_TIMEOUT_PREFIX,
+        startAfter: `${WRITE_TIMEOUT_PREFIX}${new Date(now - 86_400_000).toISOString()}`,
+      }),
+    );
+  });
+
+  it("the read count still lists the read prefix by default", async () => {
+    const list = vi.fn(async () => ({ objects: [], truncated: false }));
+    expect(await readTagCacheTimeouts({ list }, now)).toBe(0);
+    expect(list).toHaveBeenCalledWith(
+      expect.objectContaining({ prefix: TIMEOUT_PREFIX }),
+    );
   });
 });

@@ -5,7 +5,12 @@ import doShardedTagCache from "@opennextjs/cloudflare/overrides/tag-cache/do-sha
 
 import { purgeStoredPages, type PurgeBucket } from "./src/lib/cloudflare/page-purge";
 import { getPageRenderer, warmStoredPages } from "./src/lib/cloudflare/page-warm";
-import { TIMEOUT_PREFIX, withReadDeadline } from "./src/lib/cloudflare/tag-cache-deadline";
+import {
+  TIMEOUT_PREFIX,
+  WRITE_TIMEOUT_PREFIX,
+  withReadDeadline,
+  withWriteDeadline,
+} from "./src/lib/cloudflare/tag-cache-deadline";
 
 type PurgeEnv = {
   NEXT_INC_CACHE_R2_BUCKET: PurgeBucket & { put(key: string, value: ArrayBuffer): Promise<unknown> };
@@ -21,7 +26,36 @@ type PurgeEnv = {
  * then just refreshes on its next visit.
  */
 const tagCache = doShardedTagCache({ baseShardSize: 12 });
-const writeTags = tagCache.writeTags.bind(tagCache);
+/**
+ * OPS-796: the tag write has a deadline too. A shard call that hangs is not an
+ * error, so OpenNext's retry never runs and a save would wait for the Worker to
+ * be cancelled. After 5 s the save goes on, the write keeps running through
+ * ctx.waitUntil (it still lands when the shard answers), and one empty marker
+ * named by its time is written to R2, counted as tagCacheWriteTimeouts24h on
+ * /api/health. The purge and warm below run whether the write finished or not.
+ */
+const writeTags = withWriteDeadline(tagCache.writeTags.bind(tagCache), {
+  keepAlive: (pending) => {
+    try {
+      getCloudflareContext().ctx.waitUntil(pending);
+    } catch (err) {
+      console.error("[tag-cache-deadline] keepAlive failed", err);
+    }
+  },
+  onTimeout: () => {
+    try {
+      const { env, ctx } = getCloudflareContext();
+      const bucket = (env as unknown as PurgeEnv).NEXT_INC_CACHE_R2_BUCKET;
+      ctx.waitUntil(
+        Promise.resolve(
+          bucket.put(WRITE_TIMEOUT_PREFIX + new Date().toISOString(), new ArrayBuffer(0)),
+        ).catch((err) => console.error("[tag-cache-deadline] write marker failed", err)),
+      );
+    } catch (err) {
+      console.error("[tag-cache-deadline] write marker failed", err);
+    }
+  },
+});
 tagCache.writeTags = async (tags) => {
   await writeTags(tags);
   try {
@@ -55,7 +89,7 @@ tagCache.writeTags = async (tags) => {
  * three read methods now answer as OpenNext does on an error after 2 s, and
  * skip the reads for 60 s after a hang (src/lib/cloudflare/tag-cache-deadline.ts).
  * Each absorbed hang leaves an empty marker object named by its time in R2,
- * counted as tagCacheTimeouts24h on /api/health. writeTags is not touched.
+ * counted as tagCacheTimeouts24h on /api/health. writeTags has its own deadline (OPS-796, above).
  */
 withReadDeadline(tagCache, {
   onTimeout: () => {
