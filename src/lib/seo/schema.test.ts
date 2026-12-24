@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  articleModifiedAt,
   buildArticle,
   buildBreadcrumbList,
   buildFaqPage,
@@ -67,5 +68,44 @@ describe("buildArticle", () => {
 
     const without = buildArticle({ title: "T", description: "D", path: "/x" });
     expect(without.image).toBeUndefined();
+  });
+});
+
+describe("articleModifiedAt", () => {
+  const published = "2026-01-01T00:00:00Z";
+
+  it("uses the update time when it is later than publication", () => {
+    expect(articleModifiedAt(published, "2026-02-01T10:00:00Z")).toBe(
+      "2026-02-01T10:00:00Z",
+    );
+  });
+
+  it("falls back to publication when the update is earlier or equal", () => {
+    expect(articleModifiedAt(published, "2025-12-31T00:00:00Z")).toBe(published);
+    expect(articleModifiedAt(published, published)).toBe(published);
+  });
+
+  it("falls back to publication when the update is missing or unparsable", () => {
+    expect(articleModifiedAt(published, null)).toBe(published);
+    expect(articleModifiedAt(published, undefined)).toBe(published);
+    expect(articleModifiedAt(published, "not a date")).toBe(published);
+  });
+
+  it("returns undefined without a publication date", () => {
+    expect(articleModifiedAt(undefined, "2026-02-01T10:00:00Z")).toBeUndefined();
+  });
+});
+
+describe("buildArticle modifiedAt", () => {
+  it("writes the given modifiedAt as dateModified", () => {
+    const node = buildArticle({
+      title: "T",
+      description: "D",
+      path: "/blog/post",
+      publishedAt: "2026-01-01T00:00:00Z",
+      modifiedAt: "2026-02-01T10:00:00Z",
+    });
+    expect(node.datePublished).toBe("2026-01-01T00:00:00Z");
+    expect(node.dateModified).toBe("2026-02-01T10:00:00Z");
   });
 });

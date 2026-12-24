@@ -16,6 +16,7 @@ export type BlogPostSummary = {
 
 export type BlogPostRow = BlogPostSummary & {
   body_md: string;
+  updated_at: string | null;
 };
 
 export async function getPublishedPosts(
@@ -52,7 +53,7 @@ export async function getPostBySlug(slug: string): Promise<BlogPostRow | null> {
   const { data, error } = await supabase
     .from("blog_posts")
     .select(
-      "slug, title, subtitle, excerpt, hero_image_url, author_name, tags, meta_description, published_at, body_md",
+      "slug, title, subtitle, excerpt, hero_image_url, author_name, tags, meta_description, published_at, updated_at, body_md",
     )
     .eq("slug", slug)
     .eq("is_published", true)

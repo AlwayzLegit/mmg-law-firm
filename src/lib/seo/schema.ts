@@ -159,6 +159,23 @@ type ArticleOpts = {
   author?: string;
 };
 
+/**
+ * The date an Article last changed, for dateModified: the post's own updated
+ * time when it is a valid date later than publication, otherwise the
+ * publication date (never earlier than datePublished). OPS-795.
+ */
+export function articleModifiedAt(
+  publishedAt?: string,
+  updatedAt?: string | null,
+): string | undefined {
+  if (!publishedAt) return undefined;
+  if (!updatedAt) return publishedAt;
+  const published = Date.parse(publishedAt);
+  const updated = Date.parse(updatedAt);
+  if (Number.isNaN(published) || Number.isNaN(updated)) return publishedAt;
+  return updated > published ? updatedAt : publishedAt;
+}
+
 export function buildArticle({
   title,
   description,
