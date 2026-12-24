@@ -79,6 +79,13 @@ export const dynamic = "force-dynamic";
  * decrypts the alert as a phone would; plus one made-up device saved and removed in the real device
  * store. It answers { ok, keys, switchOn, status, signed, decrypted, audit, store } (counts and yes or
  * no only, never a key or an endpoint), so the deploy workflow can print "phone alert selftest: ...".
+ * It has its own cap of 3 an hour.
+ *
+ * With the body {"case":"sign-in-link"} (OPS-813) it rehearses "Email me a sign-in link": two
+ * made-up staff admins on example.com in the real database, a mailer that only captures, the real
+ * link code. It answers { ok, neutral, forward, signedIn, reuseRefused, olderRefused,
+ * expiredRefused, noOnboarding, audited } (yes or no only, never a link or a token) and deletes
+ * every row it made, so the deploy workflow can print "sign-in link selftest: neutral yes, ...".
  * It has its own cap of 3 an hour. Any other or missing body keeps the pointer case above. Nothing
  * is ever sent to a visitor or to a phone.
  */
@@ -91,7 +98,8 @@ export async function POST(request: Request) {
     | "reply-draft"
     | "draft-approval"
     | "intake-prep"
-    | "phone-alert" = "pointer";
+    | "phone-alert"
+    | "sign-in-link" = "pointer";
   try {
     const body: unknown = await request.json();
     const asked =
@@ -102,7 +110,8 @@ export async function POST(request: Request) {
       asked === "reply-draft" ||
       asked === "draft-approval" ||
       asked === "intake-prep" ||
-      asked === "phone-alert"
+      asked === "phone-alert" ||
+      asked === "sign-in-link"
     )
       kase = asked;
   } catch {
@@ -118,7 +127,9 @@ export async function POST(request: Request) {
           ? "intake-prep-selftest"
           : kase === "phone-alert"
             ? "phone-alert-selftest"
-            : "lead-pointer-selftest",
+            : kase === "sign-in-link"
+              ? "sign-in-link-selftest"
+              : "lead-pointer-selftest",
     3,
   );
   if (!limit.allowed) {
@@ -130,6 +141,7 @@ export async function POST(request: Request) {
   if (kase === "draft-approval") return draftApprovalCase();
   if (kase === "intake-prep") return intakePrepCase();
   if (kase === "phone-alert") return phoneAlertCase();
+  if (kase === "sign-in-link") return signInLinkCase();
   if (!deps.binding) {
     return NextResponse.json(
       { ok: false, reason: "no LEADS binding" },
@@ -423,6 +435,29 @@ async function phoneAlertCase() {
     return NextResponse.json(
       { ok: false, reason: "phone alert selftest failed" },
       { status: 500 },
+    );
+  }
+}
+
+/** OPS-813: the admin sign-in link, end to end against the real database. See the comment on POST. */
+async function signInLinkCase() {
+  try {
+    const { getBetterAuth } = await import("@/lib/auth/better");
+    const { runSignInLinkSelftest } =
+      await import("@/lib/auth/signin-selftest");
+    const { auth, db } = await getBetterAuth();
+    const ctx = await auth.$context;
+    const out = await runSignInLinkSelftest({
+      db,
+      // The way the callback opens a session, without setting a cookie on this answer.
+      createSession: async (userId) =>
+        Boolean(await ctx.internalAdapter.createSession(userId)),
+    });
+    return NextResponse.json(out, { status: out.ok ? 200 : 502 });
+  } catch {
+    return NextResponse.json(
+      { ok: false, reason: "sign-in link selftest failed" },
+      { status: 502 },
     );
   }
 }

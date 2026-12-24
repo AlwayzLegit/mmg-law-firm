@@ -684,6 +684,30 @@ jobs:
             echo "phone alert selftest: failed ${line:-$(echo "$body" | jq -r '.reason // "no answer"' 2>/dev/null)} (status ${status:-none})"
           fi
 
+      # OPS-813: rehearses "Email me a sign-in link" for admins on staging. Two made-up staff admins on
+      # example.com are made in the staging database and deleted again, the mailer only captures, and
+      # the real link code runs: an unknown address gets the same answer and no mail, the worker
+      # address is mailed to the forward address, the newest link signs in once, an older link, a used
+      # link and a link older than 15 minutes are refused, a link-only profile is not sent to
+      # onboarding, and the audit rows fit the audit table. The line must read: sign-in link selftest:
+      # neutral yes, forward yes, signed in yes, reuse refused yes, older refused yes, expired refused
+      # yes, no onboarding yes, audited yes. It never prints a link or a token. Like the steps above it
+      # gates nothing. The route answers 404 unless LEADS_REHEARSAL is 1, which only the staging
+      # Worker sets.
+      - name: Sign-in link selftest
+        if: inputs.target == 'staging'
+        continue-on-error: true
+        run: |
+          res=$(curl -s --max-time 60 -X POST -H 'content-type: application/json' -d '{"case":"sign-in-link"}' -w '\n%{http_code}' "$SITE_URL/api/cron/lead-pointer-selftest" || true)
+          status=$(echo "$res" | tail -1); body=$(echo "$res" | head -n -1)
+          yn='if . then "yes" else "no" end'
+          line=$(echo "$body" | jq -r "\"neutral \\(.neutral | $yn), forward \\(.forward | $yn), signed in \\(.signedIn | $yn), reuse refused \\(.reuseRefused | $yn), older refused \\(.olderRefused | $yn), expired refused \\(.expiredRefused | $yn), no onboarding \\(.noOnboarding | $yn), audited \\(.audited | $yn)\"" 2>/dev/null || true)
+          if [ "$status" = 200 ] && [ "$(echo "$body" | jq -r '.ok' 2>/dev/null)" = true ]; then
+            echo "sign-in link selftest: $line"
+          else
+            echo "sign-in link selftest: failed ${line:-$(echo "$body" | jq -r '.reason // "no answer"' 2>/dev/null)} (status ${status:-none})"
+          fi
+
       # OPS-736 (part 1 of OPS-730): the daily rehearsal of the after-response lead path, run on staging
       # by hand so the behavior is seen before the production cron first fires. (a) One run with every
       # stage: it makes one rehearsal row on the Leads board, one draft for a made-up person, one email

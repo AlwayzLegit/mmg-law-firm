@@ -1,7 +1,10 @@
 import Link from "next/link";
 
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { inviteLifetimeText } from "@/lib/auth/invite-ttl";
+import { authProvider } from "@/lib/auth/provider";
 import { requireAdmin } from "@/lib/auth/require-admin";
+import { linkOnlyUserIds } from "@/lib/auth/session";
 import { FIRM, FIRM_FULL_ADDRESS } from "@/lib/constants";
 import { getFirmSettings } from "@/lib/data/firm-settings";
 import { deviceStore, pushAlertsOn, vapidPublicKey } from "@/lib/push/site";
@@ -24,6 +27,10 @@ export default async function AdminSettingsPage() {
       .order("created_at", { ascending: true }),
     getFirmSettings(),
   ]);
+  const betterAuth = authProvider() === "better-auth";
+  const lifetime = inviteLifetimeText(betterAuth);
+  // OPS-813: an admin with no password at all signs in by emailed link.
+  const linkOnly = await linkOnlyUserIds((admins ?? []).map((a) => a.user_id));
   const [publicKey, alertsOn, phoneDevices] = await Promise.all([
     vapidPublicKey(),
     pushAlertsOn(),
@@ -135,6 +142,14 @@ export default async function AdminSettingsPage() {
                       <p className="text-muted-foreground text-xs">
                         {a.password_set ? (
                           <>
+                            {linkOnly.has(a.user_id) ? (
+                              <>
+                                <span className="bg-secondary text-foreground rounded-md px-1.5 py-0.5 font-medium">
+                                  Emailed link
+                                </span>{" "}
+                                ·{" "}
+                              </>
+                            ) : null}
                             Joined{" "}
                             {new Date(a.created_at).toLocaleDateString("en-US")}
                           </>
@@ -155,6 +170,8 @@ export default async function AdminSettingsPage() {
                         role={a.role}
                         isSelf={a.user_id === user.id}
                         pending={!a.password_set}
+                        linkSignIn={betterAuth}
+                        lifetime={lifetime}
                       />
                     ) : (
                       <span className="bg-secondary rounded-md px-2 py-0.5 text-xs font-medium capitalize">
@@ -178,7 +195,7 @@ export default async function AdminSettingsPage() {
               <CardTitle className="text-base">Invite a new admin</CardTitle>
             </CardHeader>
             <CardContent>
-              <InviteForm />
+              <InviteForm lifetime={lifetime} />
             </CardContent>
           </Card>
         ) : (

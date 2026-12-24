@@ -2,6 +2,7 @@ import Link from "next/link";
 
 import LoginForm from "./login-form";
 import AuthCard from "@/components/admin/auth-card";
+import { authProvider } from "@/lib/auth/provider";
 
 export const metadata = {
   title: "Admin Login",
@@ -50,7 +51,7 @@ export default async function LoginPage({ searchParams }: Props) {
         </div>
       ) : null}
 
-      <LoginForm next={params.next} />
+      <LoginForm next={params.next} linkSignIn={authProvider() === "better-auth"} />
 
       <p className="mt-5 text-center text-xs text-muted-foreground">
         <Link href="/forgot-password" className="text-primary hover:underline">

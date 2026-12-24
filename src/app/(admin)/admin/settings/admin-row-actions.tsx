@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import {
   changeAdminRole,
   getInviteLink,
+  markEmailedLinkSignIn,
   removeAdmin,
   resendInvite,
 } from "./actions";
@@ -21,12 +22,18 @@ export default function AdminRowActions({
   role,
   isSelf,
   pending,
+  linkSignIn = false,
+  lifetime = "one hour",
 }: {
   userId: string;
   role: string;
   isSelf: boolean;
   /** True while the admin has not chosen a password (invite not accepted). */
   pending: boolean;
+  /** True on Better Auth: an owner may mark a pending admin as signing in by emailed link. */
+  linkSignIn?: boolean;
+  /** How long an invite link lives, in words ("72 hours"). */
+  lifetime?: string;
 }) {
   const [busy, startTransition] = React.useTransition();
 
@@ -63,6 +70,15 @@ export default function AdminRowActions({
     });
   }
 
+  function onMarkLink() {
+    if (!window.confirm("This admin will sign in with an emailed link and no password. Continue?")) return;
+    startTransition(async () => {
+      const result = await markEmailedLinkSignIn(withUser());
+      if (result.ok) toast.success("Marked: signs in by emailed link.");
+      else toast.error(result.error);
+    });
+  }
+
   function onCopyLink() {
     startTransition(async () => {
       const result = await getInviteLink(withUser());
@@ -72,7 +88,7 @@ export default function AdminRowActions({
       }
       try {
         await navigator.clipboard.writeText(result.url);
-        toast.success("Invite link copied. It works once and expires in an hour.");
+        toast.success(`Invite link copied. It works once and expires in ${lifetime}.`);
       } catch {
         // Clipboard can be blocked (insecure context, permissions). Show the
         // link so the owner can still copy it by hand.
@@ -101,6 +117,16 @@ export default function AdminRowActions({
           >
             Copy link
           </Button>
+          {linkSignIn ? (
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={onMarkLink}
+              disabled={busy}
+            >
+              Sign in by link
+            </Button>
+          ) : null}
         </>
       ) : null}
       <select

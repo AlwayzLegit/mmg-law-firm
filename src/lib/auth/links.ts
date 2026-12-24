@@ -5,21 +5,27 @@ import type { D1Like } from "@/lib/db/d1Client";
  * (OPS-365). A token is 32 random bytes; only its SHA-256 is stored, as the
  * `identifier` of an auth_verifications row whose `value` is the user id. The
  * link is single use (the row is deleted when it is read) and expires:
- * recovery in 1 hour, invite and magic link in 72 hours.
+ * a sign-in link in 15 minutes (OPS-813), recovery in 1 hour, invite and magic
+ * link in 72 hours.
  *
  * Supabase's invite and recovery links today expire after the project's OTP
  * expiry (the invite mail says one hour). An invite that has to be re-sent
  * after an hour is why the invite lifetime is longer here: the Admins list has
  * "Resend invite" and "Copy invite link" either way.
  */
-export const LINK_TYPES = ["invite", "magiclink", "recovery"] as const;
+export const LINK_TYPES = ["invite", "magiclink", "recovery", "signin"] as const;
 export type LinkType = (typeof LINK_TYPES)[number];
 
 export const LINK_TTL_SECONDS: Record<LinkType, number> = {
   invite: 72 * 60 * 60,
   magiclink: 72 * 60 * 60,
   recovery: 60 * 60,
+  // OPS-813: "Email me a sign-in link" on /login (NIST SP 800-63B: short lived, single use).
+  signin: 15 * 60,
 };
+
+/** The hours an invite link lives, for the texts that say so (Better Auth path). */
+export const INVITE_TTL_HOURS = LINK_TTL_SECONDS.invite / 3600;
 
 const PREFIX = "mmg-link";
 
@@ -51,7 +57,8 @@ export async function linkIdentifier(type: LinkType, token: string): Promise<str
  * clear). Earlier unused tokens of the same type for the same user are
  * deleted, so "Resend invite" retires the old link. An invite and a magic link
  * are one family (a resend of a first invite becomes a magic link once the user
- * exists), so issuing either retires both; recovery stands alone.
+ * exists), so issuing either retires both; recovery and a sign-in link each
+ * stand alone, so a new sign-in link retires only the older sign-in link.
  */
 export async function issueLink(
   db: D1Like,
@@ -61,7 +68,8 @@ export async function issueLink(
   const token = newLinkToken();
   const identifier = await linkIdentifier(input.type, token);
   const expiresAt = new Date(now.getTime() + LINK_TTL_SECONDS[input.type] * 1000).toISOString();
-  const family: LinkType[] = input.type === "recovery" ? ["recovery"] : ["invite", "magiclink"];
+  const family: LinkType[] =
+    input.type === "recovery" ? ["recovery"] : input.type === "signin" ? ["signin"] : ["invite", "magiclink"];
   await db
     .prepare(`DELETE FROM auth_verifications WHERE value = ? AND (${family.map(() => "identifier LIKE ?").join(" OR ")})`)
     .bind(input.userId, ...family.map((t) => `${PREFIX}:${t}:%`))

@@ -7,11 +7,13 @@ import { clientIpFromHeaders } from "@/lib/client-ip";
 import { getServerSupabase } from "@/lib/supabase/server";
 import { getServiceSupabase } from "@/lib/supabase/admin";
 import { authProvider } from "@/lib/auth/provider";
-import { createBetterRecoveryLink, signInWithBetterAuth } from "@/lib/auth/session";
+import { createBetterRecoveryLink, requestBetterSignInLink, signInWithBetterAuth } from "@/lib/auth/session";
 import { siteUrl } from "@/lib/seo/canonical";
 import { checkRateLimit } from "@/lib/rate-limit";
 import { safeNextPath } from "@/lib/auth/safe-next";
 import { sendEmail } from "@/lib/email/resend";
+import { logAudit } from "@/lib/audit";
+import { signInRequestAudit } from "@/lib/auth/signin-link";
 import { FIRM } from "@/lib/constants";
 
 /**
@@ -180,5 +182,41 @@ export async function requestPasswordReset(input: {
     `,
   });
 
+  return { ok: true };
+}
+
+/**
+ * "Email me a sign-in link" (OPS-813). Better Auth only: on Supabase it does nothing and answers
+ * the same. Always reports success, so the form cannot be used to find out which addresses are
+ * admins (OWASP Forgot Password cheat sheet); a mail goes out only for an address with an
+ * admin_profiles row who may open a session, to the address itself or, for the worker account, to
+ * WORKER_MAIL_FORWARD_TO (no forward set: no mail). Limited to 5 requests per address and 30 per
+ * client IP an hour. The request is written to the audit log (never the link).
+ */
+export async function requestSignInLink(input: { email: string }): Promise<{ ok: true }> {
+  const email = Email.safeParse(input.email);
+  if (!email.success) return { ok: true };
+  if (authProvider() !== "better-auth") return { ok: true };
+
+  let ip = "unknown";
+  try {
+    ip = clientIpFromHeaders(await headers()) ?? "unknown";
+  } catch {
+    // No request scope (a test, a script): the address window still applies.
+  }
+  const [byEmail, byIp] = await Promise.all([
+    checkRateLimit(`signin-link:${email.data}`, 5),
+    checkRateLimit(`signin-link-ip:${ip}`, 30),
+  ]);
+  if (!byEmail.allowed || !byIp.allowed) return { ok: true };
+
+  try {
+    const res = await requestBetterSignInLink(email.data, sendEmail);
+    const entry = signInRequestAudit(email.data, res);
+    if (entry) logAudit(entry);
+  } catch (err) {
+    // The answer stays the same; the failure is for the logs (no address in it).
+    console.warn("[signin-link]", err instanceof Error ? err.message : "failed");
+  }
   return { ok: true };
 }

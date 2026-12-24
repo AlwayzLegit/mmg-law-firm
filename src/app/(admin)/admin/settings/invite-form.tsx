@@ -8,7 +8,7 @@ import { Input } from "@/components/ui/input";
 
 import { inviteAdmin } from "./actions";
 
-export default function InviteForm() {
+export default function InviteForm({ lifetime = "one hour" }: { lifetime?: string }) {
   const [pending, startTransition] = React.useTransition();
   const formRef = React.useRef<HTMLFormElement>(null);
 
@@ -70,7 +70,7 @@ export default function InviteForm() {
         {pending ? "Sending invite..." : "Send invite"}
       </Button>
       <p className="text-muted-foreground text-xs">
-        The invitee gets an email with a one-time link (expires in one hour)
+        The invitee gets an email with a one-time link (expires in {lifetime})
         that opens their account set-up page to choose a password. After that
         they sign in with email and password. Until they do, their row above
         shows &ldquo;Invite pending&rdquo; with resend and copy-link buttons.
