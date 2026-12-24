@@ -3,7 +3,10 @@ import { NextResponse } from "next/server";
 import { publicHealth } from "@/lib/health";
 import { cachedHealth } from "@/lib/health-cache";
 import { getHeldBucket } from "@/lib/leads/held-bucket";
-import { readTagCacheTimeouts } from "@/lib/cloudflare/tag-cache-deadline";
+import {
+  WRITE_TIMEOUT_PREFIX,
+  readTagCacheTimeouts,
+} from "@/lib/cloudflare/tag-cache-deadline";
 import { readHeldLeads } from "@/lib/leads/held-count";
 
 export const runtime = "nodejs";
@@ -33,20 +36,29 @@ export const dynamic = "force-dynamic";
  * (src/lib/cloudflare/tag-cache-deadline.ts), or null when it cannot be
  * counted. A number or null only; it never changes `ok`, `failing` or the
  * status code.
+ *
+ * `tagCacheWriteTimeouts24h` (OPS-796) is the same count for tag cache writes
+ * that were not answered in 5 seconds and went on in the background: a number
+ * or null, never changing `ok`, `failing` or the status code.
  */
 export async function GET() {
   const body = await cachedHealth(async () => {
     const bucketRead = getHeldBucket();
-    const [health, held, tagCacheTimeouts24h] = await Promise.all([
-      publicHealth(),
-      bucketRead.then((bucket) => readHeldLeads(bucket)),
-      bucketRead.then((bucket) => readTagCacheTimeouts(bucket)),
-    ]);
+    const [health, held, tagCacheTimeouts24h, tagCacheWriteTimeouts24h] =
+      await Promise.all([
+        publicHealth(),
+        bucketRead.then((bucket) => readHeldLeads(bucket)),
+        bucketRead.then((bucket) => readTagCacheTimeouts(bucket)),
+        bucketRead.then((bucket) =>
+          readTagCacheTimeouts(bucket, Date.now(), WRITE_TIMEOUT_PREFIX),
+        ),
+      ]);
     return {
       ...health,
       heldLeads: held.count,
       heldLeadsStale: held.stale,
       tagCacheTimeouts24h,
+      tagCacheWriteTimeouts24h,
     };
   });
   return NextResponse.json(body, {

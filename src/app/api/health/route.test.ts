@@ -40,7 +40,8 @@ import * as routeModule from "./route";
 import { DATABASE_TIMEOUT_MS, classifyDatabaseFailure } from "@/lib/health";
 
 const { GET } = routeModule;
-// Twelve keys since OPS-755: the five of OPS-27, two server-error counts (OPS-21),
+// Thirteen keys since OPS-796 (tagCacheWriteTimeouts24h, the tag cache writes that hit their 5 s
+// deadline in the last 24 hours); twelve since OPS-755: the five of OPS-27, two server-error counts (OPS-21),
 // the leads block (OPS-372), the number of held enquiries (OPS-399), the
 // database in use (db, OPS-467), the number of held enquiries older than
 // two hours (heldLeadsStale, MMG-L1) and the tag cache hangs absorbed in the
@@ -57,10 +58,11 @@ const HEALTHY_KEYS = [
   "ok",
   "status",
   "tagCacheTimeouts24h",
+  "tagCacheWriteTimeouts24h",
   "timestamp",
 ];
 
-// Thirteen keys while the database check fails (OPS-348): the twelve and databaseFailure.
+// One more key while the database check fails (OPS-348): databaseFailure.
 const FAILING_KEYS = [...HEALTHY_KEYS, "databaseFailure"].sort();
 
 const PATH_TEST = {
@@ -323,6 +325,56 @@ describe("GET /api/health", () => {
     const res = await GET();
     expect(res.status).toBe(200);
     expect((await res.json()).tagCacheTimeouts24h).toBeNull();
+  });
+
+  it("shows tagCacheWriteTimeouts24h as a number (0 with no markers), counts only write markers of the last 24 hours, and never lets it change ok (OPS-796)", async () => {
+    let body = await (await GET()).json();
+    expect(body.tagCacheWriteTimeouts24h).toBe(0);
+    const now = Date.now();
+    mocks.heldBucket.mockResolvedValue({
+      list: async ({ prefix }: { prefix: string }) => ({
+        objects:
+          prefix === "diagnostics/tag-cache-write-timeouts/"
+            ? [
+                {
+                  key: "diagnostics/tag-cache-write-timeouts/a",
+                  uploaded: new Date(now - 3600_000),
+                },
+                {
+                  key: "diagnostics/tag-cache-write-timeouts/b",
+                  uploaded: new Date(now - 2 * 3600_000),
+                },
+                {
+                  key: "diagnostics/tag-cache-write-timeouts/c",
+                  uploaded: new Date(now - 30 * 3600_000),
+                },
+              ]
+            : [],
+        truncated: false,
+      }),
+    });
+    const res = await GET();
+    body = await res.json();
+    expect(res.status).toBe(200);
+    expect(body.ok).toBe(true);
+    expect(body.failing).toEqual([]);
+    expect(body.tagCacheWriteTimeouts24h).toBe(2);
+    expect(body.tagCacheTimeouts24h).toBe(0);
+    expect(JSON.stringify(body)).not.toContain("diagnostics/");
+  });
+
+  it("answers tagCacheWriteTimeouts24h null when there is no bucket or the list throws, and stays healthy (OPS-796)", async () => {
+    mocks.heldBucket.mockResolvedValue(null);
+    const none = await (await GET()).json();
+    expect(none.tagCacheWriteTimeouts24h).toBeNull();
+    mocks.heldBucket.mockResolvedValue({
+      list: async () => {
+        throw new Error("r2 down");
+      },
+    });
+    const res = await GET();
+    expect(res.status).toBe(200);
+    expect((await res.json()).tagCacheWriteTimeouts24h).toBeNull();
   });
 
   it("answers heldLeads null when there is no bucket or the list throws, and stays healthy", async () => {
