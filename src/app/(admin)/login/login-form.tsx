@@ -5,13 +5,38 @@ import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { loginWithPassword } from "@/lib/auth/login-actions";
+import { loginWithPassword, requestSignInLink } from "@/lib/auth/login-actions";
 
-/** Email + password. Password recovery lives on its own page (/forgot-password). */
-export default function LoginForm({ next }: { next?: string }) {
+/** Email + password, or (Better Auth) an emailed sign-in link. Password recovery lives on its own page (/forgot-password). */
+export default function LoginForm({
+  next,
+  linkSignIn = false,
+}: {
+  next?: string;
+  linkSignIn?: boolean;
+}) {
   const [email, setEmail] = React.useState("");
   const [password, setPassword] = React.useState("");
   const [busy, setBusy] = React.useState(false);
+  const [linkSent, setLinkSent] = React.useState(false);
+
+  // OPS-813: a sign-in link by email. The answer is the same for every address.
+  async function onEmailLink() {
+    if (!email) {
+      toast.error("Enter your email first.");
+      return;
+    }
+    setBusy(true);
+    try {
+      await requestSignInLink({ email });
+      setLinkSent(true);
+    } catch (err) {
+      console.error(err);
+      toast.error("Something went wrong. Please try again.");
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -63,6 +88,24 @@ export default function LoginForm({ next }: { next?: string }) {
       <Button type="submit" disabled={busy || !email || !password}>
         {busy ? "Signing in..." : "Sign in"}
       </Button>
+      {linkSignIn ? (
+        <>
+          <Button
+            type="button"
+            variant="outline"
+            onClick={onEmailLink}
+            disabled={busy || !email}
+          >
+            Email me a sign-in link
+          </Button>
+          {linkSent ? (
+            <p role="status" className="text-muted-foreground text-xs">
+              If that address belongs to an admin, a sign-in link is on its way.
+              It works once, for 15 minutes.
+            </p>
+          ) : null}
+        </>
+      ) : null}
     </form>
   );
 }

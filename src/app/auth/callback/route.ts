@@ -4,7 +4,9 @@ import type { EmailOtpType } from "@supabase/supabase-js";
 import { isLinkType } from "@/lib/auth/links";
 import { safeNextPath } from "@/lib/auth/safe-next";
 import { authProvider } from "@/lib/auth/provider";
-import { verifyBetterLink } from "@/lib/auth/session";
+import { verifyBetterLinkUser } from "@/lib/auth/session";
+import { logAudit } from "@/lib/audit";
+import { signInUsedAudit } from "@/lib/auth/signin-link";
 import { getServerSupabase } from "@/lib/supabase/server";
 
 export const runtime = "nodejs";
@@ -16,7 +18,9 @@ export const dynamic = "force-dynamic";
 // `verifyOtp`, which needs no prior browser state, so they work from any
 // device or mail app. With Better Auth (OPS-365) the links carry `token`, a
 // one-time token stored hashed in D1 (src/lib/auth/links.ts), and are redeemed
-// through the session facade, with the same property.
+// through the session facade, with the same property. A fourth type, `signin`
+// (OPS-813, "Email me a sign-in link" on /login), exists on the Better Auth
+// path only: a Supabase link of that type is refused.
 const OTP_TYPES = new Set<EmailOtpType>(["invite", "magiclink", "recovery"]);
 
 export async function GET(request: NextRequest) {
@@ -26,7 +30,10 @@ export async function GET(request: NextRequest) {
   const type = url.searchParams.get("type");
   const next = url.searchParams.get("next") ?? "/admin";
 
-  if (!tokenHash || !type || !OTP_TYPES.has(type as EmailOtpType)) {
+  const typeKnown = better
+    ? isLinkType(type)
+    : OTP_TYPES.has(type as EmailOtpType);
+  if (!tokenHash || !type || !typeKnown) {
     url.pathname = "/login";
     url.search = "?error=missing-code";
     return NextResponse.redirect(url);
@@ -34,7 +41,14 @@ export async function GET(request: NextRequest) {
 
   let verified: boolean;
   if (better) {
-    verified = isLinkType(type) && (await verifyBetterLink(tokenHash, type));
+    const userId = isLinkType(type)
+      ? await verifyBetterLinkUser(tokenHash, type)
+      : null;
+    verified = userId !== null;
+    // OPS-813: a sign-in by emailed link is written to the audit log (never the token).
+    if (userId && type === "signin") {
+      logAudit(signInUsedAudit(userId));
+    }
   } else {
     const supabase = await getServerSupabase();
     const { error } = await supabase.auth.verifyOtp({

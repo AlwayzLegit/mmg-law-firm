@@ -8,6 +8,9 @@ const mocks = vi.hoisted(() => ({
   provider: vi.fn(),
   better: vi.fn(),
   headers: vi.fn(),
+  link: vi.fn(),
+  audit: vi.fn(),
+  send: vi.fn(),
 }));
 vi.mock("next/headers", () => ({ headers: mocks.headers }));
 vi.mock("@/lib/rate-limit", () => ({ checkRateLimit: mocks.rate }));
@@ -15,8 +18,10 @@ vi.mock("@/lib/auth/provider", () => ({ authProvider: mocks.provider }));
 vi.mock("@/lib/auth/session", () => ({
   signInWithBetterAuth: mocks.better,
   createBetterRecoveryLink: vi.fn(),
+  requestBetterSignInLink: mocks.link,
 }));
-vi.mock("@/lib/email/resend", () => ({ sendEmail: vi.fn() }));
+vi.mock("@/lib/audit", () => ({ logAudit: mocks.audit }));
+vi.mock("@/lib/email/resend", () => ({ sendEmail: mocks.send }));
 vi.mock("@/lib/seo/canonical", () => ({ siteUrl: (p: string) => `https://example.test${p}` }));
 vi.mock("@/lib/supabase/server", () => ({
   getServerSupabase: async () => ({
@@ -30,7 +35,7 @@ vi.mock("@/lib/supabase/admin", () => ({
     }),
   }),
 }));
-import { loginWithPassword } from "./login-actions";
+import { loginWithPassword, requestSignInLink } from "./login-actions";
 
 const INPUT = { email: " Admin@Example.com ", password: "correct horse" };
 
@@ -106,5 +111,59 @@ describe("loginWithPassword on the Better Auth path", () => {
     expect(res).toEqual({ ok: true, redirect: "/admin" });
     expect(mocks.rate).not.toHaveBeenCalled();
     expect(mocks.signIn).not.toHaveBeenCalled();
+  });
+});
+
+// OPS-813: "Email me a sign-in link".
+describe("requestSignInLink", () => {
+  function betterMode() {
+    mocks.provider.mockReturnValue("better-auth");
+    mocks.headers.mockResolvedValue(new Headers({ "cf-connecting-ip": "198.51.100.7" }));
+    mocks.rate.mockResolvedValue({ allowed: true });
+    mocks.link.mockResolvedValue({ userId: "u1", sentTo: "admin@example.com" });
+  }
+
+  it("asks for a link for the lower-cased address, counts it, and audits the request", async () => {
+    betterMode();
+    expect(await requestSignInLink({ email: " Admin@Example.com " })).toEqual({ ok: true });
+    expect(mocks.rate).toHaveBeenCalledWith("signin-link:admin@example.com", 5);
+    expect(mocks.rate).toHaveBeenCalledWith("signin-link-ip:198.51.100.7", 30);
+    expect(mocks.link).toHaveBeenCalledWith("admin@example.com", mocks.send);
+    expect(mocks.audit).toHaveBeenCalledWith(
+      expect.objectContaining({ actor_id: "u1", action: "signin_link_requested", diff: { method: "link", sent: true, forwarded: false } }),
+    );
+  });
+
+  it("answers the same, and audits nothing, for an address that is not an admin", async () => {
+    betterMode();
+    mocks.link.mockResolvedValue({ userId: null, sentTo: null });
+    expect(await requestSignInLink({ email: "nobody@example.com" })).toEqual({ ok: true });
+    expect(mocks.audit).not.toHaveBeenCalled();
+  });
+
+  it("answers the same and asks for nothing when a window is full or the email is not one", async () => {
+    betterMode();
+    mocks.rate.mockImplementation(async (key: string) => ({ allowed: !key.startsWith("signin-link-ip:") }));
+    expect(await requestSignInLink({ email: "admin@example.com" })).toEqual({ ok: true });
+    expect(mocks.link).not.toHaveBeenCalled();
+    mocks.rate.mockResolvedValue({ allowed: true });
+    expect(await requestSignInLink({ email: "not-an-email" })).toEqual({ ok: true });
+    expect(mocks.link).not.toHaveBeenCalled();
+  });
+
+  it("does nothing on the Supabase path", async () => {
+    supabaseMode();
+    expect(await requestSignInLink({ email: "admin@example.com" })).toEqual({ ok: true });
+    expect(mocks.rate).not.toHaveBeenCalled();
+    expect(mocks.link).not.toHaveBeenCalled();
+  });
+
+  it("answers the same when making the link fails", async () => {
+    betterMode();
+    mocks.link.mockRejectedValue(new Error("db down"));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    expect(await requestSignInLink({ email: "admin@example.com" })).toEqual({ ok: true });
+    expect(warn).toHaveBeenCalledWith("[signin-link]", "db down");
+    warn.mockRestore();
   });
 });

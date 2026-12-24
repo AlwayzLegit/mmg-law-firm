@@ -84,7 +84,11 @@
     // OPS-495: the desk's phone alerts, live on the owner's yes (Dec 18). "on" sends an alert to
     // each admin phone that turned alerts on in Settings; the deploy makes production's VAPID key
     // pair the first time (scripts/deploy/vapid-keys.mjs). Way back: remove this line and deploy.
-    "PUSH_ALERTS": "on"
+    "PUSH_ALERTS": "on",
+    // OPS-813: the worker account has no mailbox, so its admin sign-in link goes to this address
+    // instead (the owner's pick, 2026-12-24). Empty forward: no link is sent for that address.
+    "WORKER_MAIL_ADDRESS": "claude@mmg-lawfirm.com",
+    "WORKER_MAIL_FORWARD_TO": "anna@jetnine.com"
   },
   // No routes: the public hostnames belong to the front Worker
   // (wrangler.front.jsonc), which calls this one through a service binding.
@@ -166,7 +170,10 @@
         // OPS-495: the desk's phone alerts. "on" sends an alert to each admin phone that turned
         // alerts on in Settings; the deploy makes this Worker's VAPID key pair the first time it is
         // on (scripts/deploy/vapid-keys.mjs). Production has it on too since the go-live change.
-        "PUSH_ALERTS": "on"
+        "PUSH_ALERTS": "on",
+        // OPS-813: as at the top level.
+        "WORKER_MAIL_ADDRESS": "claude@mmg-lawfirm.com",
+        "WORKER_MAIL_FORWARD_TO": "anna@jetnine.com"
       },
       "observability": { "enabled": true }
     }

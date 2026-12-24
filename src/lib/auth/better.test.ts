@@ -203,6 +203,25 @@ describe("one-time links", () => {
     expect(sessionCount(OWNER)).toBe(1);
   });
 
+  it("verifyLink opens a session from a sign-in link once, and refuses it after 15 minutes (OPS-813)", async () => {
+    const { token } = await issueLink(db(), { userId: OWNER, type: "signin" });
+    const ok = await auth.api.verifyLink({ body: { token, type: "signin" }, headers: new Headers(), returnHeaders: true });
+    expect(ok.response.userId).toBe(OWNER);
+    expect(cookieHeader(ok.headers)).toContain("mmg.session_token=");
+    await expect(auth.api.verifyLink({ body: { token, type: "signin" }, headers: new Headers() })).rejects.toMatchObject({ status: "UNAUTHORIZED" });
+    const old = await issueLink(db(), { userId: OWNER, type: "signin", now: new Date(Date.now() - 16 * 60 * 1000) });
+    await expect(auth.api.verifyLink({ body: { token: old.token, type: "signin" }, headers: new Headers() })).rejects.toMatchObject({ status: "UNAUTHORIZED" });
+    expect(sessionCount(OWNER)).toBe(1);
+  });
+
+  it("a sign-in link gives no session to a banned admin or a user without a profile (OPS-813)", async () => {
+    for (const userId of [BANNED, NO_PROFILE]) {
+      const { token } = await issueLink(db(), { userId, type: "signin" });
+      await expect(auth.api.verifyLink({ body: { token, type: "signin" }, headers: new Headers() })).rejects.toMatchObject({ status: "UNAUTHORIZED" });
+      expect(sessionCount(userId)).toBe(0);
+    }
+  });
+
   it("verifyLink gives no session to a user who has no admin_profiles row", async () => {
     const { token } = await issueLink(db(), { userId: NO_PROFILE, type: "recovery" });
     await expect(auth.api.verifyLink({ body: { token, type: "recovery" }, headers: new Headers() })).rejects.toMatchObject({ status: "UNAUTHORIZED" });

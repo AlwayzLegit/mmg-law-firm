@@ -10,7 +10,12 @@ const mocks = vi.hoisted(() => ({
   store: vi.fn(),
   after: vi.fn(),
   record: vi.fn(),
+  betterAuth: vi.fn(),
+  signInSelftest: vi.fn(),
 }));
+// OPS-813: the sign-in link case reads Better Auth and runs the selftest; both are replaced here.
+vi.mock("@/lib/auth/better", () => ({ getBetterAuth: mocks.betterAuth }));
+vi.mock("@/lib/auth/signin-selftest", () => ({ runSignInLinkSelftest: mocks.signInSelftest }));
 // OPS-728: the route schedules its after-response draft; here the task is kept, then run by the test.
 vi.mock("@/lib/after-response", () => ({ runAfterResponse: mocks.after }));
 vi.mock("@/lib/leads/lead-events", () => ({
@@ -536,5 +541,75 @@ describe("the intake-prep case (OPS-497)", () => {
     expect(res.status).toBe(502);
     expect(await res.json()).toEqual({ ok: false, reason: "budget" });
     expect(b.store.size).toBe(0);
+  });
+});
+
+describe("POST /api/cron/lead-pointer-selftest, case sign-in-link (OPS-813)", () => {
+  const asked = () =>
+    new Request("https://staging.mmg-lawfirm.com/api/cron/lead-pointer-selftest", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ case: "sign-in-link" }),
+    });
+  const yes = {
+    ok: true,
+    neutral: true,
+    forward: true,
+    signedIn: true,
+    reuseRefused: true,
+    olderRefused: true,
+    expiredRefused: true,
+    noOnboarding: true,
+    audited: true,
+  };
+
+  function betterAuth(createSession = vi.fn(async () => ({ id: "s1" }))) {
+    const db = { prepare: vi.fn() };
+    mocks.betterAuth.mockResolvedValue({
+      db,
+      auth: { $context: Promise.resolve({ internalAdapter: { createSession } }) },
+    });
+    return { db, createSession };
+  }
+
+  it("answers 404 where LEADS_REHEARSAL is not on, and never touches the database", async () => {
+    mocks.deps.mockReturnValue(deps(vi.fn(), false));
+    expect((await POST(asked())).status).toBe(404);
+    expect(mocks.betterAuth).not.toHaveBeenCalled();
+  });
+
+  it("runs the selftest against the real database and answers yes or no per part", async () => {
+    mocks.deps.mockReturnValue(deps(vi.fn()));
+    mocks.rate.mockResolvedValue({ allowed: true });
+    const { db, createSession } = betterAuth();
+    mocks.signInSelftest.mockImplementation(async (d: { createSession: (id: string) => Promise<boolean> }) => {
+      expect(await d.createSession("u9")).toBe(true);
+      return yes;
+    });
+    const res = await POST(asked());
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual(yes);
+    expect(mocks.signInSelftest).toHaveBeenCalledWith(expect.objectContaining({ db }));
+    expect(createSession).toHaveBeenCalledWith("u9");
+    expect(mocks.rate).toHaveBeenCalledWith("sign-in-link-selftest", 3);
+  });
+
+  it("answers 502 when a part fails, 429 over three an hour, and 502 on a throw", async () => {
+    mocks.deps.mockReturnValue(deps(vi.fn()));
+    mocks.rate.mockResolvedValue({ allowed: true });
+    betterAuth();
+    mocks.signInSelftest.mockResolvedValue({ ...yes, ok: false, signedIn: false });
+    const failed = await POST(asked());
+    expect(failed.status).toBe(502);
+    expect((await failed.json()).signedIn).toBe(false);
+
+    mocks.rate.mockResolvedValue({ allowed: false });
+    expect((await POST(asked())).status).toBe(429);
+
+    mocks.rate.mockResolvedValue({ allowed: true });
+    mocks.betterAuth.mockRejectedValue(new Error("no D1 binding"));
+    const threw = await POST(asked());
+    expect(threw.status).toBe(502);
+    expect(await threw.json()).toEqual({ ok: false, reason: "sign-in link selftest failed" });
   });
 });

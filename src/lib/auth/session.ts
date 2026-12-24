@@ -136,15 +136,24 @@ export async function setOwnPassword(password: string): Promise<{ ok: true } | {
   return error ? { ok: false, error: error.message } : { ok: true };
 }
 
-/** Redeem an invite, magic or recovery link and open the session (Better Auth path of /auth/callback). */
-export async function verifyBetterLink(token: string, type: LinkType): Promise<boolean> {
+/**
+ * Redeem an invite, magic, recovery or sign-in link and open the session (Better Auth path of
+ * /auth/callback). Answers the signed-in user's id, or null for a link that is unknown, used or
+ * expired.
+ */
+export async function verifyBetterLinkUser(token: string, type: LinkType): Promise<string | null> {
   const { auth } = await better();
   try {
-    await auth.api.verifyLink({ body: { token, type }, headers: await nextHeaders() });
-    return true;
+    const res = (await auth.api.verifyLink({ body: { token, type }, headers: await nextHeaders() })) as { userId?: string } | null;
+    return res?.userId ?? "";
   } catch {
-    return false;
+    return null;
   }
+}
+
+/** Same as {@link verifyBetterLinkUser}, as a yes or no. */
+export async function verifyBetterLink(token: string, type: LinkType): Promise<boolean> {
+  return (await verifyBetterLinkUser(token, type)) !== null;
 }
 
 /** The email of a user by id (the pending-invitee lookup in settings). */
@@ -200,4 +209,45 @@ export async function createBetterRecoveryLink(email: string): Promise<string | 
   if (!userId) return null;
   const { token } = await issueLink(db, { userId, type: "recovery" });
   return callbackUrl(token, "recovery", "/reset-password");
+}
+
+/**
+ * Mail a one-time sign-in link to an admin address (OPS-813). Better Auth only. The caller answers
+ * the same whatever this returns. The link opens /admin; the mailbox is the address itself, or the
+ * forward address for the worker account (src/lib/auth/signin-link.ts).
+ */
+export async function requestBetterSignInLink(
+  email: string,
+  mail: import("@/lib/auth/signin-link").SignInMailer,
+): Promise<import("@/lib/auth/signin-link").SignInRequestResult> {
+  const { db } = await better();
+  const { requestSignInLinkWith } = await import("@/lib/auth/signin-link");
+  return requestSignInLinkWith(
+    {
+      db,
+      mail,
+      buildUrl: (token) => callbackUrl(token, "signin", "/admin"),
+      env: {
+        WORKER_MAIL_ADDRESS: process.env.WORKER_MAIL_ADDRESS,
+        WORKER_MAIL_FORWARD_TO: process.env.WORKER_MAIL_FORWARD_TO,
+      },
+    },
+    email,
+  );
+}
+
+/**
+ * Which of these admins have no password at all (an auth_accounts credential row is missing): they
+ * sign in by emailed link only. Better Auth only; on Supabase the answer is always empty.
+ */
+export async function linkOnlyUserIds(userIds: string[]): Promise<Set<string>> {
+  if (authProvider() !== "better-auth" || userIds.length === 0) return new Set();
+  const { db } = await better();
+  const marks = userIds.map(() => "?").join(",");
+  const { results } = await db
+    .prepare(`SELECT user_id FROM auth_accounts WHERE provider_id = 'credential' AND user_id IN (${marks})`)
+    .bind(...userIds)
+    .all<{ user_id: string }>();
+  const withPassword = new Set(results.map((r) => r.user_id));
+  return new Set(userIds.filter((id) => !withPassword.has(id)));
 }

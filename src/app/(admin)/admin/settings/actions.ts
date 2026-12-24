@@ -5,9 +5,11 @@ import { z } from "zod";
 
 import { requireAdmin } from "@/lib/auth/require-admin";
 import { authProvider } from "@/lib/auth/provider";
+import { inviteLifetimeText } from "@/lib/auth/invite-ttl";
 import {
   createBetterInviteLink,
   getAuthUserEmail,
+  linkOnlyUserIds,
   setOwnPassword,
   signOutEverywhere,
   signOutOtherSessions,
@@ -131,7 +133,7 @@ function inviteEmail(opts: {
           </a>
         </p>
         <p style="font-size: 12px; line-height: 1.6; color: #888;">
-          The link works once and expires in one hour. If it has expired,
+          The link works once and expires in ${inviteLifetimeText(authProvider() === "better-auth")}. If it has expired,
           ask the person who invited you to resend it, or use
           <a href="${siteUrl()}/forgot-password" style="color: #2b46d8;">Forgot password</a>
           on the sign-in page to get a new link. If you weren't expecting
@@ -338,7 +340,8 @@ export async function resendInvite(formData: FormData): Promise<ActionResult> {
 /**
  * Return a fresh invite link for a pending admin so the owner can send it
  * through any channel (text message, a different mailbox) when email
- * delivery is the problem. Owner-only; one-time link, expires in an hour.
+ * delivery is the problem. Owner-only; one-time link, expires as the invite does
+ * (72 hours on Better Auth, one hour on Supabase).
  */
 export async function getInviteLink(
   formData: FormData,
@@ -585,6 +588,53 @@ export async function updateOwnDisplayName(
     action: "update_name",
   });
 
+  revalidatePath("/admin/settings");
+  return { ok: true };
+}
+
+/**
+ * Mark an admin as signing in by emailed link (OPS-813): no password is chosen, so /onboarding no
+ * longer asks for one. Owner-only, Better Auth only, and only for an admin with no password (a
+ * profile that has a credential row keeps signing in as before). Nothing new is stored: the mark is
+ * password_set 1 with no credential row. The admin's own address gets the link, "Email me a sign-in
+ * link" on /login does the rest.
+ */
+export async function markEmailedLinkSignIn(formData: FormData): Promise<ActionResult> {
+  const { profile, user } = await requireAdmin();
+  if (profile.role !== "owner") {
+    return { ok: false, error: "Only owners can change how an admin signs in." };
+  }
+  if (authProvider() !== "better-auth") {
+    return { ok: false, error: "Sign-in links are not on for this site." };
+  }
+  const parsed = RemoveInput.safeParse({ userId: formData.get("userId") });
+  if (!parsed.success) return { ok: false, error: "Invalid input" };
+
+  const supabase = getServiceSupabase();
+  const { data: target } = await supabase
+    .from("admin_profiles")
+    .select("password_set")
+    .eq("user_id", parsed.data.userId)
+    .maybeSingle();
+  if (!target) return { ok: false, error: "Admin not found." };
+  if (!(await linkOnlyUserIds([parsed.data.userId])).has(parsed.data.userId)) {
+    return { ok: false, error: "This admin already has a password." };
+  }
+  if (!target.password_set) {
+    const { error } = await supabase
+      .from("admin_profiles")
+      .update({ password_set: true })
+      .eq("user_id", parsed.data.userId);
+    if (error) return { ok: false, error: error.message };
+  }
+
+  logAudit({
+    actor_id: user.id,
+    entity: "admin_profiles",
+    entity_id: parsed.data.userId,
+    action: "signin_by_link_marked",
+    diff: { password_set: true },
+  });
   revalidatePath("/admin/settings");
   return { ok: true };
 }
