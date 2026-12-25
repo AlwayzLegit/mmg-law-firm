@@ -339,6 +339,11 @@ async function rowsHeld(db: Db, limit: number): Promise<HeldRow[]> {
  * A person's decision on a held message. "attach" needs a message whose address named an
  * enquiry: it goes onto that thread as an inbound message, marked as attached by hand.
  * "dismiss" only closes it. Either way the row stays, resolved, with who decided.
+ *
+ * An attach is one database batch: the message goes onto the thread, the enquiry is marked
+ * unread and the held row is closed, or none of the three happens. So a failed attach leaves
+ * the message on the holding list for another try. Each write in the batch is tied to the row
+ * still being open, and the closing write is last, so two presses at once attach it once.
  */
 export async function resolveHeld(
   db: Db,
@@ -355,25 +360,52 @@ export async function resolveHeld(
   if (input.action === "attach" && !row.lead_id)
     return { ok: false, error: "This message names no enquiry, so it cannot be attached." };
 
-  const claimed = await run(
-    db,
-    "UPDATE lead_mail_held SET resolved_at = ?, resolved_by = ?, resolution = ? WHERE id = ? AND resolved_at IS NULL",
-    now.toISOString(),
-    input.userId,
-    input.action === "attach" ? "attached" : "dismissed",
-    input.id,
-  );
-  if (claimed === 0) return { ok: false, error: "This message was already handled." };
+  const at = now.toISOString();
+  const close = db
+    .prepare(
+      "UPDATE lead_mail_held SET resolved_at = ?, resolved_by = ?, resolution = ? WHERE id = ? AND resolved_at IS NULL RETURNING id",
+    )
+    .bind(at, input.userId, input.action === "attach" ? "attached" : "dismissed", input.id);
 
-  if (input.action === "attach" && row.lead_id) {
-    await putOnThread(db, {
-      leadId: row.lead_id,
-      subject: row.subject,
-      body: `[Attached by hand from the holding list. Sent from ${row.from_address}.]\n\n${row.body}`,
-      messageId: row.message_id,
-      now,
-    });
+  let closed: { results?: unknown[] }[];
+  try {
+    if (input.action === "attach" && row.lead_id) {
+      const open = "EXISTS (SELECT 1 FROM lead_mail_held WHERE id = ? AND resolved_at IS NULL)";
+      closed = await db.batch([
+        db
+          .prepare(
+            `INSERT INTO lead_messages (lead_id, channel, direction, subject, body, status, provider_id, created_at)
+             SELECT ?, 'email', 'inbound', ?, ?, 'received', ?, ? WHERE ${open}`,
+          )
+          .bind(
+            row.lead_id,
+            row.subject ? row.subject.slice(0, MAX_SUBJECT_CHARS) : null,
+            `[Attached by hand from the holding list. Sent from ${row.from_address}.]\n\n${row.body}`,
+            row.message_id,
+            at,
+            input.id,
+          ),
+        db
+          .prepare(
+            `INSERT INTO lead_inbox_state (lead_id, unread, last_inbound_at)
+             SELECT ?, 1, ? WHERE ${open}
+             ON CONFLICT (lead_id) DO UPDATE SET unread = unread + 1, last_inbound_at = excluded.last_inbound_at`,
+          )
+          .bind(row.lead_id, at, input.id),
+        close,
+      ]);
+    } else {
+      closed = await db.batch([close]);
+    }
+  } catch {
+    console.warn("[lead-replies] held mail not resolved");
+    return {
+      ok: false,
+      error: "This message could not be attached. It is still on the holding list; try again.",
+    };
   }
+  if ((closed.at(-1)?.results ?? []).length === 0)
+    return { ok: false, error: "This message was already handled." };
   await auditRow(db, {
     actorId: input.userId,
     entity: "lead_mail_held",

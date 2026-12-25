@@ -13,6 +13,7 @@ import {
 } from "@/lib/leads/anonymize";
 import { deleteStoredDraft } from "@/lib/leads/drafts";
 import { deleteStoredPrep } from "@/lib/leads/intake-prep-store";
+import { scrubLeadReplyData } from "@/lib/leads/replies/site";
 import { getServerSupabase } from "@/lib/supabase/server";
 
 export type PrivacyActionResult = { ok: true } | { ok: false; error: string };
@@ -44,6 +45,12 @@ export async function deleteLeadPersonalData(
   }
   const { leadId } = parsed.data;
 
+  // Held mail, sorting reasons and the rest of the lead reply tables go first: finding them
+  // needs the enquiry's email address, which the next step blanks. If this fails nothing has
+  // been blanked yet and the owner can run it again.
+  const replies = await scrubLeadReplyData(leadId, user.id);
+  if (!replies.ok) return { ok: false, error: replies.error };
+
   const supabase = await getServerSupabase();
   const result = await anonymizeLeadWith(
     supabase as unknown as AnonymizeClient,
@@ -65,6 +72,7 @@ export async function deleteLeadPersonalData(
       leads: result.leads,
       draft_deleted: draftDeleted,
       prep_deleted: prepDeleted,
+      held_mail_blanked: replies.held,
     },
   });
 

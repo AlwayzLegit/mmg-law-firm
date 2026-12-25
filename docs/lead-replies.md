@@ -80,6 +80,26 @@ counted. A new reply marks the enquiry unread and sends a phone alert.
 **Sender.** Settings has the client-facing From name and address. Default: the firm's name and the
 site config's intake address. The address must be on `mmg-lawfirm.com`.
 
+## Delete personal data
+
+The owner's "Delete personal data" on an enquiry also covers these tables
+(`src/lib/leads/replies/privacy.ts`), for the enquiry and every duplicate merged into it, whether
+or not a switch is on:
+
+- Held mail: sender address, subject, body and message id are blanked, resolved rows included.
+  A row still open is closed as dismissed, so it leaves the Inbox page. Held mail that named no
+  enquiry but came from the person's own address is treated the same.
+- Sorting: the reasons are emptied, on the enquiry and in its two sorting audit entries. A wait
+  for approval ends as dropped.
+- The 24 hour rule's hash of the address is deleted.
+- The sender's Message-ID on inbound mail already on the thread is cleared.
+
+It runs before the enquiry itself is blanked and in one database batch. If it fails, nothing has
+been blanked and the owner can run it again.
+
+A held message is attached to its thread in one database batch too: if the thread insert fails,
+the message stays on the holding list.
+
 ## DNS records needed (not added yet)
 
 None of these exist today. The zone's apex MX (Google Workspace), SPF and DMARC are not changed

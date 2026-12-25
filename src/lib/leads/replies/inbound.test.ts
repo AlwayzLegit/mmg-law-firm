@@ -156,4 +156,67 @@ describe("receiving mail", () => {
     expect(await listHeld(db)).toEqual([]);
     expect(count(sqlite, "SELECT COUNT(*) AS n FROM audit_log WHERE action IN ('held_reply_attached', 'held_reply_dismissed')")).toBe(2);
   });
+
+  describe("attaching held mail is all or nothing", () => {
+    const heldRow = (id: string) => sqlite.prepare("SELECT resolved_at, resolution FROM lead_mail_held WHERE id = ?").get(id) as { resolved_at: string | null; resolution: string | null };
+    const holdOne = async () => {
+      await receiveMailWith(deps(), mail({ authResults: null }), NOW);
+      return (await listHeld(db))[0].id;
+    };
+
+    it("a failed thread insert leaves the message on the holding list, and a retry attaches it", async () => {
+      const id = await holdOne();
+      sqlite.exec("CREATE TRIGGER fail_thread BEFORE INSERT ON lead_messages BEGIN SELECT RAISE(ABORT, 'disk full'); END");
+      const failed = await resolveHeld(db, { id, action: "attach", userId: "u1" }, NOW);
+      expect(failed).toEqual({ ok: false, error: "This message could not be attached. It is still on the holding list; try again." });
+      expect(heldRow(id)).toEqual({ resolved_at: null, resolution: null });
+      expect((await listHeld(db)).map((h) => h.id)).toEqual([id]);
+      expect(inbound()).toBe(0);
+      expect((await unreadTotals(db)).unread).toBe(0);
+      expect(count(sqlite, "SELECT COUNT(*) AS n FROM audit_log WHERE action = 'held_reply_attached'")).toBe(0);
+
+      sqlite.exec("DROP TRIGGER fail_thread");
+      expect(await resolveHeld(db, { id, action: "attach", userId: "u1" }, NOW)).toEqual({ ok: true, leadId: lead });
+      expect(heldRow(id).resolution).toBe("attached");
+      expect(inbound()).toBe(1);
+      expect(await unreadTotals(db)).toEqual({ unread: 1, held: 0 });
+    });
+
+    it("a failure while marking the enquiry unread also undoes the thread insert", async () => {
+      const id = await holdOne();
+      sqlite.exec("CREATE TRIGGER fail_state BEFORE INSERT ON lead_inbox_state BEGIN SELECT RAISE(ABORT, 'no'); END");
+      expect((await resolveHeld(db, { id, action: "attach", userId: "u1" }, NOW)).ok).toBe(false);
+      expect(inbound()).toBe(0);
+      expect(heldRow(id).resolved_at).toBeNull();
+    });
+
+    it("a second press attaches nothing more", async () => {
+      const id = await holdOne();
+      const [a, b] = await Promise.all([
+        resolveHeld(db, { id, action: "attach", userId: "u1" }, NOW),
+        resolveHeld(db, { id, action: "attach", userId: "u2" }, NOW),
+      ]);
+      expect([a.ok, b.ok].filter(Boolean)).toHaveLength(1);
+      expect(await resolveHeld(db, { id, action: "attach", userId: "u1" }, NOW)).toEqual({ ok: false, error: "This message was already handled." });
+      expect(inbound()).toBe(1);
+      expect((await unreadTotals(db)).unread).toBe(1);
+    });
+
+    it("the attached message keeps its text and says where it came from", async () => {
+      const id = await holdOne();
+      await resolveHeld(db, { id, action: "attach", userId: "u1" }, NOW);
+      const row = sqlite.prepare("SELECT body, status, provider_id, subject FROM lead_messages WHERE direction = 'inbound'").get() as Record<string, unknown>;
+      expect(row).toMatchObject({ status: "received", provider_id: "m1@example.org", subject: "Re: your enquiry" });
+      expect(row.body).toBe("[Attached by hand from the holding list. Sent from pat@example.org.]\n\nHere is my answer.");
+    });
+
+    it("held mail that names no enquiry cannot be attached and stays open", async () => {
+      await receiveMailWith(deps(), mail({ to: `intake@${DOMAIN}` }), NOW);
+      const id = (await listHeld(db))[0].id;
+      expect((await resolveHeld(db, { id, action: "attach", userId: "u1" }, NOW)).ok).toBe(false);
+      expect(heldRow(id).resolved_at).toBeNull();
+      expect(await resolveHeld(db, { id, action: "dismiss", userId: "u1" }, NOW)).toEqual({ ok: true, leadId: null });
+      expect(heldRow(id).resolution).toBe("dismissed");
+    });
+  });
 });

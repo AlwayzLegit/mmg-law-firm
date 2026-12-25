@@ -37,6 +37,7 @@ import {
   firmMailDomain,
   readReplySettings,
 } from "./reply-settings";
+import { scrubReplyDataWith, type ScrubResult } from "./privacy";
 import { flagEnv, inboxSecret, repliesDb, replyFlags, sortingBinding } from "./runtime";
 import { readSort, sortLeadWith, type SortResult } from "./sorting";
 import type { SortInput } from "./sorting-rules";
@@ -201,6 +202,22 @@ export async function settleApproval(
   } catch {
     // the reply itself already went out or was dropped
   }
+}
+
+/**
+ * "Delete personal data", for the lead reply tables (privacy.ts). Not behind a switch: rows
+ * written while a feature was on must go even after it was turned off. Call it before the
+ * enquiry itself is blanked. A site with no D1 binding holds none of these tables.
+ */
+export async function scrubLeadReplyData(leadId: string, userId: string): Promise<ScrubResult> {
+  let db: Db | null;
+  try {
+    db = await repliesDb();
+  } catch {
+    return { ok: false, error: "The held mail and sorting data could not be deleted." };
+  }
+  if (!db) return { ok: true, held: 0, state: "no-tables" };
+  return scrubReplyDataWith(db, leadId, userId);
 }
 
 /** One parsed inbound message from the mail Worker. Refused while the inbox is off. */

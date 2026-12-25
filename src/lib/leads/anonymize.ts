@@ -4,7 +4,9 @@
  * CCPA page). The lead row stays, so counts, dates, status and the audit trail
  * still add up, but every field that names, reaches or describes the person is
  * blanked, on the lead and on any duplicate merged into it, together with the
- * notes, messages and task titles written about them.
+ * notes, messages and task titles written about them. The caller runs
+ * scrubLeadReplyData (src/lib/leads/replies/privacy.ts) first, for held mail,
+ * sorting reasons and the other lead reply tables.
  *
  * Not reached from here, and listed for the owner instead: the Supabase safety
  * export and other backups, held copies in R2 (they expire after 7 days), the
