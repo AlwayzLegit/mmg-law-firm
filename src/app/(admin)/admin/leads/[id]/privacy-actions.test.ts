@@ -5,6 +5,7 @@ const mocks = vi.hoisted(() => ({
   anonymize: vi.fn(),
   deleteDraft: vi.fn(),
   deletePrep: vi.fn(),
+  scrub: vi.fn(),
   audit: vi.fn(),
   revalidate: vi.fn(),
   supabase: { from: vi.fn() },
@@ -24,6 +25,8 @@ vi.mock("@/lib/leads/anonymize", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/leads/anonymize")>()),
   anonymizeLeadWith: mocks.anonymize,
 }));
+
+vi.mock("@/lib/leads/replies/site", () => ({ scrubLeadReplyData: mocks.scrub }));
 
 import { deleteLeadPersonalData } from "./privacy-actions";
 
@@ -46,6 +49,7 @@ describe("deleteLeadPersonalData", () => {
     mocks.anonymize.mockResolvedValue({ ok: true, leads: 1 });
     mocks.deleteDraft.mockResolvedValue(true);
     mocks.deletePrep.mockResolvedValue(true);
+    mocks.scrub.mockResolvedValue({ ok: true, held: 2, state: "done" });
   });
 
   it("refuses staff and intake admins and touches nothing", async () => {
@@ -109,5 +113,26 @@ describe("deleteLeadPersonalData", () => {
     expect(mocks.deleteDraft).not.toHaveBeenCalled();
     expect(mocks.deletePrep).not.toHaveBeenCalled();
     expect(mocks.audit).not.toHaveBeenCalled();
+  });
+
+  it("blanks held mail and sorting data before the enquiry itself, and records the count", async () => {
+    expect(await deleteLeadPersonalData(form())).toMatchObject({ ok: true });
+    expect(mocks.scrub).toHaveBeenCalledExactlyOnceWith(LEAD_ID, "owner-1");
+    expect(mocks.scrub.mock.invocationCallOrder[0]).toBeLessThan(mocks.anonymize.mock.invocationCallOrder[0]);
+    expect(mocks.audit.mock.calls[0][0].diff).toMatchObject({ held_mail_blanked: 2 });
+  });
+
+  it("when held mail cannot be blanked, nothing else is and the owner is told", async () => {
+    mocks.scrub.mockResolvedValue({ ok: false, error: "The held mail and sorting data could not be deleted." });
+    expect(await deleteLeadPersonalData(form())).toEqual({ ok: false, error: "The held mail and sorting data could not be deleted." });
+    expect(mocks.anonymize).not.toHaveBeenCalled();
+    expect(mocks.deleteDraft).not.toHaveBeenCalled();
+    expect(mocks.audit).not.toHaveBeenCalled();
+  });
+
+  it("a caller who is not an owner never reaches the held mail step", async () => {
+    mocks.requireAdmin.mockResolvedValue({ user: { id: "a" }, profile: { role: "staff" } });
+    expect((await deleteLeadPersonalData(form())).ok).toBe(false);
+    expect(mocks.scrub).not.toHaveBeenCalled();
   });
 });

@@ -10,6 +10,7 @@ import {
   ExternalLink,
   FileText,
   Image as ImageIcon,
+  Inbox,
   KanbanSquare,
   LayoutDashboard,
   type LucideIcon,
@@ -19,6 +20,7 @@ import {
   Scale,
   ScrollText,
   Search,
+  ShieldCheck,
   Settings,
   Users,
   X,
@@ -33,7 +35,15 @@ type NavItem = {
   /** Match only the exact path (default: the path and everything under it). */
   exact?: boolean;
   ownerOnly?: boolean;
+  /**
+   * An entry of the automatic lead replies (docs/lead-replies.md). It shows only while its
+   * feature is on, which the layout tells the nav by passing a count under this key.
+   */
+  feature?: keyof NavBadges;
 };
+
+/** The counts beside Needs approval and Inbox. A missing key means that feature is off. */
+export type NavBadges = { approvals?: number; inbox?: number };
 
 type NavGroup = { label: string; items: NavItem[] };
 
@@ -46,6 +56,13 @@ export const ADMIN_NAV: NavGroup[] = [
       { href: "/admin/today", label: "Today", icon: CalendarCheck },
       { href: "/admin/leads", label: "Leads", icon: Users, exact: true },
       { href: "/admin/leads/board", label: "Pipeline", icon: KanbanSquare },
+      {
+        href: "/admin/leads/approvals",
+        label: "Needs approval",
+        icon: ShieldCheck,
+        feature: "approvals",
+      },
+      { href: "/admin/inbox", label: "Inbox", icon: Inbox, feature: "inbox" },
     ],
   },
   {
@@ -91,16 +108,20 @@ function isActive(pathname: string, item: NavItem): boolean {
 
 function NavList({
   isOwner,
+  badges,
   onNavigate,
 }: {
   isOwner: boolean;
+  badges: NavBadges;
   onNavigate?: () => void;
 }) {
   const pathname = usePathname();
   return (
     <nav aria-label="Admin" className="grid gap-6">
       {ADMIN_NAV.map((group) => {
-        const items = group.items.filter((i) => !i.ownerOnly || isOwner);
+        const items = group.items.filter(
+          (i) => (!i.ownerOnly || isOwner) && (!i.feature || badges[i.feature] !== undefined),
+        );
         if (items.length === 0) return null;
         return (
           <div key={group.label}>
@@ -111,6 +132,7 @@ function NavList({
               {items.map((item) => {
                 const Icon = item.icon;
                 const active = isActive(pathname, item);
+                const count = item.feature ? (badges[item.feature] ?? 0) : 0;
                 return (
                   <li key={item.href}>
                     <Link
@@ -134,6 +156,14 @@ function NavList({
                         aria-hidden
                       />
                       <span>{item.label}</span>
+                      {count > 0 ? (
+                        <span
+                          className="bg-sidebar-primary text-sidebar-primary-foreground ml-auto rounded-full px-2 py-0.5 text-[11px] font-semibold"
+                          aria-label={`${count} waiting`}
+                        >
+                          {count}
+                        </span>
+                      ) : null}
                     </Link>
                   </li>
                 );
@@ -159,18 +189,30 @@ function NavList({
 }
 
 /** Desktop sidebar (lg and up). */
-export function AdminSidebar({ isOwner }: { isOwner: boolean }) {
+export function AdminSidebar({
+  isOwner,
+  badges = {},
+}: {
+  isOwner: boolean;
+  badges?: NavBadges;
+}) {
   return (
     <aside className="bg-sidebar text-sidebar-foreground border-sidebar-border hidden w-60 flex-none border-r lg:block">
       <div className="sticky top-0 max-h-screen overflow-y-auto px-3 py-6">
-        <NavList isOwner={isOwner} />
+        <NavList isOwner={isOwner} badges={badges} />
       </div>
     </aside>
   );
 }
 
 /** Hamburger + slide-in drawer for phones and tablets. */
-export function AdminMobileNav({ isOwner }: { isOwner: boolean }) {
+export function AdminMobileNav({
+  isOwner,
+  badges = {},
+}: {
+  isOwner: boolean;
+  badges?: NavBadges;
+}) {
   const [open, setOpen] = React.useState(false);
 
   // Links close the drawer themselves (onNavigate); Escape closes it too,
@@ -228,7 +270,7 @@ export function AdminMobileNav({ isOwner }: { isOwner: boolean }) {
               </button>
             </div>
             <div className="flex-1 overflow-y-auto px-3 py-5">
-              <NavList isOwner={isOwner} onNavigate={() => setOpen(false)} />
+              <NavList isOwner={isOwner} badges={badges} onNavigate={() => setOpen(false)} />
             </div>
           </div>
         </div>

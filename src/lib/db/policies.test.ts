@@ -5,6 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 
 import { createD1DataClient } from "@/lib/db/d1Client";
 import { D1_SCHEMA } from "@/lib/db/d1Schema.generated";
+import { LEAD_REPLY_TABLES } from "@/lib/leads/replies/tables";
 import {
   checkWrite,
   EDITOR_TABLES,
@@ -130,9 +131,12 @@ describe("policy map covers the policies in force", () => {
     }
   });
 
-  it("every table of the Postgres twin schema has a policy; the auth_* tables do not", () => {
+  it("every table of the Postgres twin schema has a policy; the auth_* and lead reply tables do not", () => {
+    // No policy means closed to every caller but the service role, which is what the lead reply
+    // tables want (src/lib/leads/replies/tables.ts).
+    const closed = (t: string) => t.startsWith("auth_") || (LEAD_REPLY_TABLES as readonly string[]).includes(t);
     for (const table of Object.keys(D1_SCHEMA)) {
-      expect(hasPolicies(table), table).toBe(!table.startsWith("auth_"));
+      expect(hasPolicies(table), table).toBe(!closed(table));
     }
   });
 });

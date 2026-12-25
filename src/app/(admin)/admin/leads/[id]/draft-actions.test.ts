@@ -4,6 +4,8 @@ const mocks = vi.hoisted(() => ({
   requireAdmin: vi.fn(),
   revalidate: vi.fn(),
   decide: vi.fn(),
+  block: vi.fn(),
+  settle: vi.fn(),
   deliver: vi.fn(),
   audit: vi.fn(),
   bucket: { marker: "bucket" },
@@ -24,6 +26,11 @@ vi.mock("@/lib/leads/draft-decision", () => ({
   decideDraftWith: mocks.decide,
 }));
 
+vi.mock("@/lib/leads/replies/site", () => ({
+  approvalBlock: mocks.block,
+  settleApproval: mocks.settle,
+}));
+
 import { dropDraft, sendDraft } from "./draft-actions";
 
 const LEAD_ID = "11111111-1111-4111-8111-111111111111";
@@ -36,7 +43,8 @@ const form = (leadId: string = LEAD_ID) => {
 describe("reply draft actions (OPS-496)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mocks.requireAdmin.mockResolvedValue({ user: { id: "admin-1" } });
+    mocks.requireAdmin.mockResolvedValue({ user: { id: "admin-1" }, profile: { role: "intake" } });
+    mocks.block.mockResolvedValue(null);
     mocks.decide.mockResolvedValue({ ok: true, outcome: "sent" });
   });
 
@@ -128,5 +136,21 @@ describe("reply draft actions (OPS-496)", () => {
       ok: false,
       error: "No open draft",
     });
+  });
+
+  it("an enquiry waiting for approval: a refused role decides nothing; an approver settles the wait", async () => {
+    mocks.block.mockResolvedValue("This enquiry needs approval.");
+    expect(await sendDraft(form())).toEqual({ ok: false, error: "This enquiry needs approval." });
+    expect(await dropDraft(form())).toEqual({ ok: false, error: "This enquiry needs approval." });
+    expect(mocks.block).toHaveBeenCalledWith(LEAD_ID, "intake");
+    expect(mocks.decide).not.toHaveBeenCalled();
+    expect(mocks.settle).not.toHaveBeenCalled();
+
+    mocks.block.mockResolvedValue(null);
+    expect(await sendDraft(form())).toEqual({ ok: true });
+    expect(mocks.settle).toHaveBeenCalledWith(LEAD_ID, "sent", "admin-1");
+    mocks.decide.mockResolvedValue({ ok: true, outcome: "dropped" });
+    await dropDraft(form());
+    expect(mocks.settle).toHaveBeenLastCalledWith(LEAD_ID, "dropped", "admin-1");
   });
 });

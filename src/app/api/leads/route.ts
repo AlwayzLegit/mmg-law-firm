@@ -15,6 +15,7 @@ import { recordLastStored, recordLeadEvent } from "@/lib/leads/lead-events";
 import { channelFor } from "@/lib/leads/channel";
 import { draftForLead } from "@/lib/leads/drafts";
 import { prepForLead } from "@/lib/leads/intake-prep-store";
+import { onNewLead } from "@/lib/leads/replies/site";
 import { sendPointer } from "@/lib/leads/pointer";
 import { forcedInsertFailure } from "@/lib/leads/staging-switch";
 import { checkRateLimit } from "@/lib/rate-limit";
@@ -499,6 +500,25 @@ export async function POST(request: NextRequest) {
           practiceArea: parsed.data.practice_area,
           incidentDate: parsed.data.incident_date,
           description: parsed.data.description,
+        });
+      });
+    }
+
+    // Automatic lead replies (docs/lead-replies.md): sorting, the approver alert and the fixed
+    // instant note, each behind its own switch and all off by default. Only for a new enquiry
+    // stored by this request: a duplicate returned above, and an enquiry replayed later from
+    // the hold never passes here, so neither can get a second or a late note.
+    if (leadId && !isSpam) {
+      const sortedLeadId = leadId;
+      runAfterResponse("leads-auto-replies", async () => {
+        await onNewLead(sortedLeadId, {
+          fullName: parsed.data.full_name,
+          email: parsed.data.email,
+          description: parsed.data.description,
+          practiceArea: parsed.data.practice_area,
+          incidentDate: parsed.data.incident_date,
+          hasAttorney: parsed.data.has_attorney,
+          locale,
         });
       });
     }

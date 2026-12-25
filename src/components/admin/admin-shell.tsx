@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 
 import CommandPalette from "@/components/admin/command-palette";
 import DeskInstall from "@/components/admin/desk-install";
-import { AdminMobileNav, AdminSidebar } from "@/components/admin/admin-nav";
+import { AdminMobileNav, AdminSidebar, type NavBadges } from "@/components/admin/admin-nav";
 import SignOutButton from "@/app/(admin)/admin/sign-out-button";
 
 /**
@@ -14,10 +14,13 @@ import SignOutButton from "@/app/(admin)/admin/sign-out-button";
 export default function AdminShell({
   name,
   role,
+  badges = {},
   children,
 }: {
   name: string | null;
   role: string;
+  /** Counts for the Needs approval and Inbox entries; a missing key hides its entry. */
+  badges?: NavBadges;
   children: ReactNode;
 }) {
   const isOwner = role === "owner";
@@ -26,7 +29,7 @@ export default function AdminShell({
       <header className="border-border bg-card sticky top-0 z-40 border-b">
         <div className="flex h-14 items-center justify-between gap-3 px-4 sm:px-6">
           <div className="flex items-center gap-2 sm:gap-3">
-            <AdminMobileNav isOwner={isOwner} />
+            <AdminMobileNav isOwner={isOwner} badges={badges} />
             <Link
               href="/admin"
               className="flex items-baseline gap-2"
@@ -54,7 +57,7 @@ export default function AdminShell({
       <DeskInstall />
 
       <div className="flex flex-1">
-        <AdminSidebar isOwner={isOwner} />
+        <AdminSidebar isOwner={isOwner} badges={badges} />
         <main
           id="main-content"
           className="bg-background min-w-0 flex-1 px-4 py-6 sm:px-6 sm:py-8"

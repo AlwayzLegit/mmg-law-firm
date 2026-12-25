@@ -7,32 +7,14 @@ import { markFirstReply } from "@/lib/leads/pointer";
 import { getServerSupabase } from "@/lib/supabase/server";
 import { logAudit } from "@/lib/audit";
 import { sendSms } from "@/lib/sms/twilio";
+import { renderClientEmailHtml } from "@/lib/email/client-email";
 import { sendEmail } from "@/lib/email/resend";
-import { FIRM, FIRM_FULL_ADDRESS, DISCLAIMERS } from "@/lib/constants";
+import { FIRM } from "@/lib/constants";
+import { STAGING_BLOCKED_MESSAGE } from "@/lib/leads/replies/flags";
+import { recipientVerdict } from "@/lib/leads/replies/runtime";
+import { clientMailHeaders } from "@/lib/leads/replies/site";
 
 export type DeliverResult = { ok: true } | { ok: false; error: string };
-
-function escapeHtml(s: string): string {
-  return s
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
-}
-
-/** Wrap an admin's plain-text email body in a minimal HTML shell with the
- *  firm signature footer + the CRPC advertising/general disclaimers. */
-function renderEmailHtml(body: string): string {
-  const safe = escapeHtml(body).replace(/\n/g, "<br/>");
-  return `<div style="font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;font-size:15px;line-height:1.6;color:#1a1a2e">
-${safe}
-</div>
-<hr style="border:none;border-top:1px solid #e5e5ea;margin:24px 0"/>
-<p style="font-size:12px;line-height:1.5;color:#6b7280">
-${escapeHtml(FIRM.legalName)} · ${escapeHtml(FIRM_FULL_ADDRESS)} · ${escapeHtml(FIRM.phone)}<br/>
-${escapeHtml(DISCLAIMERS.advertising)} ${escapeHtml(DISCLAIMERS.general)}
-</p>`;
-}
 
 /**
  * Sends an SMS or email to a lead and logs it to the lead's message thread. The one path behind
@@ -43,6 +25,12 @@ ${escapeHtml(DISCLAIMERS.advertising)} ${escapeHtml(DISCLAIMERS.general)}
  * Every attempt is recorded, failures included (status='failed'), so the thread is a complete
  * communication history. PII (the message body) is never written to server logs; only provider
  * error codes are.
+ *
+ * Off the production site it sends only to the test addresses and numbers in
+ * LEAD_TEST_RECIPIENTS (src/lib/leads/replies/flags.ts): anything else is refused before the
+ * provider is called and logged as a failed attempt, so a test site can never write to a real
+ * enquirer. The From line and the Reply-To follow LEAD_CLIENT_SENDER and LEAD_INBOX
+ * (clientMailHeaders); with both off they are what they always were.
  */
 export async function deliverLeadMessage(input: {
   userId: string;
@@ -77,7 +65,10 @@ export async function deliverLeadMessage(input: {
         error: "This lead did not agree to texts. Call or email instead.",
       };
     }
-    const r = await sendSms({ to: lead.phone, body });
+    const verdict = await recipientVerdict({ phone: lead.phone });
+    const r: Awaited<ReturnType<typeof sendSms>> = verdict.allowed
+      ? await sendSms({ to: lead.phone, body })
+      : { ok: false, reason: STAGING_BLOCKED_MESSAGE };
     if (!r.ok) {
       status = "failed";
       sendError = r.reason ?? "SMS failed to send.";
@@ -92,12 +83,20 @@ export async function deliverLeadMessage(input: {
     if (!lead.email) {
       return { ok: false, error: "This lead has no email address on file." };
     }
-    const r = await sendEmail({
-      to: lead.email,
-      subject: subject || `Message from ${FIRM.legalName}`,
-      html: renderEmailHtml(body),
-      replyTo: FIRM.intakeEmail,
-    });
+    const verdict = await recipientVerdict({ email: lead.email });
+    let r: { ok: boolean; id?: string; error?: string };
+    if (!verdict.allowed) {
+      r = { ok: false, error: STAGING_BLOCKED_MESSAGE };
+    } else {
+      const headers = await clientMailHeaders(leadId);
+      r = await sendEmail({
+        to: lead.email,
+        subject: subject || `Message from ${FIRM.legalName}`,
+        html: renderClientEmailHtml(body),
+        replyTo: headers.replyTo,
+        from: headers.from,
+      });
+    }
     if (!r.ok) {
       status = "failed";
       sendError = r.error ?? "Email failed to send.";

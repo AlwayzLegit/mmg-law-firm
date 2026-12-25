@@ -1,5 +1,6 @@
 import AdminShell from "@/components/admin/admin-shell";
 import { requireAdmin } from "@/lib/auth/require-admin";
+import { navBadges } from "@/lib/leads/replies/site";
 
 export const metadata = {
   title: "Admin",
@@ -17,7 +18,7 @@ export default async function AdminLayout({
 }) {
   const { profile } = await requireAdmin();
   return (
-    <AdminShell name={profile.full_name} role={profile.role}>
+    <AdminShell name={profile.full_name} role={profile.role} badges={await navBadges()}>
       {children}
     </AdminShell>
   );

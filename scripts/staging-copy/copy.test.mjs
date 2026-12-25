@@ -761,7 +761,7 @@ function fullExport(rows = {}) {
 }
 
 test("the schema files are migrations/d1 in order", () => {
-  assert.deepEqual(SCHEMA_FILES.map((f) => f.split(/[\\/]/).at(-1)), ["0001_schema.sql", "0002_auth.sql"]);
+  assert.deepEqual(SCHEMA_FILES.map((f) => f.split(/[\\/]/).at(-1)), ["0001_schema.sql", "0002_auth.sql", "0003_lead_replies.sql"]);
 });
 
 test("production dry run on an empty database says the schema comes first and writes nothing", async () => {
@@ -774,7 +774,7 @@ test("production dry run on an empty database says the schema comes first and wr
   assert.equal(t.calls.r2Puts, 0);
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM sqlite_master").get().n, 0);
   assert.ok(t.log.includes("target: mmg-law-production and mmg-law-media, full, dry run"));
-  assert.ok(t.log.includes("dry run: production D1 lacks 28 table(s), a write run applies the schema first (2 files)"));
+  assert.ok(t.log.includes("dry run: production D1 lacks 28 table(s), a write run applies the schema first (3 files)"));
   assert.ok(t.log.includes("not masked: production gets the rows as they are"));
   assert.ok(t.log.some((l) => /would write 5 rows in 27 tables, 2 users and 2 files/.test(l)));
 });
@@ -786,7 +786,8 @@ test("production write on an empty database applies the schema, loads the rows u
   const t = makeDeps({ root, db });
   const res = await run({ dryRun: false, target: "production", deps: t.deps });
   assert.equal(res.outcome, "complete");
-  assert.ok(t.log.includes("applied the schema: 2 files"));
+  assert.ok(t.log.includes("applied the schema: 3 files"));
+  assert.equal(count(db, "lead_triage"), 0, "the lead reply tables of 0003 come with the schema, empty");
   assert.equal(db.prepare("SELECT full_name FROM leads").get().full_name, "Real Person");
   assert.equal(count(db, "counties"), 2);
   assert.equal(count(db, "auth_users"), 2);
@@ -798,7 +799,7 @@ test("production write on an empty database applies the schema, loads the rows u
   // a second full run before the switch changes nothing
   const t2 = makeDeps({ root, db, r2: t.r2 });
   assert.equal((await run({ dryRun: false, target: "production", deps: t2.deps })).outcome, "complete");
-  assert.ok(!t2.log.includes("applied the schema: 2 files"), "the schema is applied only to an empty database");
+  assert.ok(!t2.log.includes("applied the schema: 3 files"), "the schema is applied only to an empty database");
 });
 
 test("production full is refused once the site has written a row the export lacks; nothing is written", async () => {

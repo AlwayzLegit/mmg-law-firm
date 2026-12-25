@@ -8,6 +8,8 @@ const mocks = vi.hoisted(() => ({
   sendEmail: vi.fn(),
   audit: vi.fn(),
   record: vi.fn(),
+  block: vi.fn(),
+  settle: vi.fn(),
   bucket: { marker: "bucket" },
 }));
 
@@ -37,6 +39,15 @@ vi.mock("@/lib/supabase/server", () => ({
   }),
 }));
 
+vi.mock("@/lib/leads/replies/site", () => ({
+  approvalBlock: mocks.block,
+  settleApproval: mocks.settle,
+  clientMailHeaders: async () => ({ replyTo: "intake@mmg-lawfirm.com" }),
+}));
+vi.mock("@/lib/leads/replies/runtime", () => ({
+  recipientVerdict: async () => ({ allowed: true }),
+}));
+
 import { sendLeadMessage } from "./message-actions";
 
 const LEAD_ID = "11111111-1111-4111-8111-111111111111";
@@ -52,7 +63,8 @@ function form(channel: "sms" | "email") {
 describe("sendLeadMessage consent guard (OPS-410)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mocks.requireAdmin.mockResolvedValue({ user: { id: "admin-1" } });
+    mocks.requireAdmin.mockResolvedValue({ user: { id: "admin-1" }, profile: { role: "intake" } });
+    mocks.block.mockResolvedValue(null);
     mocks.insert.mockResolvedValue({ error: null });
     mocks.sendSms.mockResolvedValue({ ok: true, sid: "SM1" });
     mocks.sendEmail.mockResolvedValue({ ok: true, id: "em1" });
@@ -122,7 +134,8 @@ describe("sendLeadMessage from a reply draft (OPS-496)", () => {
   };
   beforeEach(() => {
     vi.clearAllMocks();
-    mocks.requireAdmin.mockResolvedValue({ user: { id: "admin-1" } });
+    mocks.requireAdmin.mockResolvedValue({ user: { id: "admin-1" }, profile: { role: "intake" } });
+    mocks.block.mockResolvedValue(null);
     mocks.insert.mockResolvedValue({ error: null });
     mocks.sendEmail.mockResolvedValue({ ok: true, id: "em1" });
     mocks.maybeSingle.mockResolvedValue({ data: lead, error: null });
@@ -167,5 +180,17 @@ describe("sendLeadMessage from a reply draft (OPS-496)", () => {
     mocks.sendEmail.mockResolvedValue({ ok: true, id: "em2" });
     expect(await sendLeadMessage(form("email"))).toEqual({ ok: true });
     expect(mocks.record).not.toHaveBeenCalled();
+  });
+
+  it("an enquiry waiting for approval: a refused role sends nothing; a send by an approver settles the wait", async () => {
+    mocks.block.mockResolvedValue("This enquiry needs approval.");
+    expect(await sendLeadMessage(form("email"))).toEqual({ ok: false, error: "This enquiry needs approval." });
+    expect(mocks.sendEmail).not.toHaveBeenCalled();
+    expect(mocks.insert).not.toHaveBeenCalled();
+    expect(mocks.settle).not.toHaveBeenCalled();
+
+    mocks.block.mockResolvedValue(null);
+    expect(await sendLeadMessage(form("email"))).toEqual({ ok: true });
+    expect(mocks.settle).toHaveBeenCalledWith(LEAD_ID, "sent", "admin-1");
   });
 });

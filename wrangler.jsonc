@@ -171,6 +171,21 @@
         // alerts on in Settings; the deploy makes this Worker's VAPID key pair the first time it is
         // on (scripts/deploy/vapid-keys.mjs). Production has it on too since the go-live change.
         "PUSH_ALERTS": "on",
+        // Automatic lead replies (docs/lead-replies.md). STAGING ONLY: none of these seven is set
+        // at the top level, so production keeps every one of the five features off.
+        // The guard first: off the production host the site writes to an enquirer only at these
+        // addresses (Resend's own test inbox). It is not a switch and has no off position.
+        "LEAD_TEST_RECIPIENTS": "delivered@resend.dev",
+        // The instant note, with the time it was switched on: an enquiry created before this
+        // moment never gets one.
+        "LEAD_INSTANT_NOTE_SINCE": "2026-12-26T00:00:00Z",
+        // Sorting: "on" is rules then the model, "rules" is rules only.
+        "LEAD_SORTING": "on",
+        "LEAD_APPROVAL_QUEUE": "on",
+        // Per-enquiry Reply-To addresses and the Inbox. Mail only arrives once the DNS records
+        // and the mail Worker are in place (go-live steps in the doc).
+        "LEAD_INBOX": "on",
+        "LEAD_CLIENT_SENDER": "on",
         // OPS-813: as at the top level.
         "WORKER_MAIL_ADDRESS": "claude@mmg-lawfirm.com",
         "WORKER_MAIL_FORWARD_TO": "anna@jetnine.com"

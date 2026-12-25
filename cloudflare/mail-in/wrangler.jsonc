@@ -1,0 +1,32 @@
+{
+  // The Email Worker of the lead inbox (docs/lead-replies.md). Two Workers from this one file:
+  //
+  //   mmg-law-mail-in          production, bound to the site Worker mmg-law-firm
+  //   mmg-law-mail-in-staging  staging (--env staging), bound to mmg-law-firm-staging
+  //
+  // Neither has a route, a custom domain or a secret. Mail reaches one only through an Email
+  // Routing rule that names it (reply@inbox.mmg-lawfirm.com, or reply@inbox-staging.mmg-lawfirm.com
+  // for staging), and that rule, like the DNS records, is added by hand at go-live.
+  // No workflow deploys this file yet: deploying it is a go-live step.
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "mmg-law-mail-in",
+  "main": "src/index.ts",
+  "compatibility_date": "2025-09-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "observability": { "enabled": true },
+  "services": [
+    { "binding": "SITE", "service": "mmg-law-firm", "entrypoint": "MailIn" }
+  ],
+  "env": {
+    "staging": {
+      "name": "mmg-law-mail-in-staging",
+      "workers_dev": false,
+      "preview_urls": false,
+      "observability": { "enabled": true },
+      "services": [
+        { "binding": "SITE", "service": "mmg-law-firm-staging", "entrypoint": "MailIn" }
+      ]
+    }
+  }
+}

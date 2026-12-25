@@ -32,6 +32,8 @@ import {
 } from "@/lib/data/message-templates";
 import { readOpenDraft } from "@/lib/leads/drafts";
 import { readPrep } from "@/lib/leads/intake-prep-store";
+import { REASON_LABELS } from "@/lib/leads/replies/sorting-rules";
+import { leadSortView, markLeadRead } from "@/lib/leads/replies/site";
 
 import LeadActivity, { type ActivityEvent } from "./lead-activity";
 import LeadMessages, { type LeadMessage } from "./lead-messages";
@@ -225,6 +227,11 @@ export default async function LeadDetailPage({ params, searchParams }: Props) {
   // The staff-only intake prep note (OPS-497), from the private bucket like the draft; null on any
   // failure or with the flag off, then the card still shows the open checklist items.
   const prep = await readPrep(id);
+
+  // Automatic lead replies (docs/lead-replies.md): how sorting filed this enquiry (null while
+  // sorting is off), and opening the page reads its email replies (nothing while the inbox is off).
+  const sortView = await leadSortView(id);
+  await markLeadRead(id, user.id);
 
   // Open + recently-done tasks for this lead.
   const { data: taskRows } = await supabase
@@ -523,6 +530,42 @@ export default async function LeadDetailPage({ params, searchParams }: Props) {
           </Card>
 
           <IntakePrepCard pickedArea={paSlug} prep={prep} intake={intake} />
+
+          {sortView ? (
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-base">Sorting (staff only)</CardTitle>
+              </CardHeader>
+              <CardContent className="grid gap-2 text-sm">
+                <p>
+                  {sortView.sort.class === "spam"
+                    ? "Filed as spam or a test. No confirmation was sent. If that is wrong, set the status back below."
+                    : sortView.sort.class === "important"
+                      ? sortView.pending
+                        ? "Important: its reply waits for an owner or a staff member."
+                        : "Important."
+                      : "Simple: nothing was flagged."}{" "}
+                  <span className="text-muted-foreground text-xs">
+                    (decided by {sortView.sort.source === "model" ? "the AI check" : "the sorting rules"})
+                  </span>
+                </p>
+                {sortView.sort.reasons.length > 0 ? (
+                  <ul className="list-disc pl-5">
+                    {sortView.sort.reasons.map((r) => (
+                      <li key={r}>{REASON_LABELS[r]}</li>
+                    ))}
+                  </ul>
+                ) : null}
+                {sortView.pending ? (
+                  <p>
+                    <Link href="/admin/leads/approvals" className="underline">
+                      Open the Needs approval list
+                    </Link>
+                  </p>
+                ) : null}
+              </CardContent>
+            </Card>
+          ) : null}
 
           <Card>
             <CardHeader>
