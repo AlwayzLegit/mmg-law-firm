@@ -778,5 +778,125 @@ export const D1_SCHEMA: Record<string, TableInfo> = {
       "id"
     ],
     "fks": []
+  },
+  "lead_triage": {
+    "columns": {
+      "lead_id": "plain",
+      "class": "plain",
+      "reasons": "json",
+      "source": "plain",
+      "model_state": "plain",
+      "approval": "plain",
+      "approval_by": "plain",
+      "approval_at": "plain",
+      "alerted_at": "plain",
+      "reminded_15_at": "plain",
+      "reminded_60_at": "plain",
+      "created_at": "plain"
+    },
+    "pk": [
+      "lead_id"
+    ],
+    "fks": [
+      {
+        "column": "lead_id",
+        "table": "leads",
+        "refColumn": "id"
+      }
+    ]
+  },
+  "lead_auto_notes": {
+    "columns": {
+      "id": "plain",
+      "lead_id": "plain",
+      "email_key": "plain",
+      "created_at": "plain"
+    },
+    "pk": [
+      "id"
+    ],
+    "fks": [
+      {
+        "column": "lead_id",
+        "table": "leads",
+        "refColumn": "id"
+      }
+    ]
+  },
+  "lead_reply_keys": {
+    "columns": {
+      "reply_key": "plain",
+      "lead_id": "plain",
+      "created_at": "plain"
+    },
+    "pk": [
+      "reply_key"
+    ],
+    "fks": [
+      {
+        "column": "lead_id",
+        "table": "leads",
+        "refColumn": "id"
+      }
+    ]
+  },
+  "lead_inbox_state": {
+    "columns": {
+      "lead_id": "plain",
+      "unread": "plain",
+      "last_inbound_at": "plain",
+      "read_at": "plain",
+      "read_by": "plain"
+    },
+    "pk": [
+      "lead_id"
+    ],
+    "fks": [
+      {
+        "column": "lead_id",
+        "table": "leads",
+        "refColumn": "id"
+      }
+    ]
+  },
+  "lead_mail_held": {
+    "columns": {
+      "id": "plain",
+      "message_id": "plain",
+      "reason": "plain",
+      "lead_id": "plain",
+      "from_address": "plain",
+      "to_address": "plain",
+      "subject": "plain",
+      "body": "plain",
+      "received_at": "plain",
+      "resolved_at": "plain",
+      "resolved_by": "plain",
+      "resolution": "plain"
+    },
+    "pk": [
+      "id"
+    ],
+    "fks": [
+      {
+        "column": "lead_id",
+        "table": "leads",
+        "refColumn": "id"
+      }
+    ]
+  },
+  "lead_reply_settings": {
+    "columns": {
+      "id": "plain",
+      "approver_emails": "json",
+      "client_from_name": "plain",
+      "client_from_email": "plain",
+      "updated_at": "plain",
+      "updated_by": "plain"
+    },
+    "pk": [
+      "id"
+    ],
+    "fks": []
   }
 };

@@ -12,6 +12,7 @@ import {
   type DraftDecisionDeps,
 } from "@/lib/leads/draft-decision";
 import { realDraftBucket } from "@/lib/leads/drafts";
+import { approvalBlock, settleApproval } from "@/lib/leads/replies/site";
 
 export type DraftActionResult = { ok: true } | { ok: false; error: string };
 
@@ -27,10 +28,14 @@ async function decide(
   formData: FormData,
   action: "send" | "dropped",
 ): Promise<DraftActionResult> {
-  const { user } = await requireAdmin();
+  const { user, profile } = await requireAdmin();
   const parsed = Input.safeParse({ leadId: formData.get("leadId") });
   if (!parsed.success) return { ok: false, error: "Invalid lead" };
   const { leadId } = parsed.data;
+
+  // An enquiry waiting in the approval queue: only an owner or staff decides its draft.
+  const blocked = await approvalBlock(leadId, profile.role);
+  if (blocked) return { ok: false, error: blocked };
 
   const deps: DraftDecisionDeps = {
     bucket: await realDraftBucket(),
@@ -56,6 +61,9 @@ async function decide(
     actorId: user.id,
     action,
   });
+  if (result.ok) {
+    await settleApproval(leadId, action === "send" ? "sent" : "dropped", user.id);
+  }
   revalidatePath(`/admin/leads/${leadId}`);
   return result.ok ? { ok: true } : { ok: false, error: result.error };
 }

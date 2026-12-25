@@ -7,6 +7,7 @@ import { requireAdmin } from "@/lib/auth/require-admin";
 import { linkOnlyUserIds } from "@/lib/auth/session";
 import { FIRM, FIRM_FULL_ADDRESS } from "@/lib/constants";
 import { getFirmSettings } from "@/lib/data/firm-settings";
+import { replySettingsView } from "@/lib/leads/replies/site";
 import { deviceStore, pushAlertsOn, vapidPublicKey } from "@/lib/push/site";
 import { listForUser } from "@/lib/push/subscriptions";
 import { getServerSupabase } from "@/lib/supabase/server";
@@ -14,6 +15,7 @@ import { getServerSupabase } from "@/lib/supabase/server";
 import AdminRowActions from "./admin-row-actions";
 import DisplayNameForm from "./display-name-form";
 import InviteForm from "./invite-form";
+import LeadRepliesCard from "./lead-replies-card";
 import PhoneAlertsCard, { type PhoneDevice } from "./phone-alerts-card";
 import SecurityCard from "./security-card";
 
@@ -31,10 +33,11 @@ export default async function AdminSettingsPage() {
   const lifetime = inviteLifetimeText(betterAuth);
   // OPS-813: an admin with no password at all signs in by emailed link.
   const linkOnly = await linkOnlyUserIds((admins ?? []).map((a) => a.user_id));
-  const [publicKey, alertsOn, phoneDevices] = await Promise.all([
+  const [publicKey, alertsOn, phoneDevices, replyView] = await Promise.all([
     vapidPublicKey(),
     pushAlertsOn(),
     myPhoneDevices(user.id),
+    replySettingsView(),
   ]);
 
   return (
@@ -188,6 +191,10 @@ export default async function AdminSettingsPage() {
             )}
           </CardContent>
         </Card>
+
+        {replyView ? (
+          <LeadRepliesCard view={{ ...replyView, isOwner: profile.role === "owner" }} />
+        ) : null}
 
         {profile.role === "owner" ? (
           <Card>

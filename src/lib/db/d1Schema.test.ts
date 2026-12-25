@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { D1_SCHEMA } from "@/lib/db/d1Schema.generated";
+import { LEAD_REPLY_TABLES } from "@/lib/leads/replies/tables";
 import { loadPostgresSql, parsePostgresTables } from "../../../scripts/cloudflare/pg-tables.mjs";
 import { convertValue, parseSchema, sqlLiteral } from "../../../scripts/cloudflare/d1-convert.mjs";
 
@@ -23,11 +24,15 @@ describe("D1 schema twin of supabase/migrations", () => {
   // own: the Postgres twin of the sign-in is Supabase's auth schema, which
   // supabase/migrations does not hold. Everything else is the twin.
   const BETTER_AUTH_TABLES = ["auth_accounts", "auth_sessions", "auth_users", "auth_verifications"];
+  // The automatic lead replies' tables (migrations/d1/0003_lead_replies.sql) were made after the
+  // move to D1 and have no Postgres twin either.
+  const D1_ONLY_TABLES: string[] = [...BETTER_AUTH_TABLES, ...LEAD_REPLY_TABLES];
 
   it("has a D1 table for every Postgres table, plus the four Better Auth tables", () => {
-    const twin = Object.keys(D1_SCHEMA).filter((t) => !BETTER_AUTH_TABLES.includes(t));
+    const twin = Object.keys(D1_SCHEMA).filter((t) => !D1_ONLY_TABLES.includes(t));
     expect(twin.sort()).toEqual(Object.keys(pg).sort());
     expect(Object.keys(D1_SCHEMA).filter((t) => BETTER_AUTH_TABLES.includes(t)).sort()).toEqual(BETTER_AUTH_TABLES);
+    expect(Object.keys(D1_SCHEMA).filter((t) => (LEAD_REPLY_TABLES as readonly string[]).includes(t)).sort()).toEqual([...LEAD_REPLY_TABLES]);
   });
 
   it.each(Object.keys(pg))("table %s has every Postgres column and no other", (table) => {
@@ -81,7 +86,8 @@ describe("D1 schema twin of supabase/migrations", () => {
   });
 
   it("parseSchema agrees with the map on table count", () => {
-    expect(parseSchema(SQL)).toHaveLength(Object.keys(D1_SCHEMA).length - 4); // minus the Better Auth tables of 0002
+    // minus the Better Auth tables of 0002 and the lead reply tables of 0003
+    expect(parseSchema(SQL)).toHaveLength(Object.keys(D1_SCHEMA).length - 4 - LEAD_REPLY_TABLES.length);
     expect(convertValue(true, "bool")).toBe(1);
     expect(sqlLiteral("it's")).toBe("'it''s'");
   });

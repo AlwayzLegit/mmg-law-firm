@@ -19,11 +19,17 @@ export async function sendEmail({
   subject,
   html,
   replyTo,
+  from,
 }: {
   to: string | string[];
   subject: string;
   html: string;
   replyTo?: string;
+  /**
+   * The From line of client-facing mail (src/lib/leads/replies/reply-settings.ts). Left out,
+   * the mail goes from RESEND_FROM_EMAIL, as all system mail does.
+   */
+  from?: string;
 }): Promise<{ ok: boolean; id?: string; error?: string }> {
   const resend = getResend();
   if (!resend || !env.RESEND_FROM_EMAIL) {
@@ -34,7 +40,7 @@ export async function sendEmail({
   }
   try {
     const { data, error } = await resend.emails.send({
-      from: env.RESEND_FROM_EMAIL,
+      from: from || env.RESEND_FROM_EMAIL,
       to: Array.isArray(to) ? to : [to],
       subject,
       html,

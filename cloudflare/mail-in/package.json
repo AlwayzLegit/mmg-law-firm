@@ -1,0 +1,9 @@
+{
+  "name": "mmg-law-mail-in",
+  "private": true,
+  "description": "Email Worker of the lead inbox. See docs/lead-replies.md.",
+  "type": "module",
+  "dependencies": {
+    "postal-mime": "2.7.6"
+  }
+}

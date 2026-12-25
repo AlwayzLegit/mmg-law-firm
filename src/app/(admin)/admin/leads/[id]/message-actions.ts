@@ -7,6 +7,7 @@ import { logAudit } from "@/lib/audit";
 import { recordDraftSentWith } from "@/lib/leads/draft-decision";
 import { realDraftBucket } from "@/lib/leads/drafts";
 import { deliverLeadMessage } from "@/lib/leads/deliver-message";
+import { approvalBlock, settleApproval } from "@/lib/leads/replies/site";
 
 export type ActionResult = { ok: true } | { ok: false; error: string };
 
@@ -26,7 +27,7 @@ const MessageInput = z.object({
 export async function sendLeadMessage(
   formData: FormData,
 ): Promise<ActionResult> {
-  const { user } = await requireAdmin();
+  const { user, profile } = await requireAdmin();
 
   const parsed = MessageInput.safeParse({
     leadId: formData.get("leadId"),
@@ -42,6 +43,10 @@ export async function sendLeadMessage(
   }
   const { leadId, channel, subject, body } = parsed.data;
 
+  // An enquiry waiting in the approval queue: only an owner or staff writes to the person.
+  const blocked = await approvalBlock(leadId, profile.role);
+  if (blocked) return { ok: false, error: blocked };
+
   const result = await deliverLeadMessage({
     userId: user.id,
     leadId,
@@ -49,6 +54,8 @@ export async function sendLeadMessage(
     subject,
     body,
   });
+
+  if (result.ok) await settleApproval(leadId, "sent", user.id);
 
   if (result.ok && formData.get("fromDraft") === "1") {
     await recordDraftSentWith(

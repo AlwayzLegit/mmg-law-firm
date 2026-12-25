@@ -594,6 +594,62 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
 
+      # Automatic lead replies (docs/lead-replies.md): the lead inbox signs each enquiry's Reply-To
+      # address with LEAD_INBOX_SECRET. When wrangler.jsonc turns LEAD_INBOX on for this target and
+      # the Worker has no such secret yet, one is made here on the runner (48 random bytes) and put
+      # straight onto the Worker, like the sign-in secret above: no person and no log ever sees it.
+      # A key that exists is never replaced, because every Reply-To address already mailed out is
+      # signed with it. A target with the inbox off gets no key. Runs after Deploy on purpose: a
+      # Worker without the key keeps the old Reply-To, so nothing waits on it.
+      - name: Lead inbox key
+        if: ${{ !inputs.front_only }}
+        continue-on-error: true
+        run: |
+          if [ "$(node scripts/deploy/lead-inbox.mjs want)" != on ]; then
+            echo "lead inbox: off for $WORKER in wrangler.jsonc, no key needed"
+            exit 0
+          fi
+          names() { pnpm exec wrangler secret list $ENV_FLAG 2>/dev/null | grep -o '"name": *"[^"]*"' | sed 's/.*"\([^"]*\)"$/\1/'; }
+          have=$(names)
+          if [ -z "$have" ]; then
+            echo "::warning::could not read $WORKER's secret list, so LEAD_INBOX_SECRET was not checked. Check by hand (wrangler secret list $ENV_FLAG)."
+            exit 0
+          fi
+          if printf '%s\n' "$have" | grep -qx LEAD_INBOX_SECRET; then
+            echo "LEAD_INBOX_SECRET: already set on $WORKER, kept"
+            exit 0
+          fi
+          openssl rand -base64 48 | tr -d '\n' | pnpm exec wrangler secret put LEAD_INBOX_SECRET $ENV_FLAG > /dev/null
+          names | grep -qx LEAD_INBOX_SECRET || { echo "::error::LEAD_INBOX_SECRET is still missing on $WORKER"; exit 1; }
+          echo "LEAD_INBOX_SECRET: made on the runner and set on $WORKER (value never shown)"
+        env:
+          TARGET: ${{ inputs.target }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
+      # Automatic lead replies: staging proof of every rule (docs/lead-replies.md, "Selftest"). The
+      # route makes a few made-up enquiries in the staging database, runs the recipient guard, the
+      # instant note, sorting, the approval roles, the signed reply address and simulated inbound
+      # mail on them, sends one confirmation to Resend's test inbox, and deletes what it made. It
+      # answers 404 unless LEADS_REHEARSAL is 1, which only the staging Worker sets, and needs the
+      # cron token. The line must read: lead replies selftest: ok, [n] of [n] checks, cleaned yes.
+      # A failed line names the checks that failed. Like the steps below it gates nothing.
+      - name: Lead replies selftest
+        if: inputs.target == 'staging'
+        continue-on-error: true
+        env:
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          res=$(curl -s --max-time 60 -X POST -H "authorization: Bearer $CRON_SECRET" -w '\n%{http_code}' "$SITE_URL/api/cron/lead-replies-selftest" || true)
+          status=$(echo "$res" | tail -1); body=$(echo "$res" | head -n -1)
+          line=$(echo "$body" | jq -r '"\([.checks[] | select(.)] | length) of \(.checks | length) checks, cleaned \(if .cleaned then "yes" else "no" end), flags note \(.flags.instantNote) sorting \(.flags.sorting) queue \(.flags.approvalQueue) inbox \(.flags.inbox) sender \(.flags.clientSender)"' 2>/dev/null || true)
+          if [ "$status" = 200 ] && [ "$(echo "$body" | jq -r '.ok' 2>/dev/null)" = true ]; then
+            echo "lead replies selftest: ok, $line"
+          else
+            failed=$(echo "$body" | jq -r '[.checks // {} | to_entries[] | select(.value | not) | .key] | join(", ")' 2>/dev/null || true)
+            echo "lead replies selftest: failed ${line:-$(echo "$body" | jq -r '.reason // .error // "no answer"' 2>/dev/null)}${failed:+, failed checks: $failed} (status ${status:-none})"
+          fi
+
       # OPS-372: staging proof of the lead pointer. The app Worker sends one rehearsal pointer to the
       # Crew's Leads board through the LEADS binding (crew-intake). The route answers 404 unless
       # LEADS_REHEARSAL is 1, which only the staging Worker sets. The step gates nothing: a failed

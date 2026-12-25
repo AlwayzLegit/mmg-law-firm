@@ -6,6 +6,7 @@ import { findBreachedLeads, markSlaAlerted } from "@/lib/data/sla-alerts";
 import { renderSlaAlert } from "@/lib/email/sla-alert";
 import { sendEmail } from "@/lib/email/resend";
 import { env } from "@/lib/env";
+import { runApprovalReminders } from "@/lib/leads/replies/site";
 import { sendSms } from "@/lib/sms/twilio";
 import { slaNote } from "@/lib/push/notes";
 import { notifyDesk } from "@/lib/push/site";
@@ -27,6 +28,10 @@ async function handle(request: NextRequest) {
   const denied = requireCronAuth(request);
   if (denied) return denied;
 
+  // Replies waiting for approval past the same 15 and 60 minute marks (docs/lead-replies.md).
+  // Null while LEAD_APPROVAL_QUEUE is off. Runs first so no early return below skips it.
+  const approvals = await runApprovalReminders();
+
   const to = env.LEAD_NOTIFY_EMAIL;
   if (!to) {
     return NextResponse.json(
@@ -39,7 +44,12 @@ async function handle(request: NextRequest) {
   const now = Date.now();
   const leads = await findBreachedLeads(supabase, now);
   if (leads.length === 0) {
-    return NextResponse.json({ ok: true, sent: false, reason: "none-waiting" });
+    return NextResponse.json({
+      ok: true,
+      sent: false,
+      reason: "none-waiting",
+      ...(approvals ? { approvals } : {}),
+    });
   }
 
   const { subject, html, sms } = renderSlaAlert(leads);
@@ -75,6 +85,7 @@ async function handle(request: NextRequest) {
     oldestMinutes: leads[0].minutes,
     sms: text.ok && text.reason !== "twilio-unconfigured",
     push,
+    ...(approvals ? { approvals } : {}),
   });
 }
 
