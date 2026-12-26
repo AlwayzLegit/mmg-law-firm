@@ -12,6 +12,8 @@ export type BlogPostSummary = {
   tags: string[];
   meta_description: string | null;
   published_at: string | null;
+  /** Only loaded by getPublishedPosts(); the sitemap reads it (OPS-829). */
+  updated_at?: string | null;
 };
 
 export type BlogPostRow = BlogPostSummary & {
@@ -31,7 +33,7 @@ export async function getPublishedPosts(
   const { data, error } = await supabase
     .from("blog_posts")
     .select(
-      "slug, title, subtitle, excerpt, hero_image_url, author_name, tags, meta_description, published_at",
+      "slug, title, subtitle, excerpt, hero_image_url, author_name, tags, meta_description, published_at, updated_at",
     )
     .eq("is_published", true)
     .lte("published_at", new Date().toISOString())
