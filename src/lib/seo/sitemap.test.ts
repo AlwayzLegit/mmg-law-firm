@@ -17,6 +17,26 @@ vi.mock("@/lib/data/blog", () => ({
       published_at: "2020-01-01",
       hero_image_url: "/image.jpg",
     },
+    {
+      slug: "edited",
+      published_at: "2026-01-01",
+      updated_at: "2026-02-01T10:00:00.123Z",
+    },
+    {
+      slug: "bulk-a",
+      published_at: "2025-03-01",
+      updated_at: "2026-01-05T00:00:00Z",
+    },
+    {
+      slug: "bulk-b",
+      published_at: "2025-06-01",
+      updated_at: "2026-01-05T00:00:00Z",
+    },
+    {
+      slug: "untouched",
+      published_at: "2026-01-10T08:00:00Z",
+      updated_at: "2026-01-10T08:00:00Z",
+    },
   ]),
 }));
 vi.mock("@/lib/data/queries", () => ({
@@ -109,7 +129,7 @@ describe("sitemap integrity", () => {
     // The staging-only design system previews are never listed (OPS-641).
     expect(urls.some((u) => u.includes("design-system"))).toBe(false);
   });
-  it("does not invent lastmod for static pages or use blog publication as modification", async () => {
+  it("does not invent lastmod for static pages, uses a post's own edit time, and leaves out publication and shared times", async () => {
     const entries = await getSitemapEntries();
     expect(
       entries.find((e) => e.url.endsWith("/practice-areas/car-accidents"))
@@ -118,6 +138,13 @@ describe("sitemap integrity", () => {
     expect(
       entries.find((e) => e.url.endsWith("/blog/example"))?.lastModified,
     ).toBeUndefined();
+    expect(
+      entries.find((e) => e.url.endsWith("/blog/edited"))?.lastModified,
+    ).toEqual(new Date("2026-02-01T10:00:00.123Z"));
+    for (const slug of ["bulk-a", "bulk-b", "untouched"])
+      expect(
+        entries.find((e) => e.url.endsWith(`/blog/${slug}`))?.lastModified,
+      ).toBeUndefined();
     expect(
       entries.find((e) => e.url.endsWith("/example-county"))?.lastModified,
     ).toEqual(new Date("2026-01-01"));

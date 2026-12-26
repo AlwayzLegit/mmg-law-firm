@@ -176,12 +176,16 @@ export async function getSitemapEntries(): Promise<MetadataRoute.Sitemap> {
         priority: 0.3,
       });
     }
+    const postModified = postLastModified(posts);
     for (const post of posts) {
       const hero = absImage(post.hero_image_url);
       entries.push({
         url: canonicalUrl(`/blog/${post.slug}`),
-        // Publication is not a reliable last modification timestamp.
-        // Omit until the data layer provides a verified content update date.
+        // Publication is not a modification date. A post's own updated time
+        // is used only when it is later than publication and no other post
+        // shares it; a shared time is a bulk write, not an edit, so it is
+        // left out rather than guessed (OPS-829).
+        lastModified: postModified.get(post.slug),
         changeFrequency: "monthly",
         priority: 0.6,
         ...(hero ? { images: [hero] } : {}),
@@ -200,6 +204,38 @@ export async function getSitemapEntries(): Promise<MetadataRoute.Sitemap> {
     return { ...entry, lastModified: stored && stored > revision ? stored : revision };
   });
   return [...new Map(revisedEntries.map((entry) => [entry.url, entry])).values()];
+}
+
+/**
+ * Last modified date per post slug, for the sitemap. Takes the same time the
+ * post page gives as dateModified (articleModifiedAt in schema.ts), keeps it
+ * only when it is the updated time (strictly later than publication), is a
+ * valid past date, and is held by exactly one published post. A time that two or more posts share to
+ * the millisecond came from a bulk write, so it is left out (OPS-829).
+ */
+export function postLastModified(
+  posts: Array<{
+    slug: string;
+    published_at?: string | null;
+    updated_at?: string | null;
+  }>,
+): Map<string, Date> {
+  const candidates = new Map<string, Date>();
+  const holders = new Map<number, number>();
+  for (const post of posts) {
+    if (!post.published_at || !post.updated_at) continue;
+    const date = validSitemapDate(post.updated_at);
+    const published = Date.parse(post.published_at);
+    // Same rule as the post page's dateModified: the updated time counts only
+    // when it is strictly later than publication.
+    if (!date || Number.isNaN(published) || date.getTime() <= published) continue;
+    candidates.set(post.slug, date);
+    holders.set(date.getTime(), (holders.get(date.getTime()) ?? 0) + 1);
+  }
+  for (const [slug, date] of [...candidates]) {
+    if ((holders.get(date.getTime()) ?? 0) > 1) candidates.delete(slug);
+  }
+  return candidates;
 }
 
 export function validSitemapDate(value?: string | null): Date | undefined {
