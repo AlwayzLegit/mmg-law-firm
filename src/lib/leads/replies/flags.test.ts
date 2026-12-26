@@ -96,9 +96,10 @@ describe("wrangler.jsonc", () => {
   };
   const NAMES = ["LEAD_INSTANT_NOTE_SINCE", "LEAD_SORTING", "LEAD_APPROVAL_QUEUE", "LEAD_INBOX", "LEAD_CLIENT_SENDER", "LEAD_TEST_RECIPIENTS"];
 
-  it("production sets none of the switches, so every feature is off there", () => {
-    for (const name of NAMES) expect(config.vars).not.toHaveProperty(name);
-    expect(readFlags(config.vars)).toEqual(readFlags({}));
+  it("production sets one switch, sorting by rules only, and every other feature is off there", () => {
+    for (const name of NAMES.filter((n) => n !== "LEAD_SORTING")) expect(config.vars).not.toHaveProperty(name);
+    expect(config.vars.LEAD_SORTING).toBe("rules");
+    expect(readFlags(config.vars)).toEqual({ ...readFlags({}), sorting: "rules" });
   });
 
   it("staging's test list holds only Resend's test inbox", () => {

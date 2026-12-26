@@ -88,7 +88,13 @@
     // OPS-813: the worker account has no mailbox, so its admin sign-in link goes to this address
     // instead (the owner's pick, 2026-12-24). Empty forward: no link is sent for that address.
     "WORKER_MAIL_ADDRESS": "claude@mmg-lawfirm.com",
-    "WORKER_MAIL_FORWARD_TO": "anna@jetnine.com"
+    "WORKER_MAIL_FORWARD_TO": "anna@jetnine.com",
+    // Automatic lead replies (docs/lead-replies.md): the first of the five switches on live.
+    // "rules" is sorting by the rules only, with no model call. It labels each new enquiry on its
+    // admin page and moves a test entry to spam; it mails no one, and the staff alerts for a new
+    // enquiry go out as before. The other four switches stay off. Way back: remove this line and
+    // deploy (the lead_triage rows stay and are not read).
+    "LEAD_SORTING": "rules"
   },
   // No routes: the public hostnames belong to the front Worker
   // (wrangler.front.jsonc), which calls this one through a service binding.

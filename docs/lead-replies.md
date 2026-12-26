@@ -1,7 +1,8 @@
 # Automatic lead replies
 
-Five features for new enquiries, each behind its own switch, all off in production. Staging has
-them on, with a guard that stops staging from writing to any real enquirer.
+Five features for new enquiries, each behind its own switch. Production has one on, sorting by
+rules only (`LEAD_SORTING` = `rules`), and the other four off. Staging has all five on, with a
+guard that stops staging from writing to any real enquirer.
 
 Code: `src/lib/leads/replies/`. Tables: `migrations/d1/0003_lead_replies.sql`. Mail Worker:
 `cloudflare/mail-in/`.
