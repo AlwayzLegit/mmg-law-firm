@@ -96,10 +96,19 @@ describe("wrangler.jsonc", () => {
   };
   const NAMES = ["LEAD_INSTANT_NOTE_SINCE", "LEAD_SORTING", "LEAD_APPROVAL_QUEUE", "LEAD_INBOX", "LEAD_CLIENT_SENDER", "LEAD_TEST_RECIPIENTS"];
 
-  it("production sets one switch, sorting by rules only, and every other feature is off there", () => {
-    for (const name of NAMES.filter((n) => n !== "LEAD_SORTING")) expect(config.vars).not.toHaveProperty(name);
+  it("production has sorting by rules, the instant note, the inbox and the client sender on, and nothing else", () => {
+    const ON = ["LEAD_SORTING", "LEAD_INSTANT_NOTE_SINCE", "LEAD_INBOX", "LEAD_CLIENT_SENDER"];
+    for (const name of NAMES.filter((n) => !ON.includes(n))) expect(config.vars).not.toHaveProperty(name);
     expect(config.vars.LEAD_SORTING).toBe("rules");
-    expect(readFlags(config.vars)).toEqual({ ...readFlags({}), sorting: "rules" });
+    const flags = readFlags(config.vars);
+    expect(flags.instantNoteSince).not.toBeNull();
+    expect(flags).toEqual({
+      ...readFlags({}),
+      sorting: "rules",
+      inbox: true,
+      clientSender: true,
+      instantNoteSince: flags.instantNoteSince,
+    });
   });
 
   it("staging's test list holds only Resend's test inbox", () => {

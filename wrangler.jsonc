@@ -94,7 +94,23 @@
     // admin page and moves a test entry to spam; it mails no one, and the staff alerts for a new
     // enquiry go out as before. The other four switches stay off. Way back: remove this line and
     // deploy (the lead_triage rows stay and are not read).
-    "LEAD_SORTING": "rules"
+    "LEAD_SORTING": "rules",
+    // The instant note: one fixed confirmation by email to each new enquiry that has an email
+    // address and is not spam, at most one per address per 24 hours. The value is the switch-on
+    // time: an enquiry created before it never gets a note. Way back: remove this line and deploy.
+    "LEAD_INSTANT_NOTE_SINCE": "2026-12-27T17:45:00Z",
+    // The inbox: client-facing mail carries the enquiry's own Reply-To address at
+    // inbox.mmg-lawfirm.com, answers land on the enquiry's thread in the admin (Inbox view), and
+    // the deploy makes LEAD_INBOX_SECRET the first time (step "Lead inbox key"). The mail records,
+    // the mail Worker mmg-law-mail-in and its rule are in place since 2026-12-26. Way back: remove
+    // this line and deploy; answers to addresses already mailed out are then refused by the mail
+    // Worker for the sender to retry, so turn it off only with the note off too.
+    "LEAD_INBOX": "on",
+    // The client sender: mail a person outside the firm reads (the instant note, an admin's reply,
+    // a sent draft) goes from the firm's name and intake address, or from what Settings holds,
+    // not from the system no-reply address. System mail keeps RESEND_FROM_EMAIL. Way back: remove
+    // this line and deploy.
+    "LEAD_CLIENT_SENDER": "on"
   },
   // No routes: the public hostnames belong to the front Worker
   // (wrangler.front.jsonc), which calls this one through a service binding.
