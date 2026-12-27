@@ -16,8 +16,8 @@ test("the key follows each target's own LEAD_INBOX var", () => {
   assert.equal(inboxFor(config, "elsewhere"), "off");
 });
 
-test("the real wrangler.jsonc: on for staging, off for production", () => {
+test("the real wrangler.jsonc: on for staging and for production", () => {
   const config = parseJsonc(readFileSync(new URL("../../wrangler.jsonc", import.meta.url), "utf8"));
   assert.equal(inboxFor(config, "staging"), "on");
-  assert.equal(inboxFor(config, "production"), "off");
+  assert.equal(inboxFor(config, "production"), "on");
 });
