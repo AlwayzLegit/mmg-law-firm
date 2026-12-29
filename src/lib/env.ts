@@ -30,7 +30,8 @@ const ServerEnvSchema = z.object({
   NEXT_PUBLIC_TURNSTILE_SITE_KEY: z.string().default(""),
   TURNSTILE_SECRET_KEY: z.string().default(""),
 
-  NEXT_PUBLIC_GA_ID: z.string().default(""),
+  // NEXT_PUBLIC_GA_ID is not here on purpose: the running Worker does not have it.
+  // Read it with gaMeasurementId() (src/lib/analytics/ga-id.ts).
 
   // Google Search Console verification token. Get from GSC →
   // Add property → URL prefix → "HTML tag" method → copy the value of

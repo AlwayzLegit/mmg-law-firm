@@ -4,6 +4,7 @@ import { Inter, Fraunces, Lato, Libre_Baskerville } from "next/font/google";
 import { PublicAnalytics } from "@/components/analytics/public-analytics";
 import { SchemaGraph } from "@/components/seo/schema-graph";
 import { DeferredToaster } from "@/components/ui/deferred-toaster";
+import { gaMeasurementId } from "@/lib/analytics/ga-id";
 import { FIRM, SITE } from "@/lib/constants";
 import { env } from "@/lib/env";
 import { siteUrl } from "@/lib/seo/canonical";
@@ -135,7 +136,7 @@ export default function RootDocument({
         {children}
         <DeferredToaster richColors closeButton />
         {publicAnalytics ? (
-          <PublicAnalytics gaId={env.NEXT_PUBLIC_GA_ID} />
+          <PublicAnalytics gaId={gaMeasurementId()} />
         ) : null}
       </body>
     </html>

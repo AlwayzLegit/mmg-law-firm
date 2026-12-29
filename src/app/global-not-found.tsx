@@ -3,7 +3,7 @@ import RootDocument, {
 } from "@/components/layout/root-document";
 import { MarketingShell } from "@/components/layout/marketing-shell";
 import { NotFoundAnalytics } from "@/components/analytics/public-analytics";
-import { env } from "@/lib/env";
+import { gaMeasurementId } from "@/lib/analytics/ga-id";
 import { FIRM } from "@/lib/constants";
 import MarketingNotFound from "./(marketing)/not-found";
 
@@ -27,7 +27,7 @@ export default function NotFound() {
       <MarketingShell>
         <MarketingNotFound />
       </MarketingShell>
-      <NotFoundAnalytics gaId={env.NEXT_PUBLIC_GA_ID} />
+      <NotFoundAnalytics gaId={gaMeasurementId()} />
     </RootDocument>
   );
 }
