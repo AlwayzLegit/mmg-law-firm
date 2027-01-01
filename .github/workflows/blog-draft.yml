@@ -19,11 +19,6 @@ on:
         description: Read-only check of the sample file against the live brief
         type: boolean
         default: true
-      site:
-        description: Which site to read (the key must be listed there too)
-        type: choice
-        options: [live, staging]
-        default: live
 
 permissions:
   contents: read
@@ -62,11 +57,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version-file: .nvmrc
-      - name: Dry run against the site's brief (creates nothing)
+      - name: Dry run against the live brief (creates nothing)
         env:
           MMG_API_KEY: ${{ secrets.MMG_API_KEY }}
-          ON_STAGING: ${{ inputs.site == 'staging' && '--staging' || '' }}
-        run: node scripts/blog-drafter/draft.mjs scripts/blog-drafter/sample-post.json --dry-run $ON_STAGING
+        run: node scripts/blog-drafter/draft.mjs scripts/blog-drafter/sample-post.json --dry-run
       - name: Offline route check (draft and refresh, no key, creates nothing)
         run: |
           set -e

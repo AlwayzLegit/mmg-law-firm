@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import bcrypt from "bcryptjs";
@@ -46,7 +46,7 @@ describe.skipIf(!RUN)("d1 smoke (local D1)", () => {
   }, 60_000);
 
   afterAll(async () => {
-    process.stdout.write(`d1 smoke: ${passed.length} of 11\n`);
+    process.stdout.write(`d1 smoke: ${passed.length} of 12\n`);
     await dispose?.();
   });
 
@@ -185,5 +185,39 @@ describe.skipIf(!RUN)("d1 smoke (local D1)", () => {
     const rows = await client().from<Row[]>("blog_posts").select("slug").like("slug", `${RUN_ID}-%`);
     expect((rows.data ?? []).map((r) => r.slug)).toEqual([`${RUN_ID}-staff`]);
     passed.push("write-refused");
+  });
+
+  it("12. a scoped key like the blog job's reads the admin API and can't publish; the old shared key is refused", async () => {
+    const { generateToken } = await import("@/lib/api/api-keys");
+    const t = generateToken();
+    const old = `old-shared-${RUN_ID}`;
+    vi.stubEnv("ADMIN_API_KEY", old);
+    vi.resetModules();
+    vi.doMock("@/lib/supabase/admin", () => ({ getServiceSupabase: () => client() }));
+    vi.doMock("@/lib/db/configured", () => ({ isServiceDataConfigured: () => true, isDataConfigured: () => false }));
+    try {
+      const made = await client().from<Row>("api_keys").insert({
+        name: RUN_ID, prefix: t.prefix, key_hash: t.hash, scopes: ["blog:read", "blog:write", "agent:read", "agent:write"],
+      });
+      expect(made.error).toBeNull();
+      const { authenticateApi } = await import("@/lib/api/auth");
+      const { GET } = await import("@/app/api/admin/blog/route");
+      const ask = (token: string) => new Request("https://x.test/api/admin/blog?status=all&limit=5", { headers: { authorization: `Bearer ${token}` } });
+      const status = async (token: string, scopes: Parameters<typeof authenticateApi>[1]) => {
+        const r = await authenticateApi(ask(token), scopes);
+        return r.ok ? 200 : r.response.status;
+      };
+      expect((await GET(ask(t.token))).status).toBe(200);
+      expect(await status(t.token, ["agent:read", "agent:write", "blog:write"])).toBe(200);
+      expect(await status(t.token, ["blog:publish"])).toBe(403);
+      expect((await GET(ask(old))).status).toBe(401);
+      expect(await status(old, [])).toBe(401);
+      passed.push("api-key");
+    } finally {
+      vi.doUnmock("@/lib/supabase/admin");
+      vi.doUnmock("@/lib/db/configured");
+      vi.unstubAllEnvs();
+      vi.resetModules();
+    }
   });
 });

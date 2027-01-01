@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { ALLOWED_FIELDS, CAP, SECTION_ALIASES, SITE, STAGING_SITE, WINDOW_DAYS, buildPayload, capCheck, capLine, hasSection, internalLinks, siteFor, validate } from "./draft.mjs";
+import { ALLOWED_FIELDS, CAP, SECTION_ALIASES, WINDOW_DAYS, buildPayload, capCheck, capLine, hasSection, internalLinks, validate } from "./draft.mjs";
 
 const read = (p) => JSON.parse(readFileSync(new URL(p, import.meta.url), "utf8"));
 const brief = read("./fixtures/brief.json").brief;
@@ -186,11 +186,4 @@ test("sections: whole words only, hyphens and case do not matter", () => {
   assert.equal(hasSection(["Time limits for a claim"], "deadlines", ""), true);
   assert.equal(hasSection(["Statute of limitations"], "deadlines", ""), true);
   assert.deepEqual(Object.keys(SECTION_ALIASES), brief.policy.required_sections);
-});
-
-test("the test site is read only on a dry run, and live stays the default", () => {
-  assert.equal(siteFor(["post.json"]), SITE);
-  assert.equal(siteFor(["post.json", "--dry-run"]), SITE);
-  assert.equal(siteFor(["post.json", "--dry-run", "--staging"]), STAGING_SITE);
-  assert.throws(() => siteFor(["post.json", "--staging"]), /only with --dry-run/);
 });

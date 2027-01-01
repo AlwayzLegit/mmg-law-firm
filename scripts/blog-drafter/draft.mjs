@@ -24,15 +24,6 @@ import { formatLine, runCheck, summaryLine } from "./quality-check.mjs";
 export const CAP = 3;
 export const WINDOW_DAYS = 7;
 export const SITE = "https://www.mmg-lawfirm.com";
-export const STAGING_SITE = "https://staging.mmg-lawfirm.com";
-
-/** The site to talk to: live, or the test site for a dry run only. A real run never goes to staging. */
-export function siteFor(args) {
-  if (!args.includes("--staging")) return SITE;
-  if (!args.includes("--dry-run")) throw new Error("--staging works only with --dry-run");
-  return STAGING_SITE;
-}
-let site = SITE;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DASHES = /[–—]/;
@@ -204,7 +195,7 @@ const readJson = (p) => JSON.parse(readFileSync(p, "utf8"));
 export async function api(key, method, path, { body, idem } = {}) {
   const headers = { authorization: `Bearer ${key}`, "content-type": "application/json" };
   if (idem) headers["idempotency-key"] = idem;
-  const res = await fetch(`${site}${path}`, { method, headers, body: body ? JSON.stringify(body) : undefined });
+  const res = await fetch(`${SITE}${path}`, { method, headers, body: body ? JSON.stringify(body) : undefined });
   const json = await res.json().catch(() => ({}));
   return { status: res.status, json };
 }
@@ -224,12 +215,7 @@ export async function listAllPosts(key) {
 async function main() {
   const args = process.argv.slice(2);
   const file = args.find((a) => !a.startsWith("--"));
-  if (!file) fail("usage: draft.mjs <post.json> [--dry-run [--offline | --staging]]");
-  try {
-    site = siteFor(args);
-  } catch (err) {
-    fail(err.message);
-  }
+  if (!file) fail("usage: draft.mjs <post.json> [--dry-run [--offline]]");
   const post = readJson(resolve(file));
   const dry = args.includes("--dry-run");
   const offline = dry && args.includes("--offline");
@@ -247,7 +233,7 @@ async function main() {
     if (b.status !== 200) fail(`brief answered ${b.status}`);
     brief = b.json.brief;
     posts = await listAllPosts(key);
-    console.log(`brief: ${site === SITE ? "live" : "staging"}, instructions v${brief.instructions?.version ?? "none"}`);
+    console.log(`brief: live, instructions v${brief.instructions?.version ?? "none"}`);
   }
 
   const cap = capCheck(posts);
