@@ -358,6 +358,43 @@ describe("reading and retiring a draft", () => {
   });
 });
 
+describe("a note to the staff is not a draft", () => {
+  const NOTE =
+    "I have not drafted a reply, as you are only testing. For the intake team: remove this lead.";
+  const says = (text: string) =>
+    deps({
+      binding: {
+        chat: vi.fn(async () => ({
+          ok: true as const,
+          stream: stream([{ t: "text", v: text }, { t: "end" }]),
+        })),
+      },
+    });
+
+  it.each([
+    ["NO REPLY", "no reply needed"],
+    [NOTE, "rule: staff note"],
+  ])("stores nothing and moves no board row for %s", async (text, reason) => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { d, updateLead, bucket } = says(text);
+    expect(await draftWith(d, { leadId: LEAD, facts: "x" })).toEqual({
+      ok: false,
+      reason,
+    });
+    expect(bucket.store.size).toBe(0);
+    expect(updateLead).not.toHaveBeenCalled();
+  });
+
+  it("does not show one that an older version stored", async () => {
+    const bucket = memoryBucket();
+    bucket.store.set(
+      draftKey(LEAD),
+      JSON.stringify({ body: NOTE, createdAt: "t", usedAt: null }),
+    );
+    expect(await openDraftWith(bucket, LEAD)).toBeNull();
+  });
+});
+
 // Audit MMG-M19: "delete personal data" also removes the stored draft reply.
 describe("deleting a draft", () => {
   it("deletes the lead's object, and answers false without a bucket, a delete or a good id", async () => {

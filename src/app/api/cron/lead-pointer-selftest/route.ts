@@ -1,7 +1,11 @@
 import { NextResponse } from "next/server";
 
 import { runAfterResponse } from "@/lib/after-response";
-import { buildDraftFacts } from "@/lib/leads/draft-rules";
+import {
+  NO_REPLY_NEEDED,
+  STAFF_NOTE,
+  buildDraftFacts,
+} from "@/lib/leads/draft-rules";
 import {
   decideDraftWith,
   type DraftAuditEntry,
@@ -49,10 +53,11 @@ export const dynamic = "force-dynamic";
  * to the staging bucket as lead-drafts/selftest-[8 hex].json, then that same row moved to Draft
  * ready. It answers { ok, pageId, chars } or { ok: false, reason }, so the deploy workflow can
  * print "reply draft selftest: ok page [id], [n] characters". It has its own cap of 3 an hour.
- * Since OPS-728 it also schedules ONE more draft after the answer is sent, the way the real
- * enquiry route does (runAfterResponse, so waitUntil): a second made-up id selftest-after-[8 hex],
- * the same made-up facts, a LEADS binding of null (no board row moves), and its outcome recorded
- * as a draft-ok or draft-failed marker. The answer body and the deploy line stay as they were; the
+ * Since OPS-728 it also drafts after the answer is sent, the way the real enquiry route does
+ * (runAfterResponse, so waitUntil): a made-up id selftest-after-[8 hex], an enquiry with no matter
+ * and no city, then selftest-note-[8 hex], an enquiry that says it is a test and gets no draft. A
+ * LEADS binding of null (no board row moves), and each outcome recorded as a draft-ok,
+ * draft-none or draft-failed marker. The answer body and the deploy line stay as they were; the
  * outcome shows on /api/health (leads.drafts24h, leads.lastDraftFailure), so a run can tell
  * whether the after-response path drafts without a visitor.
  *
@@ -178,13 +183,14 @@ export async function POST(request: Request) {
       practiceArea: "car-accidents",
       city: "glendale",
       description:
-        "This is a rehearsal enquiry written by the deploy check. Nobody is waiting for a reply.",
+        // An ordinary enquiry on purpose: one that says it is a test gets no reply draft.
+        "Another driver ran a red light and hit my car last week. My neck still hurts. I would like to talk to someone about it.",
     });
     const drafted = await draftWith(await realDraftDeps(), {
       leadId: id,
       facts,
     });
-    afterResponseRehearsal(facts);
+    afterResponseRehearsal();
     if (!drafted.ok) {
       return NextResponse.json(
         { ok: false, reason: String(drafted.reason).slice(0, 60) },
@@ -205,19 +211,46 @@ export async function POST(request: Request) {
 }
 
 /**
- * OPS-728: the same draft again, but after the response, as the real enquiry route does it. It
- * reads its dependencies inside the task (as draftForLead does), moves no board row (LEADS binding
- * null) and records its outcome as a marker, so /api/health says whether this path drafts.
+ * OPS-728: a draft after the response, as the real enquiry route does it. It reads its dependencies
+ * inside the task (as draftForLead does), moves no board row (LEADS binding null) and records its
+ * outcome as a marker, so /api/health says whether this path drafts. This one is the plainest real
+ * enquiry, with no matter and no city, which the contact form sends most of the time: the stored text
+ * must name neither. Then the other side, an enquiry that says it is a test: no reply to it is the
+ * right answer, so that is no failure (draft-none), and lead-drafts/selftest-note-[8 hex].json must not exist.
  */
-function afterResponseRehearsal(facts: string): void {
-  const afterId = `selftest-after-${crypto.randomUUID().replace(/-/g, "").slice(0, 8)}`;
+function afterResponseRehearsal(): void {
+  const hex = crypto.randomUUID().replace(/-/g, "").slice(0, 8);
+  const afterId = `selftest-after-${hex}`;
+  const noteId = `selftest-note-${hex}`;
   runAfterResponse("reply-draft-selftest-after", async () => {
     const real = await realDraftDeps();
-    const result = await draftWith(
-      { ...real, leads: { binding: null } },
-      { leadId: afterId, facts },
-    );
+    const deps = { ...real, leads: { binding: null } };
+    const result = await draftWith(deps, {
+      leadId: afterId,
+      facts: buildDraftFacts({
+        fullName: "Alex Sample",
+        description:
+          "I was hurt in a crash on my way to work on Tuesday and I have been to urgent care. Can someone call me about what to do next?",
+      }),
+    });
     await recordDraftOutcome(afterId, result);
+
+    const note = await draftWith(deps, {
+      leadId: noteId,
+      facts: buildDraftFacts({
+        fullName: "TEST Entry",
+        description:
+          "TEST enquiry from a check of the test site. Not a real person. Please ignore.",
+      }),
+    });
+    const noReply =
+      !note.ok &&
+      (note.reason === NO_REPLY_NEEDED ||
+        note.reason === `rule: ${STAFF_NOTE}`);
+    await recordDraftOutcome(
+      noteId,
+      noReply ? { ok: false, reason: NO_REPLY_NEEDED } : note,
+    );
   });
 }
 

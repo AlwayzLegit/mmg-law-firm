@@ -24,10 +24,13 @@
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 
 import {
+  NO_REPLY_NEEDED,
   MAX_DRAFT_CHARS,
   buildDraftFacts,
   draftInput,
   draftViolation,
+  isStaffNote,
+  saysNoReply,
   type DraftFacts,
 } from "./draft-rules";
 import { recordDraftEvent } from "./lead-events";
@@ -229,6 +232,7 @@ export async function draftWith(
     if ("reason" in answer) return fail(answer.reason);
 
     const text = answer.text.slice(0, MAX_DRAFT_CHARS);
+    if (saysNoReply(text)) return fail(NO_REPLY_NEEDED);
     const broken = draftViolation(text, subject.facts);
     if (broken) return fail(`rule: ${broken}`);
 
@@ -291,13 +295,16 @@ export async function readStoredDraftWith(
   }
 }
 
-/** The lead's unused draft, or null (used, dismissed, none, unreadable). */
+/**
+ * The lead's unused draft, or null (used, dismissed, none, unreadable). A note to the staff that an
+ * older version kept as a draft counts as none, so it can never be shown or sent as the reply.
+ */
 export async function openDraftWith(
   bucket: DraftBucket | null,
   leadId: string,
 ): Promise<StoredDraft | null> {
   const d = await readStoredDraftWith(bucket, leadId);
-  return d && d.usedAt === null ? d : null;
+  return d && d.usedAt === null && !isStaffNote(d.body) ? d : null;
 }
 
 /**

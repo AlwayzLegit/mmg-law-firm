@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import {
+  NO_OPEN_DRAFT,
   decideDraftWith,
   recordDraftSentWith,
   type DraftAuditEntry,
@@ -166,6 +167,32 @@ describe("decideDraftWith (OPS-496)", () => {
     const { deps, audits } = setup();
     await decideDraftWith(deps, input({ editedBody: "Secret words here." }));
     expect(JSON.stringify(audits)).not.toMatch(/Secret|Hello/);
+  });
+});
+
+describe("a note to the staff that an older version kept as a draft", () => {
+  it("is never sent, as it is or edited", async () => {
+    const { deps, bucket, sent, audits } = setup();
+    bucket.store.set(
+      draftKey(LEAD),
+      JSON.stringify({
+        body: "I have not drafted a reply. For the intake team: remove this lead.",
+        createdAt: "t",
+        usedAt: null,
+      }),
+    );
+    for (const editedBody of [undefined, "Hello, when can we call you?"]) {
+      expect(
+        await decideDraftWith(deps, {
+          leadId: LEAD,
+          actorId: "admin-1",
+          action: "send",
+          editedBody,
+        }),
+      ).toEqual({ ok: false, error: NO_OPEN_DRAFT });
+    }
+    expect(sent).toHaveLength(0);
+    expect(audits).toHaveLength(0);
   });
 });
 

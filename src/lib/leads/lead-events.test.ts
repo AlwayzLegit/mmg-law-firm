@@ -13,6 +13,7 @@ import {
   LAST_STORED_KEY,
   readLastStoredAtWith,
   readNewestLeadEventWith,
+  draftEventKind,
   recordDraftEvent,
   recordLastStoredWith,
   recordLeadEventWith,
@@ -341,6 +342,13 @@ describe("draft markers (OPS-728)", () => {
 });
 
 describe("recordDraftEvent and recordDraftOutcome (OPS-728)", () => {
+  it("keeps no reply needed apart from a failure, so health never counts it as one", () => {
+    expect(draftEventKind(null)).toBe("draft-ok");
+    expect(draftEventKind("no reply needed")).toBe("draft-none");
+    expect(draftEventKind("rule: staff note")).toBe("draft-failed");
+    expect(draftEventKind("budget")).toBe("draft-failed");
+  });
+
   it("answers false and never throws outside a request, for a made draft and a failed one", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     expect(await recordDraftEvent("lead-1", null)).toBe(false);

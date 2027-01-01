@@ -10,6 +10,7 @@ import {
   draftSystem,
   draftViolation,
   firstNameOf,
+  isStaffNote,
   scrub,
 } from "./draft-rules";
 
@@ -166,9 +167,53 @@ describe("the fixed check refuses a draft that breaks a rule", () => {
       description: "Rear-ended. City: none",
     });
     expect(draftViolation(seen, none)).toBe("city not given");
-    expect(draftViolation("Thank you for the city you've mentioned.", none)).toBe("city not given");
+    expect(
+      draftViolation("Thank you for the city you've mentioned.", none),
+    ).toBe("city not given");
     const named = buildDraftFacts({ fullName: "Test", city: "glendale" });
     expect(draftViolation(seen, named)).toBeNull();
     expect(draftViolation(ok, none)).toBeNull();
+  });
+});
+
+describe("a note to the staff is never kept as the reply to the person", () => {
+  // Word for word what the model wrote on staging, Jan 1, 2027, for a test entry.
+  const seen =
+    "This enquiry appears to be a test entry from the website's sign-in and features check, not a real person's request, so I have not drafted a reply to a client. No reply is needed, and nothing has been sent.\n\nFor the intake team: please confirm with the site administrator that the test lead is removed from the Leads board. If a real enquiry comes in, I can draft a first reply for the attorney to review, covering thanks, confirming receipt, proposing a time to talk, and giving the firm's number, (818) 539-7969.";
+  it("refuses the note seen on staging", () => {
+    expect(isStaffNote(seen)).toBe(true);
+    expect(draftViolation(seen)).toBe("staff note");
+  });
+  it.each([
+    "I haven\u2019t drafted a reply, because you said this is a test.",
+    "We did not write a response to your test.",
+    "No response is required for this one. Let me know if you disagree.",
+    "Note for the attorney: this person wants you to call.",
+    "To the intake team, please read: you should call them.",
+    "This message appears to be spam, so you can ignore it.",
+    "NO REPLY",
+    "No reply. This is an advert.",
+  ])("refuses: %s", (text) => {
+    expect(draftViolation(text)).toBe("staff note");
+  });
+  it("refuses a text that never speaks to the person", () => {
+    expect(
+      draftViolation(
+        `A test was received. The office number is ${FIRM.phone}.`,
+      ),
+    ).toBe("staff note");
+  });
+  // Replies the model wrote on staging, and ordinary sentences near the refused words.
+  it.each([
+    "Hi Test,\n\nThank you for reaching out to MMG Law Firm. We have received your enquiry about your car accident matter in Glendale, and we are glad you contacted us.\n\nCould you let us know a good time to talk? You can also reach us directly at (818) 539-7969.\n\nNo recovery, no attorney fees or case expenses\n\nWarm regards,\nThe MMG Law Firm Intake Team",
+    "Hi Ana,\n\nThank you for writing to us. We have received your message and passed it to the intake team. The attorney will read it. We have not been able to reach you by phone, so please tell us a good time to talk.",
+    "Hi Ana, we are sorry to hear about your crash. To the extent you can, please tell us a good time to call you.",
+  ])("keeps an ordinary reply: %s", (text) => {
+    expect(draftViolation(text)).toBeNull();
+  });
+  it("tells the model when to write nothing, and to write the reply in any doubt", () => {
+    expect(draftSystem()).toContain("output only the two words NO REPLY");
+    expect(draftSystem()).toContain("In any doubt, write the normal reply");
+    expect(draftSystem()).toContain("Never write a note to the attorney");
   });
 });

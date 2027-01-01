@@ -173,7 +173,9 @@ describe("POST /api/cron/lead-pointer-selftest", () => {
       ];
       expect(passedDeps).toEqual({ marker: "deps" });
       expect(subject.leadId).toBe(siteRef);
-      expect(subject.facts).toContain("rehearsal enquiry");
+      // an ordinary enquiry: one that says it is a test would rightly get no draft
+      expect(subject.facts).toContain("City: glendale");
+      expect(subject.facts).not.toMatch(/rehearsal|\btest (?:entry|enquiry)/i);
       expect(subject.facts).not.toMatch(/@|\d{3}-\d{4}/);
     });
 
@@ -202,7 +204,7 @@ describe("POST /api/cron/lead-pointer-selftest", () => {
 
       const task = mocks.after.mock.calls[0]![1] as () => Promise<void>;
       await task();
-      expect(mocks.draftWith).toHaveBeenCalledTimes(2);
+      expect(mocks.draftWith).toHaveBeenCalledTimes(3);
       const [afterDeps, afterSubject] = mocks.draftWith.mock.calls[1] as [
         { leads: { binding: unknown }; binding: unknown },
         { leadId: string; facts: string },
@@ -210,9 +212,14 @@ describe("POST /api/cron/lead-pointer-selftest", () => {
       const first = mocks.draftWith.mock.calls[0]![1] as { leadId: string };
       expect(afterSubject.leadId).toMatch(/^selftest-after-[0-9a-f]{8}$/);
       expect(afterSubject.leadId).not.toBe(first.leadId);
-      expect(afterSubject.facts).toBe(
-        (mocks.draftWith.mock.calls[0]![1] as { facts: string }).facts,
-      );
+      // the plainest real enquiry: no matter and no city for the draft to name
+      expect(afterSubject.facts).not.toMatch(/^(?:City|Matter): /m);
+      const noteSubject = mocks.draftWith.mock.calls[2]![1] as {
+        leadId: string;
+        facts: string;
+      };
+      expect(noteSubject.leadId).toMatch(/^selftest-note-[0-9a-f]{8}$/);
+      expect(noteSubject.facts).toContain("Not a real person");
       expect(afterDeps.leads.binding).toBeNull();
       expect(afterDeps.binding).toBeDefined();
       expect(mocks.record).toHaveBeenCalledWith(afterSubject.leadId, null);
@@ -241,6 +248,27 @@ describe("POST /api/cron/lead-pointer-selftest", () => {
         "no text: no end",
       );
     });
+
+    it.each(["no reply needed", "rule: staff note"])(
+      "records no reply to the test entry as the right answer, not a failure (%s)",
+      async (reason) => {
+        mocks.deps.mockReturnValue(
+          deps(vi.fn(async () => ({ ok: true, pageId: "page-7" }))),
+        );
+        mocks.rate.mockResolvedValue({ allowed: true });
+        mocks.draftDeps.mockResolvedValue({ leads: { binding: null } });
+        mocks.draftWith
+          .mockResolvedValueOnce({ ok: true, chars: 10 })
+          .mockResolvedValueOnce({ ok: true, chars: 10 })
+          .mockResolvedValueOnce({ ok: false, reason });
+        await POST(draftRequest());
+        await (mocks.after.mock.calls[0]![1] as () => Promise<void>)();
+        expect(mocks.record).toHaveBeenCalledWith(
+          expect.stringMatching(/^selftest-note-[0-9a-f]{8}$/),
+          "no reply needed",
+        );
+      },
+    );
 
     it("schedules nothing for the pointer case or when the pointer is refused", async () => {
       mocks.rate.mockResolvedValue({ allowed: true });
