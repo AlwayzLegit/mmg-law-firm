@@ -4,7 +4,6 @@ import { timingSafeEqual } from "node:crypto";
 
 import { runAfterResponse } from "@/lib/after-response";
 import { isServiceDataConfigured } from "@/lib/db/configured";
-import { env } from "@/lib/env";
 import { checkRateLimit } from "@/lib/rate-limit";
 import { getServiceSupabase } from "@/lib/supabase/admin";
 
@@ -14,11 +13,11 @@ import { hasScope, type Scope } from "./scopes";
 /**
  * Bearer-token auth for the admin API (`/api/admin/*`).
  *
- * Two kinds of credential are accepted:
- *   1. The legacy shared secret in the `ADMIN_API_KEY` env var — behaves as a
- *      key with the `*` scope. Kept so existing n8n/Cowork flows keep working.
- *   2. A per-client key from the `api_keys` table (`mmg_<prefix>_<secret>`),
- *      with explicit scopes, a per-hour rate limit, expiry and revocation.
+ * One kind of credential is accepted: a per-client key from the `api_keys`
+ * table (`mmg_<prefix>_<secret>`), with explicit scopes, a per-hour rate limit,
+ * expiry and revocation. The old shared `ADMIN_API_KEY` secret, which opened
+ * everything here, was last used on Nov 19, 2026 and is refused since January
+ * 2027: nothing reads it, so a copy left on a Worker opens nothing.
  *
  * Usage in a route handler:
  *
@@ -28,11 +27,10 @@ import { hasScope, type Scope } from "./scopes";
  */
 
 export type ApiPrincipal = {
-  kind: "legacy" | "key";
-  /** api_keys.id, or null for the legacy env key. */
-  id: string | null;
+  /** api_keys.id */
+  id: string;
   name: string;
-  prefix: string | null;
+  prefix: string;
   scopes: ReadonlySet<string>;
   rateLimitPerHour: number;
 };
@@ -41,7 +39,6 @@ export type ApiAuth =
   | { ok: true; principal: ApiPrincipal }
   | { ok: false; response: Response };
 
-const LEGACY_PRINCIPAL_NAME = "Legacy ADMIN_API_KEY";
 const DEFAULT_RATE_LIMIT = 600;
 
 export async function authenticateApi(
@@ -49,38 +46,20 @@ export async function authenticateApi(
   required: Scope[] = [],
 ): Promise<ApiAuth> {
   const presented = bearerToken(req);
-  const envKey = env.ADMIN_API_KEY;
-  const tableLookupPossible = isServiceDataConfigured();
 
-  if (!envKey && !tableLookupPossible) {
-    return deny(503, {
-      error: "Admin API is not configured. Set ADMIN_API_KEY or create an API key.",
-    });
+  if (!isServiceDataConfigured()) {
+    return deny(503, { error: "Admin API is not configured." });
   }
   if (!presented) {
     return deny(401, { error: "Unauthorized." });
   }
 
-  let principal: ApiPrincipal | null = null;
-
-  if (envKey && safeEqual(presented, envKey)) {
-    principal = {
-      kind: "legacy",
-      id: null,
-      name: LEGACY_PRINCIPAL_NAME,
-      prefix: null,
-      scopes: new Set(["*"]),
-      rateLimitPerHour: DEFAULT_RATE_LIMIT,
-    };
-  } else if (tableLookupPossible) {
-    principal = await lookupKey(presented);
-  }
-
+  const principal = await lookupKey(presented);
   if (!principal) {
     return deny(401, { error: "Unauthorized." });
   }
 
-  const missing = required.filter((s) => !hasScope(principal!.scopes, s));
+  const missing = required.filter((s) => !hasScope(principal.scopes, s));
   if (missing.length > 0) {
     return deny(403, {
       error: `Missing scope: ${missing.join(", ")}`,
@@ -89,7 +68,7 @@ export async function authenticateApi(
   }
 
   const limit = await checkRateLimit(
-    `api:${principal.id ?? "legacy"}`,
+    `api:${principal.id}`,
     principal.rateLimitPerHour,
   );
   if (!limit.allowed) {
@@ -160,7 +139,6 @@ async function lookupKey(token: string): Promise<ApiPrincipal | null> {
   touchLastUsed(row);
 
   return {
-    kind: "key",
     id: row.id,
     name: row.name,
     prefix: row.prefix,

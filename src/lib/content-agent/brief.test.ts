@@ -9,7 +9,7 @@ import { assembleBrief, type BriefInputs } from "./brief";
 import { parseSettings } from "./settings";
 
 function principal(scopes: string[]): ApiPrincipal {
-  return { kind: "key", id: "k", name: "k", prefix: "p", scopes: new Set(scopes), rateLimitPerHour: 600 };
+  return { id: "k", name: "k", prefix: "p", scopes: new Set(scopes), rateLimitPerHour: 600 };
 }
 
 function inputs(over: Partial<BriefInputs> = {}): BriefInputs {

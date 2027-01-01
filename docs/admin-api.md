@@ -18,12 +18,13 @@ Every request needs a bearer token:
 Authorization: Bearer <token>
 ```
 
-Two kinds of token work:
+One kind of token works:
 
 | Kind | Where it comes from | Scopes |
 |---|---|---|
 | **Scoped API key** `mmg_<prefix>_<secret>` | `/admin/settings/api-keys` (owner only). Shown once; only its SHA-256 is stored. Revocable, optional expiry, per-key rate limit, named in the audit log. | Exactly the scopes chosen at creation |
-| **Legacy shared key** | `ADMIN_API_KEY` env var in Vercel | Everything (`*`) — kept for existing n8n/Cowork flows; clear it once all clients use scoped keys |
+
+The old shared key (`ADMIN_API_KEY`) is refused since January 2027. It opened everything in this API and could publish without review; its last use was on Nov 19, 2026. Give each client its own scoped key.
 
 ### Scopes
 

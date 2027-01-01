@@ -121,7 +121,7 @@ export function buildOpenApi(baseUrl: string): Record<string, unknown> {
         bearerAuth: {
           type: "http",
           scheme: "bearer",
-          description: `Authorization: Bearer mmg_<prefix>_<secret> (scoped key from /admin/settings/api-keys) or the legacy ADMIN_API_KEY. Scopes: ${SCOPES.map((s) => `${s} — ${SCOPE_DESCRIPTIONS[s]}`).join("; ")}`,
+          description: `Authorization: Bearer mmg_<prefix>_<secret> (scoped key from /admin/settings/api-keys). Scopes: ${SCOPES.map((s) => `${s} — ${SCOPE_DESCRIPTIONS[s]}`).join("; ")}`,
         },
       },
       schemas: {

@@ -150,10 +150,10 @@ on. "Forgot password" emails a one-time reset link through Resend.
 
 ## 8. Public admin API
 
-Run from a terminal with `ADMIN_API_KEY` from Vercel:
+Run from a terminal with a scoped key from `/admin/settings/api-keys` (`blog:read`, and `images:write` for step 4):
 
 ```bash
-KEY="<the admin api key>"
+KEY="<the scoped key>"
 # 1. 401 without auth
 curl -sw "\n%{http_code}\n" https://mmg-lawfirm.com/api/admin/taxonomy
 # 2. 200 with auth

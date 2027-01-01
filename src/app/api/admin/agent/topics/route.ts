@@ -69,7 +69,7 @@ export async function POST(req: Request): Promise<Response> {
 
     const supabase = getServiceSupabase();
     const { rows, failed } = await resolveTopics(supabase, parsed.data.topics, {
-      source: auth.principal.kind === "legacy" ? "import" : "agent",
+      source: "agent",
       priority: 70,
       createdBy: null,
     });

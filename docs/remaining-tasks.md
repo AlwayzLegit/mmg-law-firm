@@ -81,8 +81,14 @@ whether it is engineering work or something only the firm can do.
 - [ ] Spec §18 open questions: real headshot, bar admission date and law
       school, Avvo / Justia / LinkedIn URLs for `sameAs`, firm founding year,
       existing case results to seed.
-- [ ] Content agent: still publishes directly with the legacy shared
-      `ADMIN_API_KEY` (owner has a separate plan; leave as is).
+- [x] Content agent and the old shared `ADMIN_API_KEY` (the owner's yes,
+      2027-01-01, replaces the October note to leave it): the daily publisher
+      that used it stopped on 2026-11-19, and the site now refuses the key. The
+      Crew's blog job has its own scoped key, which cannot publish.
+- [ ] Delete the leftover copies of `ADMIN_API_KEY`, which open nothing: the
+      Workers `mmg-law-firm` and `mmg-law-firm-staging`, the GitHub
+      environments `cloudflare-production` and `cloudflare-staging`, and the
+      retired Vercel project (owner).
 
 ## Engineering backlog (not started)
 
