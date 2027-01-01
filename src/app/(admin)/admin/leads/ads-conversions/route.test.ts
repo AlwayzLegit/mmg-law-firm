@@ -8,7 +8,8 @@ const mocks = vi.hoisted(() => ({
   inCalls: [] as Array<[string, unknown]>,
 }));
 
-vi.mock("@/lib/auth/require-admin", () => ({
+vi.mock("@/lib/auth/require-admin", async (original) => ({
+  ...(await original<typeof import("@/lib/auth/require-admin")>()),
   requireAdmin: mocks.requireAdmin,
 }));
 vi.mock("@/lib/audit", () => ({ logAudit: mocks.audit }));
@@ -47,7 +48,10 @@ describe("GET /admin/leads/ads-conversions (OPS-662)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.inCalls.length = 0;
-    mocks.requireAdmin.mockResolvedValue({ user: { id: "admin-1" } });
+    mocks.requireAdmin.mockResolvedValue({
+      user: { id: "admin-1" },
+      profile: { role: "staff" },
+    });
     mocks.changes = [
       {
         entity_id: "lead-1",
@@ -71,6 +75,20 @@ describe("GET /admin/leads/ads-conversions (OPS-662)", () => {
     await expect(
       GET(new Request("http://x/admin/leads/ads-conversions?month=2026-12")),
     ).rejects.toThrow("redirect");
+    expect(mocks.audit).not.toHaveBeenCalled();
+  });
+
+  it("gives an intake account a 403, no file and no audit row", async () => {
+    mocks.requireAdmin.mockResolvedValue({
+      user: { id: "intake-1" },
+      profile: { role: "intake" },
+    });
+    const res = await GET(
+      new Request("http://x/admin/leads/ads-conversions?month=2026-12"),
+    );
+    expect(res.status).toBe(403);
+    expect(res.headers.get("content-disposition")).toBeNull();
+    expect(await res.text()).not.toContain("Cj0-abc");
     expect(mocks.audit).not.toHaveBeenCalled();
   });
 

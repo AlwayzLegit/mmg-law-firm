@@ -85,6 +85,26 @@ export function canEdit(role: AdminProfile["role"]): boolean {
 }
 
 /**
+ * Who may take leads out of the admin as a file: owners and staff. An intake account works leads
+ * one by one on screen and has no need for the whole list. Names the roles that may, so a role
+ * added later gets no file until someone decides it should.
+ */
+export function canDownloadLeads(role: AdminProfile["role"]): boolean {
+  return role === "owner" || role === "staff";
+}
+
+/** The answer of a lead download route to an account that may not take the file. */
+export function leadDownloadRefused(): Response {
+  return new Response("Intake accounts can't download leads. Ask the firm owner for the file.", {
+    status: 403,
+    headers: {
+      "content-type": "text/plain; charset=utf-8",
+      "cache-control": "no-store",
+    },
+  });
+}
+
+/**
  * requireAdmin() for server actions that change content, media or firm
  * settings. Intake accounts are read-only outside leads ("intake — read leads
  * only" on the invite form), and these actions mostly write with the service
