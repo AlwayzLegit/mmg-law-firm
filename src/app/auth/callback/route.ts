@@ -58,8 +58,15 @@ export async function GET(request: NextRequest) {
     verified = !error;
   }
   if (!verified) {
+    // A refused sign-in link gets its own message: the login page offers a new
+    // link there, since an admin who signs in by link may have no password to
+    // reset. The type comes from the address itself, so this says nothing about
+    // whether an account exists.
     url.pathname = "/login";
-    url.search = "?error=auth-failed";
+    url.search =
+      better && type === "signin"
+        ? "?error=signin-link"
+        : "?error=auth-failed";
     return NextResponse.redirect(url);
   }
 
