@@ -60,6 +60,11 @@ in `lead_triage` and shown on the enquiry page.
 
 - Spam or test: status `spam`, audit entry `sorted_spam`, no note. To reverse it, set the status
   back on the enquiry page as for any other enquiry; sorting never touches it again.
+  It sends no phone alert and is not in the dashboard's lead counts or daily chart. A real person
+  filed there by mistake is still seen in four places: the email to the firm
+  (`LEAD_NOTIFY_EMAIL`, production), the Leads board row, the weekday agenda email ("flagged as
+  spam", last 24 hours) and the dashboard's Needs attention line (last 7 days). When sorting gives
+  no answer within 15 seconds the phone alert goes as for any enquiry.
 - Important: has an attorney, a deadline or filing date, an incident more than 18 months old, a
   death, a minor, a government body, a matter outside the practice areas, or not in English.
 - Everything else: simple.

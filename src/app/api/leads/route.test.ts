@@ -17,6 +17,7 @@ const mocks = vi.hoisted(() => ({
   draftForLead: vi.fn(),
   prepForLead: vi.fn(),
   notifyDesk: vi.fn(),
+  onNewLead: vi.fn(),
 }));
 vi.mock("@/lib/supabase/server", () => ({
   isSupabaseConfigured: mocks.configured,
@@ -41,6 +42,7 @@ vi.mock("@/lib/leads/drafts", () => ({ draftForLead: mocks.draftForLead }));
 vi.mock("@/lib/leads/intake-prep-store", () => ({
   prepForLead: mocks.prepForLead,
 }));
+vi.mock("@/lib/leads/replies/site", () => ({ onNewLead: mocks.onNewLead }));
 vi.mock("@/lib/push/site", () => ({ notifyDesk: mocks.notifyDesk }));
 vi.mock("@/lib/leads/lead-events", () => ({
   recordLeadEvent: mocks.recordEvent,
@@ -87,6 +89,7 @@ describe("lead persistence acknowledgement (all transports mocked)", () => {
     mocks.recordEvent.mockResolvedValue(true);
     mocks.recordLastStored.mockResolvedValue(true);
     mocks.notifyDesk.mockResolvedValue("sent");
+    mocks.onNewLead.mockResolvedValue({ sort: null, note: null });
     vi.spyOn(console, "warn").mockImplementation(() => {});
     vi.spyOn(console, "info").mockImplementation(() => {});
     for (const k of Object.keys(mocks.env)) delete mocks.env[k];
@@ -414,6 +417,55 @@ describe("lead persistence acknowledgement (all transports mocked)", () => {
     });
     await POST(request());
     await new Promise((r) => setTimeout(r, 0));
+    expect(mocks.notifyDesk).not.toHaveBeenCalled();
+  });
+  it("sends no phone alert for an enquiry that sorting filed as spam, by a rule or by the AI check", async () => {
+    for (const source of ["rules", "model"]) {
+      mocks.onNewLead.mockResolvedValueOnce({
+        sort: { class: "spam", reasons: ["test_entry"], source, modelState: "ok" },
+        note: null,
+      });
+      await POST(request());
+    }
+    await new Promise((r) => setTimeout(r, 0));
+    expect(mocks.draftForLead).toHaveBeenCalledTimes(2);
+    expect(mocks.notifyDesk).not.toHaveBeenCalled();
+  });
+  it("sorts once per enquiry, and alerts for an ordinary or important one", async () => {
+    for (const cls of ["simple", "important"]) {
+      mocks.onNewLead.mockResolvedValueOnce({
+        sort: { class: cls, reasons: [], source: "model", modelState: "ok" },
+        note: null,
+      });
+      await POST(request());
+    }
+    await vi.waitFor(() => expect(mocks.notifyDesk).toHaveBeenCalledTimes(2));
+    expect(mocks.onNewLead).toHaveBeenCalledTimes(2);
+  });
+  it("alerts all the same when sorting gives no answer, so a person is not missed", async () => {
+    vi.useFakeTimers();
+    try {
+      mocks.onNewLead.mockReturnValue(new Promise(() => {}));
+      const response = await POST(request());
+      expect(response.status).toBe(200);
+      await vi.advanceTimersByTimeAsync(14_000);
+      expect(mocks.notifyDesk).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(mocks.notifyDesk).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it("still emails the firm about an enquiry that sorting filed as spam", async () => {
+    mocks.env.LEAD_NOTIFY_EMAIL = "firm@example.test";
+    vi.mocked(sendEmail).mockResolvedValue({ ok: true } as never);
+    vi.mocked(sendSms).mockResolvedValue({ ok: true } as never);
+    mocks.onNewLead.mockResolvedValue({
+      sort: { class: "spam", reasons: ["gibberish"], source: "model", modelState: "ok" },
+      note: null,
+    });
+    await POST(request());
+    await vi.waitFor(() => expect(sendEmail).toHaveBeenCalledTimes(1));
     expect(mocks.notifyDesk).not.toHaveBeenCalled();
   });
   it("still answers when the pointer send fails", async () => {

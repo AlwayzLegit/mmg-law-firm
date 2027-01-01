@@ -39,6 +39,7 @@ export default async function AdminDashboardPage() {
     total30,
     { count: dueCount },
     { count: unassignedNew },
+    { count: spamToCheck },
     { count: tasksDue },
     { count: pendingTestimonials },
     { count: draftLocationPages },
@@ -48,10 +49,12 @@ export default async function AdminDashboardPage() {
     supabase
       .from("leads")
       .select("id", { count: "exact", head: true })
+      .neq("status", "spam")
       .gte("created_at", since24h),
     supabase
       .from("leads")
       .select("id", { count: "exact", head: true })
+      .neq("status", "spam")
       .gte("created_at", since7d),
     supabase
       .from("leads")
@@ -61,6 +64,7 @@ export default async function AdminDashboardPage() {
     supabase
       .from("leads")
       .select("id", { count: "exact", head: true })
+      .neq("status", "spam")
       .gte("created_at", since30d),
     supabase
       .from("leads")
@@ -74,6 +78,13 @@ export default async function AdminDashboardPage() {
       .select("id", { count: "exact", head: true })
       .eq("status", "new")
       .is("assigned_to", null),
+    // Filed as spam in the last 7 days. Spam sends no phone alert and is hidden in the list, so
+    // a real person filed there by mistake is found from here.
+    supabase
+      .from("leads")
+      .select("id", { count: "exact", head: true })
+      .eq("status", "spam")
+      .gte("created_at", since7d),
     // Open tasks that are due now or overdue.
     supabase
       .from("tasks")
@@ -185,6 +196,11 @@ export default async function AdminDashboardPage() {
       label: "unassigned new lead(s)",
       href: "/admin/leads?status=new&assignee=unassigned",
       count: unassignedNew ?? 0,
+    },
+    {
+      label: "filed as spam this week, check none is a real person",
+      href: "/admin/leads?status=spam",
+      count: spamToCheck ?? 0,
     },
     {
       label: "testimonial(s) awaiting approval",

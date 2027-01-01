@@ -77,6 +77,8 @@ describe("getLeadAnalytics", () => {
     expect(a.last7).toBe(3); // non-spam in last 7d
     expect(a.prev7).toBe(1);
     expect(a.weekOverWeekPct).toBe(200); // (3 - 1) / 1
+    // the daily chart counts the same leads: 4, not the spam one
+    expect(a.daily.reduce((n, d) => n + d.count, 0)).toBe(4);
   });
 
   it("returns zeroed metrics and null W/W with no leads", async () => {

@@ -195,6 +195,7 @@ export async function getLeadAnalytics(
     index.set(iso, point);
   }
   for (const r of rows) {
+    if (r.status === "spam") continue; // as the week-over-week numbers above
     const point = index.get(r.created_at.slice(0, 10));
     if (point) point.count += 1;
   }
