@@ -16,7 +16,7 @@ import {
   signInEmail,
   signInRecipient,
   signInRequestAudit,
-  signInUsedAudit,
+  linkUsedAudit,
 } from "@/lib/auth/signin-link";
 import {
   runSignInLinkSelftest,
@@ -365,13 +365,25 @@ describe("audit rows", () => {
     expect(
       signInRequestAudit("nobody@mmg.test", { userId: null, sentTo: null }),
     ).toBeNull();
-    expect(signInUsedAudit(STAFF)).toMatchObject({
+    expect(linkUsedAudit(STAFF, "signin")).toMatchObject({
       action: "signin_link_used",
       diff: { method: "link" },
     });
-    expect(JSON.stringify([req, signInUsedAudit(STAFF)])).not.toMatch(
+    expect(JSON.stringify([req, linkUsedAudit(STAFF, "signin")])).not.toMatch(
       /token|http/i,
     );
+  });
+
+  it("names a reset request and each kind of used link, and nothing for an address that is no admin", () => {
+    expect(
+      signInRequestAudit("staff@mmg.test", { userId: STAFF, sentTo: "staff@mmg.test" }, "reset_link_requested"),
+    ).toMatchObject({ actor_id: STAFF, action: "reset_link_requested", diff: { sent: true, forwarded: false } });
+    expect(
+      signInRequestAudit("nobody@mmg.test", { userId: null, sentTo: null }, "reset_link_requested"),
+    ).toBeNull();
+    expect(linkUsedAudit(STAFF, "recovery").action).toBe("reset_link_used");
+    expect(linkUsedAudit(STAFF, "invite").action).toBe("invite_link_used");
+    expect(linkUsedAudit(STAFF, "magiclink").action).toBe("invite_link_used");
   });
 });
 

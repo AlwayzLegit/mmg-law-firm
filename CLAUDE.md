@@ -156,7 +156,7 @@ Schema builders live in `lib/seo/schema.ts`. Sitemap in `app/sitemap.ts`. Robots
 
 ### 10. Admin
 
-- `/admin/*` gated by `requireAdmin()` (server-side) + Supabase email + password auth. Invite and password-reset links are `token_hash` links generated server-side and sent through Resend (migration 0034 retired the device-code second factor). Routes: `/login`, `/forgot-password`, `/reset-password`, `/onboarding` (invite set-up). Pending invitees show on `/admin/settings` with resend / copy-link.
+- `/admin/*` gated by `requireAdmin()` (server-side) + Supabase email + password auth. Invite and password-reset links are `token_hash` links generated server-side and sent through Resend (migration 0034 retired the device-code second factor). Routes: `/login`, `/forgot-password`, `/reset-password`, `/onboarding` (invite set-up). Pending invitees show on `/admin/settings` with resend / copy-link. On Better Auth a reset link opens no session: it only lets `/reset-password` save one new password. Changing a password in Settings needs the current one; an admin who signs in by emailed link has none, so theirs goes through a reset link to their own mailbox.
 - Initial setup: `pnpm bootstrap-owner --email … --name …` creates the first owner and prints a one-time link (needs migration 0035).
 - Dashboard, leads (list + detail + kanban), content (counties, cities, location_pages, practice_areas, blog, testimonials, case_results), simple analytics from Postgres, settings.
 

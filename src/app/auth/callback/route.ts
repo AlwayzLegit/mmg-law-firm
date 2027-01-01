@@ -4,9 +4,10 @@ import type { EmailOtpType } from "@supabase/supabase-js";
 import { isLinkType } from "@/lib/auth/links";
 import { safeNextPath } from "@/lib/auth/safe-next";
 import { authProvider } from "@/lib/auth/provider";
-import { verifyBetterLinkUser } from "@/lib/auth/session";
+import { resetCookie } from "@/lib/auth/reset-cookie";
+import { openBetterReset, verifyBetterLinkUser } from "@/lib/auth/session";
 import { logAudit } from "@/lib/audit";
-import { signInUsedAudit } from "@/lib/auth/signin-link";
+import { linkUsedAudit } from "@/lib/auth/signin-link";
 import { getServerSupabase } from "@/lib/supabase/server";
 
 export const runtime = "nodejs";
@@ -20,7 +21,9 @@ export const dynamic = "force-dynamic";
 // one-time token stored hashed in D1 (src/lib/auth/links.ts), and are redeemed
 // through the session facade, with the same property. A fourth type, `signin`
 // (OPS-813, "Email me a sign-in link" on /login), exists on the Better Auth
-// path only: a Supabase link of that type is refused.
+// path only: a Supabase link of that type is refused. A Better Auth reset link
+// opens no session: it is exchanged for a ticket in an HttpOnly cookie that only
+// /reset-password reads, so nothing else opens until a new password is saved.
 const OTP_TYPES = new Set<EmailOtpType>(["invite", "magiclink", "recovery"]);
 
 export async function GET(request: NextRequest) {
@@ -40,14 +43,24 @@ export async function GET(request: NextRequest) {
   }
 
   let verified: boolean;
-  if (better) {
-    const userId = isLinkType(type)
-      ? await verifyBetterLinkUser(tokenHash, type)
-      : null;
+  if (better && type === "recovery") {
+    const reset = await openBetterReset(tokenHash);
+    if (reset) {
+      logAudit(linkUsedAudit(reset.userId, type));
+      const res = NextResponse.redirect(new URL("/reset-password", url.origin));
+      res.cookies.set(resetCookie(reset.ticket));
+      return res;
+    }
+    verified = false;
+  } else if (better) {
+    const userId =
+      isLinkType(type) && type !== "recovery"
+        ? await verifyBetterLinkUser(tokenHash, type)
+        : null;
     verified = userId !== null;
-    // OPS-813: a sign-in by emailed link is written to the audit log (never the token).
-    if (userId && type === "signin") {
-      logAudit(signInUsedAudit(userId));
+    // A used link is written to the audit log (never the token), OPS-813.
+    if (userId && isLinkType(type)) {
+      logAudit(linkUsedAudit(userId, type));
     }
   } else {
     const supabase = await getServerSupabase();

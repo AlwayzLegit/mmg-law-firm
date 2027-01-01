@@ -211,7 +211,9 @@ describe("a request for an emailed link gives nothing away", () => {
       },
     );
     mocks.recovery.mockImplementation(async (email: string) =>
-      email === "admin@example.com" ? "https://example.test/auth/callback?token=t" : null,
+      email === "admin@example.com"
+        ? { userId: "u1", to: email, url: "https://example.test/auth/callback?token=t" }
+        : null,
     );
   }
 
@@ -233,6 +235,39 @@ describe("a request for an emailed link gives nothing away", () => {
     expect(await runAfter()).toEqual([]);
     expect(mocks.send).toHaveBeenCalledTimes(1);
     expect(mocks.send.mock.calls[0][0]).toMatchObject({ to: "admin@example.com" });
+  });
+
+  it("password reset: the request is logged after the answer, for an admin only, without the link", async () => {
+    setup();
+    for (const email of ["nobody@example.com", "admin@example.com"]) await requestPasswordReset({ email });
+    expect(mocks.audit).not.toHaveBeenCalled();
+    await runAfter();
+    expect(mocks.audit.mock.calls).toEqual([
+      [
+        {
+          actor_id: "u1",
+          entity: "admin_profiles",
+          entity_id: "u1",
+          action: "reset_link_requested",
+          diff: { method: "link", sent: true, forwarded: false },
+        },
+      ],
+    ]);
+  });
+
+  it("password reset: goes to the forward address of an account with no mailbox, or nowhere", async () => {
+    setup();
+    mocks.recovery.mockResolvedValue({ userId: "w1", to: "inbox@example.com", url: "https://example.test/x" });
+    await requestPasswordReset({ email: "worker@example.com" });
+    await runAfter();
+    expect(mocks.send.mock.calls[0][0]).toMatchObject({ to: "inbox@example.com" });
+    expect(mocks.audit.mock.calls[0][0]).toMatchObject({ diff: { sent: true, forwarded: true } });
+    mocks.send.mockClear();
+    mocks.recovery.mockResolvedValue({ userId: "w1", to: null });
+    await requestPasswordReset({ email: "worker@example.com" });
+    await runAfter();
+    expect(mocks.send).not.toHaveBeenCalled();
+    expect(mocks.audit.mock.calls[1][0]).toMatchObject({ diff: { sent: false } });
   });
 
   it.each(forms)("$name: answers even when the database and the mail service never do", async ({ ask }) => {

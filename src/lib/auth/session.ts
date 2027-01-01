@@ -3,7 +3,8 @@ import "server-only";
 import { headers as nextHeaders } from "next/headers";
 
 import { authProvider } from "@/lib/auth/provider";
-import { issueLink, type LinkType } from "@/lib/auth/links";
+import { RESET_TICKET, issueLink, linkIsLive, type LinkType } from "@/lib/auth/links";
+import { signInRecipient } from "@/lib/auth/signin-link";
 import { siteUrl } from "@/lib/seo/canonical";
 import { getServerSupabase } from "@/lib/supabase/server";
 
@@ -93,10 +94,9 @@ export async function signOut(): Promise<void> {
   await supabase.auth.signOut();
 }
 
-/** End every session of the signed-in user (the end of a password reset). */
+/** End every session of the signed-in user (the end of a password reset on the Supabase path). */
 export async function signOutEverywhere(): Promise<void> {
   if (authProvider() === "better-auth") {
-    // setOwnPassword already ended the others; this ends the new one too.
     await signOut();
     return;
   }
@@ -120,12 +120,21 @@ export async function signOutOtherSessions(): Promise<{ ok: true } | { ok: false
   return error ? { ok: false, error: error.message } : { ok: true };
 }
 
-/** Set the signed-in user's password. Better Auth also ends every other session and rotates this one. */
-export async function setOwnPassword(password: string): Promise<{ ok: true } | { ok: false; error: string }> {
+/**
+ * Set the signed-in user's password. Better Auth asks for the current one when there is one to
+ * change (src/lib/auth/better.ts), ends every other session and rotates this one.
+ */
+export async function setOwnPassword(
+  password: string,
+  currentPassword?: string,
+): Promise<{ ok: true } | { ok: false; error: string }> {
   if (authProvider() === "better-auth") {
     const { auth } = await better();
     try {
-      await auth.api.setOwnPassword({ body: { password }, headers: await nextHeaders() });
+      await auth.api.setOwnPassword({
+        body: { password, ...(currentPassword ? { currentPassword } : {}) },
+        headers: await nextHeaders(),
+      });
       return { ok: true };
     } catch (e) {
       return { ok: false, error: e instanceof Error ? e.message : "Couldn't save the password." };
@@ -137,11 +146,47 @@ export async function setOwnPassword(password: string): Promise<{ ok: true } | {
 }
 
 /**
- * Redeem an invite, magic, recovery or sign-in link and open the session (Better Auth path of
- * /auth/callback). Answers the signed-in user's id, or null for a link that is unknown, used or
+ * Exchange a reset link for a reset ticket (Better Auth path of /auth/callback). No session is
+ * opened. Null for a link that is unknown, used or expired.
+ */
+export async function openBetterReset(token: string): Promise<{ userId: string; ticket: string } | null> {
+  const { auth } = await better();
+  try {
+    return (await auth.api.openReset({ body: { token } })) as { userId: string; ticket: string };
+  } catch {
+    return null;
+  }
+}
+
+/** Whether a reset ticket can still save a password. Does not use it up. */
+export async function resetTicketIsLive(ticket: string): Promise<boolean> {
+  const { db } = await better();
+  return linkIsLive(db, { token: ticket, type: RESET_TICKET });
+}
+
+/** Save a new password with a reset ticket. The ticket works once; every session of the user ends. */
+export async function savePasswordWithTicket(
+  ticket: string,
+  password: string,
+): Promise<{ ok: true; userId: string } | { ok: false }> {
+  const { auth } = await better();
+  try {
+    const res = (await auth.api.savePasswordFromReset({ body: { ticket, password } })) as { userId: string };
+    return { ok: true, userId: res.userId };
+  } catch {
+    return { ok: false };
+  }
+}
+
+/**
+ * Redeem an invite, magic or sign-in link and open the session (Better Auth path of
+ * /auth/callback). A reset link opens none: see openBetterReset. Answers the signed-in user's id, or null for a link that is unknown, used or
  * expired.
  */
-export async function verifyBetterLinkUser(token: string, type: LinkType): Promise<string | null> {
+export async function verifyBetterLinkUser(
+  token: string,
+  type: Exclude<LinkType, "recovery">,
+): Promise<string | null> {
   const { auth } = await better();
   try {
     const res = (await auth.api.verifyLink({ body: { token, type }, headers: await nextHeaders() })) as { userId?: string } | null;
@@ -149,11 +194,6 @@ export async function verifyBetterLinkUser(token: string, type: LinkType): Promi
   } catch {
     return null;
   }
-}
-
-/** Same as {@link verifyBetterLinkUser}, as a yes or no. */
-export async function verifyBetterLink(token: string, type: LinkType): Promise<boolean> {
-  return (await verifyBetterLinkUser(token, type)) !== null;
 }
 
 /** The email of a user by id (the pending-invitee lookup in settings). */
@@ -198,8 +238,14 @@ export async function createBetterInviteLink(
   }
 }
 
-/** A recovery link for an admin's email, or null when the address is not an admin. */
-export async function createBetterRecoveryLink(email: string): Promise<string | null> {
+/**
+ * A recovery link for an admin's email and the mailbox it goes to, or null when the address is not
+ * an admin. The worker account has no mailbox, so its link goes where its sign-in link goes; with
+ * nowhere to send it (`to` null) no link is made.
+ */
+export async function createBetterRecoveryLink(
+  email: string,
+): Promise<{ userId: string; to: string; url: string } | { userId: string; to: null } | null> {
   const { db } = await better();
   const { results } = await db
     .prepare("SELECT u.id AS id FROM auth_users u JOIN admin_profiles p ON p.user_id = u.id WHERE u.email = ?")
@@ -207,8 +253,13 @@ export async function createBetterRecoveryLink(email: string): Promise<string | 
     .all<{ id: string }>();
   const userId = results[0]?.id;
   if (!userId) return null;
+  const to = signInRecipient(email, {
+    WORKER_MAIL_ADDRESS: process.env.WORKER_MAIL_ADDRESS,
+    WORKER_MAIL_FORWARD_TO: process.env.WORKER_MAIL_FORWARD_TO,
+  });
+  if (!to) return { userId, to: null };
   const { token } = await issueLink(db, { userId, type: "recovery" });
-  return callbackUrl(token, "recovery", "/reset-password");
+  return { userId, to, url: callbackUrl(token, "recovery", "/reset-password") };
 }
 
 /**

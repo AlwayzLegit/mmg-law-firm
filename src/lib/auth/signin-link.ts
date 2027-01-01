@@ -1,6 +1,6 @@
 import type { D1Like } from "@/lib/db/d1Client";
 import { FIRM } from "@/lib/constants";
-import { LINK_TTL_SECONDS, issueLink } from "@/lib/auth/links";
+import { LINK_TTL_SECONDS, issueLink, type LinkType } from "@/lib/auth/links";
 
 /**
  * "Email me a sign-in link" for admins (OPS-813). One-time, 15 minutes, only the
@@ -119,21 +119,30 @@ export type SignInAuditEntry = {
   actor_id: string;
   entity: "admin_profiles";
   entity_id: string;
-  action: "signin_link_requested" | "signin_link_used";
+  action:
+    | "signin_link_requested"
+    | "signin_link_used"
+    | "reset_link_requested"
+    | "reset_link_used"
+    | "invite_link_used";
   diff: Record<string, unknown>;
 };
 
-/** The audit row for a request for a link. Never holds the link or the token. */
+/**
+ * The audit row for a request for a sign-in or reset link. Never holds the link or the token, and
+ * there is none for an address that is not an admin.
+ */
 export function signInRequestAudit(
   email: string,
   res: SignInRequestResult,
+  action: "signin_link_requested" | "reset_link_requested" = "signin_link_requested",
 ): SignInAuditEntry | null {
   if (!res.userId) return null;
   return {
     actor_id: res.userId,
     entity: "admin_profiles",
     entity_id: res.userId,
-    action: "signin_link_requested",
+    action,
     diff: {
       method: "link",
       sent: Boolean(res.sentTo),
@@ -144,13 +153,21 @@ export function signInRequestAudit(
   };
 }
 
-/** The audit row for a sign-in that used a link. */
-export function signInUsedAudit(userId: string): SignInAuditEntry {
+/** The audit row for a used link: a sign-in, a reset, or an invite (a resent one is a magic link). */
+export function linkUsedAudit(
+  userId: string,
+  type: LinkType,
+): SignInAuditEntry {
   return {
     actor_id: userId,
     entity: "admin_profiles",
     entity_id: userId,
-    action: "signin_link_used",
+    action:
+      type === "signin"
+        ? "signin_link_used"
+        : type === "recovery"
+          ? "reset_link_used"
+          : "invite_link_used",
     diff: { method: "link" },
   };
 }

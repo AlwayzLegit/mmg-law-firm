@@ -15,6 +15,8 @@ import { setPassword } from "@/app/(admin)/admin/settings/actions";
 export default function PasswordForm({
   submitLabel = "Save password",
   redirectTo,
+  action = setPassword,
+  askCurrent = false,
   signOutAfter = false,
   idPrefix = "pw",
   className,
@@ -23,8 +25,14 @@ export default function PasswordForm({
   /** After the password is stored, do a full navigation here (so the server
    *  sees the refreshed session cookies). Omit to stay put and reset the form. */
   redirectTo?: string;
+  /** The server action that saves it. A reset has its own. */
+  action?: (
+    formData: FormData,
+  ) => Promise<{ ok: true } | { ok: false; error: string }>;
+  /** Ask for the current password first (a change in settings). */
+  askCurrent?: boolean;
   /** End the recovery session after saving, so the admin signs in fresh with
-   *  the new password (password-reset flow). */
+   *  the new password (password reset on the Supabase path). */
   signOutAfter?: boolean;
   /** Unique prefix for the input ids when two forms share a page. */
   idPrefix?: string;
@@ -39,7 +47,7 @@ export default function PasswordForm({
     try {
       const fd = new FormData(form);
       if (signOutAfter) fd.set("signOut", "1");
-      const res = await setPassword(fd);
+      const res = await action(fd);
       if (!res.ok) {
         toast.error(res.error);
         return;
@@ -60,6 +68,20 @@ export default function PasswordForm({
 
   return (
     <form onSubmit={onSubmit} className={className ?? "grid gap-3"} noValidate>
+      {askCurrent ? (
+        <div className="grid gap-1.5">
+          <label htmlFor={`${idPrefix}-current`} className="text-sm font-medium">
+            Current password
+          </label>
+          <Input
+            id={`${idPrefix}-current`}
+            name="current"
+            type="password"
+            autoComplete="current-password"
+            required
+          />
+        </div>
+      ) : null}
       <div className="grid gap-1.5">
         <label htmlFor={`${idPrefix}-password`} className="text-sm font-medium">
           New password
