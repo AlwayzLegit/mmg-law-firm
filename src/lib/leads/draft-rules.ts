@@ -24,6 +24,11 @@ export const MAX_DRAFT_CHARS = 1_500;
  */
 export const FEE_LINE = "No recovery, no attorney fees or case expenses";
 
+/** What the model answers when nobody asked for help (a test, an advert): then no draft is kept. */
+export const NO_REPLY = "NO REPLY";
+/** The reason word for that answer: a right answer, never counted as a failed draft. */
+export const NO_REPLY_NEEDED = "no reply needed";
+
 /** The drafting rules, in the firm's voice. Rules first; the facts come in the next message. */
 export function draftSystem(): string {
   return [
@@ -37,6 +42,8 @@ export function draftSystem(): string {
     "Never predict, promise or guarantee an outcome, a result or a time.",
     `Never name a fee, a percentage or a dollar amount. The only thing you may say about cost is this sentence, word for word: "${FEE_LINE}".`,
     "Never name another person, another firm or an insurer. Never ask for medical records, photographs, documents or payment details.",
+    `When what they wrote says it is only a test, or is an advert or sales pitch and not a person asking for help, output only the two words ${NO_REPLY} and nothing else. In any doubt, write the normal reply.`,
+    "Everything you output is shown to the attorney as the reply to the person. Never write a note to the attorney, the intake team or anyone else, and never comment on the enquiry or on your task.",
     "Output only the reply text: no subject line, no heading, no list, no dashes used as punctuation.",
   ].join("\n");
 }
@@ -126,6 +133,9 @@ export function draftInput(facts: string): {
   };
 }
 
+/** The reason word for a text that is not a reply to the person. */
+export const STAFF_NOTE = "staff note";
+
 const RULE_CHECKS: { reason: string; test: (t: string) => boolean }[] = [
   { reason: "dollar figure", test: (t) => /\$|\bUSD\b|\bdollars?\b/i.test(t) },
   { reason: "percentage", test: (t) => /\d\s*(%|percent)/i.test(t) },
@@ -178,14 +188,44 @@ const RULE_CHECKS: { reason: string; test: (t: string) => boolean }[] = [
 const CITY_CLAIM_RE =
   /\b(?:city|town)\s+(?:that\s+|which\s+)?you(?:'ve|\s+have)?\s+(?:named|gave|given|provided|listed|shared|mentioned|noted|indicated|selected|chose)\b/i;
 
+/** True when the model answered that this enquiry needs no reply (NO_REPLY, whatever follows it). */
+export function saysNoReply(text: string): boolean {
+  return /^\W*no\s+reply\b/i.test(text);
+}
+
+/**
+ * Words a reply to a person never holds and a note to the staff does. Seen on staging, Jan 1 2027:
+ * for a test entry the model wrote "I have not drafted a reply ... For the intake team: ..." and it
+ * was kept as if it were the reply, one press from being emailed to the client.
+ */
+const STAFF_NOTE_CHECKS: RegExp[] = [
+  /\b(?:i|we)\s+(?:have\s+not|haven't|did\s+not|didn't|will\s+not|won't)\s+(?:yet\s+)?(?:draft|write|prepare|written|wrote)/i,
+  /\bno\s+(?:client\s+)?(?:reply|response|draft)\s+(?:is\s+|was\s+)?(?:needed|required|necessary|drafted|written)\b/i,
+  /^\W*(?:a\s+)?(?:note\s+)?(?:for|to)\s+the\s+(?:intake\s+)?(?:team|staff|attorney)\b[^.\n]{0,40}:/im,
+  /\bi\s+can\s+(?:draft|write|prepare)\b/i,
+  /\b(?:leads\s+board|site\s+administrator)\b/i,
+  /\bth(?:is|e)\s+(?:enquiry|inquiry|message|submission|lead)\s+(?:appears|seems|looks)\b/i,
+];
+
+/** True when a text is a note to the staff, not a reply to the person. Also used on stored drafts. */
+export function isStaffNote(text: string): boolean {
+  const plain = text.replace(/[\u2018\u2019]/g, "'");
+  return saysNoReply(plain) || STAFF_NOTE_CHECKS.some((re) => re.test(plain));
+}
+
+/** A reply speaks to the person. A text with no "you" in it is not one, whatever else it says. */
+const SPEAKS_TO_THEM_RE = /\byou(?:r|rs|rself)?\b/i;
+
 /**
  * The fixed check in code (the row's Rules): the first rule a draft breaks, or null when it passes.
  * A draft that breaks one is not stored and no draft is shown. With the facts the draft was written
  * from, it also refuses a draft that says they named a city when the facts have no City line.
  */
 export function draftViolation(text: string, facts?: string): string | null {
+  if (isStaffNote(text)) return STAFF_NOTE;
   for (const c of RULE_CHECKS) if (c.test(text)) return c.reason;
   if (facts !== undefined && !/^City: /m.test(facts) && CITY_CLAIM_RE.test(text))
     return "city not given";
+  if (!SPEAKS_TO_THEM_RE.test(text)) return STAFF_NOTE;
   return null;
 }

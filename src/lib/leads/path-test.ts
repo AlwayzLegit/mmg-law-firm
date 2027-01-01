@@ -178,7 +178,8 @@ export async function runLeadPathTestWith(
         practiceArea: "car-accidents",
         city: "glendale",
         description:
-          "This is a rehearsal enquiry written by the daily lead path test. Nobody is waiting for a reply.",
+          // An ordinary enquiry on purpose: one that says it is a test gets no reply draft.
+          "Another driver ran a red light and hit my car last week. My neck still hurts. I would like to talk to someone about it.",
       });
       const result: DraftResult = await draftWith(
         deps.draft,

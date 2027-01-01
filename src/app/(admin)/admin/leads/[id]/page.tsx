@@ -31,6 +31,7 @@ import {
   type MessageTemplate,
 } from "@/lib/data/message-templates";
 import { readOpenDraft } from "@/lib/leads/drafts";
+import { noDraftWhy } from "@/lib/leads/no-draft";
 import { readPrep } from "@/lib/leads/intake-prep-store";
 import { REASON_LABELS } from "@/lib/leads/replies/sorting-rules";
 import { leadSortView, markLeadRead } from "@/lib/leads/replies/site";
@@ -223,6 +224,12 @@ export default async function LeadDetailPage({ params, searchParams }: Props) {
   const draft = openDraft
     ? { body: openDraft.body, createdAt: openDraft.createdAt }
     : null;
+  // No draft, and nobody has written to them yet: say why, so staff know to write the reply.
+  const answered = messages.some(
+    (m) => m.direction === "outbound" && m.authorLabel !== null,
+  );
+  const noDraft =
+    draft || answered ? null : await noDraftWhy(id, lead.created_at as string);
 
   // The staff-only intake prep note (OPS-497), from the private bucket like the draft; null on any
   // failure or with the flag off, then the card still shows the open checklist items.
@@ -589,6 +596,7 @@ export default async function LeadDetailPage({ params, searchParams }: Props) {
                 messages={messages}
                 templates={templates}
                 draft={draft}
+                noDraft={noDraft}
               />
             </CardContent>
           </Card>

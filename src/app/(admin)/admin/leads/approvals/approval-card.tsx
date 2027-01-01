@@ -21,6 +21,8 @@ export type ApprovalItem = {
   hasEmail: boolean;
   /** The stored reply draft, or null when none was written. */
   draft: string | null;
+  /** Why there is no draft, in one sentence, when that is known. */
+  noDraft: string | null;
 };
 
 const MAX_CHARS = 2000;
@@ -95,7 +97,7 @@ export default function ApprovalCard({
             <p className="bg-muted/50 mt-1 rounded-md border p-3 whitespace-pre-wrap">{item.draft}</p>
           ) : (
             <p className="text-muted-foreground mt-1">
-              No draft was written for this enquiry. Use Edit to write the reply, or open the
+              {item.noDraft ?? "No draft was written for this enquiry."} Use Edit to write the reply, or open the
               enquiry to call instead.
             </p>
           )}

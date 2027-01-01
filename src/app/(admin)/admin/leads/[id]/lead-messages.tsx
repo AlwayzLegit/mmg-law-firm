@@ -38,6 +38,8 @@ type Props = {
   templates: MessageTemplate[];
   /** The unused reply draft written by the intake assistant (OPS-379), or null. */
   draft?: { body: string; createdAt: string } | null;
+  /** Why there is no draft, in one sentence, or null (docs/lead-replies.md). */
+  noDraft?: string | null;
 };
 
 export default function LeadMessages({
@@ -48,6 +50,7 @@ export default function LeadMessages({
   messages,
   templates: allTemplates,
   draft = null,
+  noDraft = null,
 }: Props) {
   // Default to whichever channel the lead can actually receive.
   const [channel, setChannel] = React.useState<"sms" | "email">(
@@ -234,6 +237,16 @@ export default function LeadMessages({
               : "This lead has no email on file, so the draft cannot be emailed as it is. Use Edit then send for a text, or Drop."}
           </p>
         </section>
+      ) : null}
+
+      {!draft && noDraft ? (
+        <p
+          id="no-reply-draft"
+          className="border-border text-muted-foreground rounded-lg border p-3 text-sm"
+        >
+          <span className="text-foreground font-medium">No reply draft.</span>{" "}
+          {noDraft} If this is a real person, write the reply below.
+        </p>
       ) : null}
 
       <form onSubmit={onSend} className="space-y-3">

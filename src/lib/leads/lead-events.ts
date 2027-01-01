@@ -8,6 +8,9 @@
  *   draft-ok        a reply draft was made and stored for an enquiry (OPS-728)
  *   draft-failed    a reply draft was asked for and not made; the marker also holds one reason
  *                   word from a closed set (OPS-728), so a run can read why from /api/health
+ *   draft-none      the model said nobody asked for help (a test, an advert), so no reply was written:
+ *                   a right answer, not a failure, so it is kept apart and /api/health counts it
+ *                   as neither
  *
  * Each event is one small object in the private R2 bucket the app Worker already binds
  * (NEXT_INC_CACHE_R2_BUCKET), under lead-events/[kind]/[YYYY-MM-DD UTC]/[id].json. The object
@@ -20,12 +23,15 @@
  */
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 
+import { NO_REPLY_NEEDED } from "./draft-rules";
+
 export const EVENT_PREFIX = "lead-events/";
 export const EVENT_KINDS = [
   "not-stored",
   "pointer-failed",
   "draft-ok",
   "draft-failed",
+  "draft-none",
 ] as const;
 export type LeadEventKind = (typeof EVENT_KINDS)[number];
 
@@ -213,6 +219,45 @@ export async function readNewestLeadEventWith(
   }
 }
 
+/**
+ * Why one lead has no draft, from its own markers: the reason word of its draft-failed marker, "no
+ * reply needed" for a draft-none marker, or
+ * "pointer failed" when the board could not be reached (the draft is only asked for after that).
+ * Null when it has neither or they cannot be read. The markers are written within a minute of the
+ * enquiry, so its own day (UTC) and the next are the only places to look. Never throws.
+ */
+export async function readLeadDraftFailureWith(
+  bucket: EventBucket | null,
+  id: string,
+  createdAt: string,
+): Promise<string | null> {
+  const made = new Date(createdAt);
+  if (!bucket || !ID.test(id) || !Number.isFinite(made.getTime())) return null;
+  const days = [made, new Date(made.getTime() + 24 * 3_600_000)];
+  const read = async (): Promise<string | null> => {
+    for (const d of days) {
+      const obj = await bucket.get(eventKey("draft-failed", id, d));
+      if (!obj) continue;
+      const m = JSON.parse(await obj.text()) as { reason?: unknown };
+      return cleanReason(m.reason);
+    }
+    for (const d of days) {
+      if (await bucket.get(eventKey("draft-none", id, d)))
+        return NO_REPLY_NEEDED;
+    }
+    for (const d of days) {
+      if (await bucket.get(eventKey("pointer-failed", id, d)))
+        return "pointer failed";
+    }
+    return null;
+  };
+  try {
+    return await within(read(), COUNT_TIMEOUT_MS);
+  } catch {
+    return null;
+  }
+}
+
 /** Marks the time the site last stored a (non-spam) enquiry. Never throws; false when it could not. */
 export async function recordLastStoredWith(
   bucket: EventBucket | null,
@@ -273,9 +318,15 @@ export function recordLeadEvent(
   return recordLeadEventWith(eventBucket(), kind, id);
 }
 
+/** The marker kind for how a draft ended: null is a made draft, else its reason word. */
+export function draftEventKind(reason: string | null): LeadEventKind {
+  if (reason === null) return "draft-ok";
+  return reason === NO_REPLY_NEEDED ? "draft-none" : "draft-failed";
+}
+
 /**
- * Records how a reply draft ended (OPS-728): draft-ok when `reason` is null, else draft-failed with
- * that reason word. A separate function from recordLeadEvent, which stays the two failure kinds of
+ * Records how a reply draft ended (OPS-728): draft-ok when `reason` is null, draft-none when no reply
+ * was needed, else draft-failed with that reason word. A separate function from recordLeadEvent, which stays the two failure kinds of
  * OPS-372 (not-stored, pointer-failed) with two arguments.
  */
 export function recordDraftEvent(
@@ -284,7 +335,7 @@ export function recordDraftEvent(
 ): Promise<boolean> {
   return recordLeadEventWith(
     eventBucket(),
-    reason === null ? "draft-ok" : "draft-failed",
+    draftEventKind(reason),
     id,
     new Date(),
     reason ?? undefined,

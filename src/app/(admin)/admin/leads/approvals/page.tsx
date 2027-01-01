@@ -1,6 +1,7 @@
 import { Card, CardContent } from "@/components/ui/card";
 import { requireAdmin } from "@/lib/auth/require-admin";
 import { openDraftWith, realDraftBucket } from "@/lib/leads/drafts";
+import { noDraftWhy } from "@/lib/leads/no-draft";
 import { canApprove, listPending, reasonWords } from "@/lib/leads/replies/approvals";
 import { repliesDb, replyFlags } from "@/lib/leads/replies/runtime";
 import { first } from "@/lib/leads/replies/store";
@@ -40,7 +41,11 @@ export default async function ApprovalsPage() {
         pending.map(async (p) => {
           const [draft, lead] = await Promise.all([
             openDraftWith(bucket, p.leadId),
-            first<{ email: string | null }>(db, "SELECT email FROM leads WHERE id = ?", p.leadId),
+            first<{ email: string | null; created_at: string }>(
+              db,
+              "SELECT email, created_at FROM leads WHERE id = ?",
+              p.leadId,
+            ),
           ]);
           return {
             leadId: p.leadId,
@@ -50,6 +55,7 @@ export default async function ApprovalsPage() {
             waiting: formatAge(ageMinutes(p.waitingSince)),
             hasEmail: Boolean(lead?.email),
             draft: draft?.body ?? null,
+            noDraft: draft || !lead ? null : await noDraftWhy(p.leadId, lead.created_at),
           };
         }),
       );

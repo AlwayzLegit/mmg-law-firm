@@ -16,6 +16,7 @@
  */
 import {
   retireDraftWith,
+  openDraftWith,
   readStoredDraftWith,
   type DraftBucket,
   type DraftOutcome,
@@ -65,8 +66,9 @@ export async function decideDraftWith(
   deps: DraftDecisionDeps,
   input: DraftDecisionInput,
 ): Promise<DraftDecisionResult> {
-  const draft = await readStoredDraftWith(deps.bucket, input.leadId);
-  if (!draft || draft.usedAt !== null) {
+  // openDraftWith, so a note to the staff kept as a draft by an older version is never sent.
+  const draft = await openDraftWith(deps.bucket, input.leadId);
+  if (!draft) {
     return { ok: false, error: NO_OPEN_DRAFT };
   }
 
