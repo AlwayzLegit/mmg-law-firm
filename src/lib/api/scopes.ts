@@ -1,7 +1,7 @@
 /**
  * Scopes for the machine-to-machine admin API. A key carries a list of
- * scopes; `*` grants everything (the legacy env `ADMIN_API_KEY` behaves as a
- * `*` key). Scopes are checked per route via `authenticateApi(req, [...])`.
+ * scopes; `*` grants everything. Scopes are checked per route via
+ * `authenticateApi(req, [...])`.
  */
 export const SCOPES = [
   "*",
@@ -19,7 +19,7 @@ export const SCOPES = [
 export type Scope = (typeof SCOPES)[number];
 
 export const SCOPE_DESCRIPTIONS: Record<Scope, string> = {
-  "*": "Everything (legacy shared key behaviour)",
+  "*": "Everything",
   "blog:read": "List and read blog posts, taxonomy",
   "blog:write": "Create and edit blog posts (drafts)",
   "blog:publish": "Publish / unpublish blog posts",

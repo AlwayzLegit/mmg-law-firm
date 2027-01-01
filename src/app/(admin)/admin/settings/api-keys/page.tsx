@@ -3,7 +3,6 @@ import { redirect } from "next/navigation";
 
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { requireAdmin } from "@/lib/auth/require-admin";
-import { env } from "@/lib/env";
 import { getServerSupabase } from "@/lib/supabase/server";
 
 import CreateKeyForm from "./create-key-form";
@@ -34,7 +33,6 @@ export default async function ApiKeysPage() {
     .order("created_at", { ascending: false });
   if (error) throw error;
   const keys = (data ?? []) as KeyRow[];
-  const legacyOn = Boolean(env.ADMIN_API_KEY);
   // eslint-disable-next-line react-hooks/purity
   const now = Date.now();
 
@@ -50,12 +48,6 @@ export default async function ApiKeysPage() {
           Each key has its own scopes, rate limit and audit trail. See <code className="bg-secondary rounded px-1 py-0.5 text-xs">docs/admin-api.md</code>.
         </p>
       </div>
-
-      {legacyOn ? (
-        <p className="bg-warning/10 text-warning mt-4 rounded-md p-3 text-xs">
-          The legacy shared <code>ADMIN_API_KEY</code> env var is still set and grants every scope. Move clients to scoped keys below, then clear it in Vercel.
-        </p>
-      ) : null}
 
       <div className="mt-6 grid gap-6 lg:grid-cols-[1.4fr_1fr]">
         <Card>

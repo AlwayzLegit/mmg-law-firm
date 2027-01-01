@@ -1,6 +1,10 @@
+import { readFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { generateToken } from "./api-keys";
+import type { Scope } from "./scopes";
 
 // --- mocks -----------------------------------------------------------------
 // vi.mock factories are hoisted, so shared state lives in vi.hoisted().
@@ -72,7 +76,7 @@ beforeEach(() => {
 });
 
 describe("authenticateApi", () => {
-  it("503 when neither env key nor table lookup is possible", async () => {
+  it("503 when the data store is not configured", async () => {
     envState.NEXT_PUBLIC_SUPABASE_URL = "";
     const r = await authenticateApi(req("anything"), []);
     expect(r.ok).toBe(false);
@@ -80,28 +84,43 @@ describe("authenticateApi", () => {
   });
 
   it("401 without a bearer token", async () => {
-    envState.ADMIN_API_KEY = "secret";
     const r = await authenticateApi(req(), []);
     expect(r.ok).toBe(false);
     if (!r.ok) expect(r.response.status).toBe(401);
   });
 
-  it("legacy env key → principal with * scope", async () => {
-    envState.ADMIN_API_KEY = "secret-123";
-    const r = await authenticateApi(req("secret-123"), ["agent:admin"]);
-    expect(r.ok).toBe(true);
-    if (r.ok) {
-      expect(r.principal.kind).toBe("legacy");
-      expect(r.principal.scopes.has("*")).toBe(true);
-    }
-    expect(rateLimit).toHaveBeenCalledWith("api:legacy", 600);
-  });
+  // Refused since January 2027 (docs/admin-api.md). A copy can still be set on a Worker.
+  it.each(["secret-123", "mmg_abcdefgh_" + "s".repeat(43)])(
+    "the old shared ADMIN_API_KEY is refused even while it is still set (%s)",
+    async (old) => {
+      envState.ADMIN_API_KEY = old;
+      vi.stubEnv("ADMIN_API_KEY", old);
+      for (const scopes of [[], ["blog:read"], ["agent:admin"]] as Scope[][]) {
+        const r = await authenticateApi(req(old), scopes);
+        expect(r.ok).toBe(false);
+        if (!r.ok) expect(r.response.status).toBe(401);
+      }
+      expect(rateLimit).not.toHaveBeenCalled();
+      vi.unstubAllEnvs();
+    },
+  );
 
-  it("wrong legacy key → 401", async () => {
-    envState.ADMIN_API_KEY = "secret-123";
-    const r = await authenticateApi(req("secret-124"), []);
-    expect(r.ok).toBe(false);
-    if (!r.ok) expect(r.response.status).toBe(401);
+  it("nothing in the app or the deploy reads or sets the old key", () => {
+    const named = (dir: string): string[] =>
+      readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
+        const path = join(dir, e.name);
+        if (e.isDirectory()) return named(path);
+        return /\.(?:ts|tsx|mjs|yml)$/.test(e.name) &&
+          !/\.test\./.test(e.name) &&
+          /(?:env\.|secrets\.|["'])ADMIN_API_KEY|S_ADMIN_API_KEY/.test(
+            readFileSync(path, "utf8"),
+          )
+          ? [path]
+          : [];
+      });
+    expect(
+      ["src", "scripts", "cloudflare", ".github"].flatMap(named),
+    ).toEqual([]);
   });
 
   it("table key: valid, scoped, rate-limited by id, touches last_used_at", async () => {
@@ -162,9 +181,10 @@ describe("authenticateApi", () => {
   });
 
   it("429 when the rate limiter says no", async () => {
-    envState.ADMIN_API_KEY = "secret";
+    const t = generateToken();
+    keyRows.push({ id: "k1", name: "n", prefix: t.prefix, key_hash: t.hash, scopes: [], rate_limit_per_hour: 600, expires_at: null, revoked_at: null, last_used_at: null });
     rateLimit.mockResolvedValueOnce({ allowed: false, retryAfterSeconds: 42 });
-    const r = await authenticateApi(req("secret"), []);
+    const r = await authenticateApi(req(t.token), []);
     expect(r.ok).toBe(false);
     if (!r.ok) {
       expect(r.response.status).toBe(429);

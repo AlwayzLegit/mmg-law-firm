@@ -59,7 +59,7 @@ import type { ApiPrincipal } from "./auth";
 import { withIdempotency } from "./idempotency";
 
 const principal: ApiPrincipal = {
-  kind: "key", id: "k1", name: "k", prefix: "p", scopes: new Set(["*"]), rateLimitPerHour: 600,
+  id: "k1", name: "k", prefix: "p", scopes: new Set(["*"]), rateLimitPerHour: 600,
 };
 
 function req(key: string | undefined, body: string): Request {

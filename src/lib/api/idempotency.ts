@@ -44,7 +44,7 @@ export async function withIdempotency(
     return json(400, { error: "Idempotency-Key must be 128 characters or fewer." });
   }
 
-  const principalId = principal.id ?? "legacy";
+  const principalId = principal.id;
   const path = new URL(req.url).pathname;
   const hash = requestHash(req.method, path, rawBody);
   const supabase = getServiceSupabase();

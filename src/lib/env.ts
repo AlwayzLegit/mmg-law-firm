@@ -64,10 +64,6 @@ const ServerEnvSchema = z.object({
 
   REVALIDATE_SECRET: z.string().default(""),
 
-  // Admin API bearer token for programmatic access (e.g. posting blogs from
-  // an external tool). Secret. When unset, /api/admin/* returns 503.
-  ADMIN_API_KEY: z.string().default(""),
-
   // Shared secret for the /api/cron/* routes (see src/lib/cron). Every
   // scheduler — Vercel Cron today, a Cloudflare Worker scheduled() handler
   // later — sends it as "Authorization: Bearer <CRON_SECRET>". When unset the
