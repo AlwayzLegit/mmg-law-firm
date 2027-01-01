@@ -1,4 +1,8 @@
-import { requireAdmin } from "@/lib/auth/require-admin";
+import {
+  canDownloadLeads,
+  leadDownloadRefused,
+  requireAdmin,
+} from "@/lib/auth/require-admin";
 import { logAudit } from "@/lib/audit";
 import { csvCell } from "@/lib/csv";
 import { sanitizeSearchTerm as sanitize } from "@/lib/search";
@@ -37,9 +41,10 @@ const COLUMNS = [
   "description",
 ] as const;
 
-/** GET /admin/leads/export?status=&q=&due= — CSV of the filtered leads. */
+/** GET /admin/leads/export?status=&q=&due= — CSV of the filtered leads. Owners and staff only. */
 export async function GET(req: Request): Promise<Response> {
-  const { user } = await requireAdmin();
+  const { user, profile } = await requireAdmin();
+  if (!canDownloadLeads(profile.role)) return leadDownloadRefused();
 
   const url = new URL(req.url);
   const status = url.searchParams.get("status") ?? "all";

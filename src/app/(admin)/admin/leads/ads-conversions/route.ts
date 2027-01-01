@@ -1,4 +1,8 @@
-import { requireAdmin } from "@/lib/auth/require-admin";
+import {
+  canDownloadLeads,
+  leadDownloadRefused,
+  requireAdmin,
+} from "@/lib/auth/require-admin";
 import { logAudit } from "@/lib/audit";
 import {
   buildConversionRows,
@@ -20,13 +24,14 @@ const STATUS_ACTIONS = ["status_change", "bulk_status_change"];
 /**
  * GET /admin/leads/ads-conversions?month=YYYY-MM (OPS-662).
  *
- * Admin-only CSV in Google Ads' offline click conversion import format:
+ * CSV for owners and staff in Google Ads' offline click conversion import format:
  * Google Click ID, Conversion Name, Conversion Time. Leads with a click id
  * whose status changed to qualified or signed inside the month (UTC). Nothing
  * personal is read: the leads query selects id, gclid, status and merged_into.
  */
 export async function GET(req: Request): Promise<Response> {
-  const { user } = await requireAdmin();
+  const { user, profile } = await requireAdmin();
+  if (!canDownloadLeads(profile.role)) return leadDownloadRefused();
 
   const url = new URL(req.url);
   const month = url.searchParams.get("month") ?? previousMonth();
