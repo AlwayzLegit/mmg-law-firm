@@ -39,7 +39,7 @@ Unset means Supabase. Each is read through one module, never directly:
 ### Staging rules
 
 - Staging is being cut off from the production database and keys (audit MMG-17, repository variable `STAGING_ISOLATED`). Add nothing that gives staging production data or keys.
-- The staging copy (`scripts/staging-copy/`) loads a production export with client data masked (MMG-M5). Never load real enquiries into staging another way.
+- The staging copy (`scripts/staging-copy/`) loads a production export with client data masked (MMG-M5) and no API key of the live site left working. Never load real enquiries into staging another way.
 - A rehearsal never reaches production.
 
 ### Database schema: frozen on Postgres

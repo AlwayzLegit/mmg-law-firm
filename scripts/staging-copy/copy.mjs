@@ -222,8 +222,11 @@ export function upsertStatement(
  * primary key, so the same row gets the same masked value on every run. Ids, statuses, dates, practice areas and
  * every content table are copied as they are. Phones use the 555-01xx range kept for fiction, emails .invalid, IPs
  * 192.0.2.0/24 (TEST-NET-1).
+ *
+ * An API key of the live site must not open staging. Only its hash is stored, and the same hash accepts the same key,
+ * so the row (kept, because agent runs point at it) gets a hash and a prefix that no key has, and arrives revoked.
  */
-export const MASKED_TABLES = ["leads", "lead_notes", "lead_messages", "tasks", "audit_log"];
+export const MASKED_TABLES = ["leads", "lead_notes", "lead_messages", "tasks", "audit_log", "api_keys"];
 // A task title is free text an admin types and can name a client, so tasks count as lead data.
 const LEAD_ENTITIES = new Set(["lead", "leads", "lead_notes", "lead_messages", "tasks"]);
 
@@ -259,6 +262,11 @@ export function maskRow(table, row) {
   } else if (table === "audit_log") {
     set("ip", "192.0.2.1");
     if (LEAD_ENTITIES.has(String(out.entity))) set("diff", null);
+  } else if (table === "api_keys") {
+    // Not a SHA-256 hex text, so no key can hash to it. Written even where the export has no such column.
+    out.key_hash = `masked-${h}`;
+    out.prefix = `masked-${h}`;
+    out.revoked_at = row.revoked_at ?? "2000-01-01T00:00:00.000Z";
   }
   return out;
 }

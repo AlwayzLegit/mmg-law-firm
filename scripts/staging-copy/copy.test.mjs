@@ -6,6 +6,7 @@ import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import {
   CopyError,
@@ -693,7 +694,7 @@ const LEAD = {
 }; // prettier-ignore
 
 test("maskRow replaces people's details, keeps ids, NULLs and content tables as they are", () => {
-  assert.deepEqual(MASKED_TABLES, ["leads", "lead_notes", "lead_messages", "tasks", "audit_log"]);
+  assert.deepEqual(MASKED_TABLES, ["leads", "lead_notes", "lead_messages", "tasks", "audit_log", "api_keys"]);
   const m = maskRow("leads", LEAD);
   assert.equal(m.id, "l-1");
   assert.equal(m.status, "new");
@@ -750,6 +751,42 @@ test("a write run loads masked leads, notes and messages that D1's rules accept"
   for (const real of ["Real Person", "real.person", "5551234", "Main and 1st", "203.0.113.9", "private things", "About your case"])
     assert.ok(!dump.includes(real), real);
   assert.ok(!t.log.join("\n").includes("Real Person"));
+});
+
+/** What the live site stores for a key: its SHA-256. The key itself is made up here. */
+const hashOf = (key) => createHash("sha256").update(key).digest("hex");
+const KEYS = [
+  { id: "k-1", name: "Crew blog drafter", prefix: "mmg_aaaaaa", key_hash: hashOf("made-up key one"), scopes: ["posts:write"], note: null, revoked_at: null },
+  { id: "k-2", name: "Old", prefix: "mmg_bbbbbb", key_hash: hashOf("made-up key two"), scopes: [], note: null, revoked_at: "2026-10-01T00:00:00.000Z" },
+]; // prettier-ignore
+
+test("maskRow leaves no API key of the live site working: no hash, no prefix, revoked", () => {
+  const [a, b] = KEYS.map((k) => maskRow("api_keys", k));
+  assert.equal(a.id, "k-1");
+  assert.equal(a.name, "Crew blog drafter");
+  assert.match(a.key_hash, /^masked-/);
+  assert.match(a.prefix, /^masked-/);
+  assert.ok(a.revoked_at);
+  assert.equal(b.revoked_at, "2026-10-01T00:00:00.000Z");
+  assert.notEqual(a.key_hash, b.key_hash, "the columns are UNIQUE");
+  assert.deepEqual(maskRow("api_keys", KEYS[0]), a, "the same on every run");
+});
+
+test("a staging copy loads no working key, also over a row an earlier copy left working; production keeps them", async () => {
+  const { root } = buildFixtureExport(undefined, { api_keys: KEYS });
+  const db = memoryD1();
+  db.prepare("INSERT INTO api_keys (id, name, prefix, key_hash) VALUES (?, ?, ?, ?)").run("k-1", "Crew blog drafter", KEYS[0].prefix, KEYS[0].key_hash);
+  const t = makeDeps({ root, db });
+  assert.equal((await run({ dryRun: false, target: "local-fixture", deps: t.deps })).outcome, "complete");
+  assert.ok(t.log.includes("table api_keys: export 2, d1 2, match yes"));
+  const rows = db.prepare("SELECT key_hash, prefix, revoked_at FROM api_keys").all();
+  for (const r of rows) assert.ok(r.revoked_at && !KEYS.some((k) => k.key_hash === r.key_hash || k.prefix === r.prefix));
+
+  const live = fullExport({ api_keys: KEYS });
+  const prod = new DatabaseSync(":memory:");
+  const p = makeDeps({ root: live.root, db: prod });
+  assert.equal((await run({ dryRun: false, target: "production", deps: p.deps })).outcome, "complete");
+  assert.equal(prod.prepare("SELECT key_hash FROM api_keys WHERE id = 'k-1'").get().key_hash, KEYS[0].key_hash);
 });
 
 // ---- the production target and the delta mode (OPS-367) -------------------------------------------------------
