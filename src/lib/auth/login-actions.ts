@@ -3,7 +3,9 @@
 import { headers } from "next/headers";
 import { z } from "zod";
 
+import { runAfterResponse } from "@/lib/after-response";
 import { clientIpFromHeaders } from "@/lib/client-ip";
+import { withDeadline } from "@/lib/deadline";
 import { getServerSupabase } from "@/lib/supabase/server";
 import { getServiceSupabase } from "@/lib/supabase/admin";
 import { authProvider } from "@/lib/auth/provider";
@@ -12,6 +14,7 @@ import { siteUrl } from "@/lib/seo/canonical";
 import { checkRateLimit } from "@/lib/rate-limit";
 import { safeNextPath } from "@/lib/auth/safe-next";
 import { sendEmail } from "@/lib/email/resend";
+import { sendWithRetry } from "@/lib/email/retry";
 import { logAudit } from "@/lib/audit";
 import { signInRequestAudit } from "@/lib/auth/signin-link";
 import { FIRM } from "@/lib/constants";
@@ -48,14 +51,53 @@ async function isAdminUser(userId: string): Promise<boolean> {
   return Boolean(data);
 }
 
-/** True when this sign-in attempt is within both hourly windows. */
-async function signInAllowed(email: string): Promise<boolean> {
-  let ip = "unknown";
+/** The caller's IP for a rate limit key, "unknown" when it cannot be read. */
+async function clientIp(): Promise<string> {
   try {
-    ip = clientIpFromHeaders(await headers()) ?? "unknown";
+    return clientIpFromHeaders(await headers()) ?? "unknown";
   } catch {
     // No request scope (a test, a script): the address window still applies.
+    return "unknown";
   }
+}
+
+/**
+ * True when this request for an emailed link is within 5 an hour for the address and 30 an hour
+ * for the client IP. Counted before the address is looked up, so it says nothing about it.
+ */
+async function linkRequestAllowed(scope: "pw-reset" | "signin-link", email: string): Promise<boolean> {
+  const ip = await clientIp();
+  const [byEmail, byIp] = await Promise.all([
+    checkRateLimit(`${scope}:${email}`, 5),
+    checkRateLimit(`${scope}-ip:${ip}`, 30),
+  ]);
+  return byEmail.allowed && byIp.allowed;
+}
+
+// A Worker keeps running for about 30 s after the response. A send that has not ended by now is
+// given up and logged here, where it would otherwise be stopped without a word.
+const LINK_MAIL_DEADLINE_MS = 20_000;
+
+/** Sends a link mail after the response: up to three tries, and a log line (no address) when none left. */
+async function sendLinkMail(
+  scope: "pw-reset" | "signin-link",
+  mail: { to: string; subject: string; html: string },
+): Promise<{ ok: boolean }> {
+  const sent = await withDeadline(
+    sendWithRetry(() => sendEmail(mail)),
+    LINK_MAIL_DEADLINE_MS,
+  );
+  if (!sent?.ok) {
+    console.error(
+      `[${scope}] link mail not sent: ${sent ? `${sent.tries} tries failed` : "no answer in time"}`,
+    );
+  }
+  return { ok: Boolean(sent?.ok) };
+}
+
+/** True when this sign-in attempt is within both hourly windows. */
+async function signInAllowed(email: string): Promise<boolean> {
+  const ip = await clientIp();
   const [byEmail, byIp] = await Promise.all([
     checkRateLimit(`login:${email}`, 10),
     checkRateLimit(`login-ip:${ip}`, 30),
@@ -124,7 +166,10 @@ export async function loginWithPassword(input: {
  *
  * Always reports success so the form cannot be used to discover which
  * addresses are admins; the email is only sent when the address belongs to
- * an admin_profiles user. Limited to 5 requests per address per hour.
+ * an admin_profiles user. Limited to 5 requests per address and 30 per
+ * client IP an hour. As with the sign-in link below, the address is looked
+ * up only after the answer has gone, so neither the time it takes nor a
+ * failure tells an admin's address from any other.
  */
 export async function requestPasswordReset(input: {
   email: string;
@@ -132,32 +177,37 @@ export async function requestPasswordReset(input: {
   const email = Email.safeParse(input.email);
   if (!email.success) return { ok: true };
 
-  const limit = await checkRateLimit(`pw-reset:${email.data}`, 5);
-  if (!limit.allowed) return { ok: true };
+  if (!(await linkRequestAllowed("pw-reset", email.data))) return { ok: true };
 
+  runAfterResponse("pw-reset", () => mailPasswordReset(email.data));
+  return { ok: true };
+}
+
+/** Makes the reset link for an admin address and mails it. Any other address ends here, silently. */
+async function mailPasswordReset(email: string): Promise<void> {
   let url: string;
   if (authProvider() === "better-auth") {
-    const betterUrl = await createBetterRecoveryLink(email.data);
-    if (!betterUrl) return { ok: true };
+    const betterUrl = await createBetterRecoveryLink(email);
+    if (!betterUrl) return;
     url = betterUrl;
   } else {
     const admin = getServiceSupabase();
     const { data: link, error } = await admin.auth.admin.generateLink({
       type: "recovery",
-      email: email.data,
+      email,
     });
     if (error || !link?.user || !link.properties?.hashed_token) {
-      return { ok: true };
+      return;
     }
-    if (!(await isAdminUser(link.user.id))) return { ok: true };
+    if (!(await isAdminUser(link.user.id))) return;
 
     url = `${siteUrl()}/auth/callback?token_hash=${encodeURIComponent(
       link.properties.hashed_token,
     )}&type=recovery&next=${encodeURIComponent("/reset-password")}`;
   }
 
-  await sendEmail({
-    to: email.data,
+  await sendLinkMail("pw-reset", {
+    to: email,
     subject: `Reset your ${FIRM.legalName} admin password`,
     html: `
       <div style="font-family: ui-sans-serif, system-ui, sans-serif; max-width: 520px; margin: 0 auto; color: #1a1a1a;">
@@ -181,8 +231,6 @@ export async function requestPasswordReset(input: {
       </div>
     `,
   });
-
-  return { ok: true };
 }
 
 /**
@@ -192,31 +240,22 @@ export async function requestPasswordReset(input: {
  * admin_profiles row who may open a session, to the address itself or, for the worker account, to
  * WORKER_MAIL_FORWARD_TO (no forward set: no mail). Limited to 5 requests per address and 30 per
  * client IP an hour. The request is written to the audit log (never the link).
+ *
+ * The address is looked up only after the answer has gone: waiting for the lookup, the link and
+ * the mail made the answer slower for an admin, so the time gave away what the words did not.
  */
 export async function requestSignInLink(input: { email: string }): Promise<{ ok: true }> {
   const email = Email.safeParse(input.email);
   if (!email.success) return { ok: true };
   if (authProvider() !== "better-auth") return { ok: true };
 
-  let ip = "unknown";
-  try {
-    ip = clientIpFromHeaders(await headers()) ?? "unknown";
-  } catch {
-    // No request scope (a test, a script): the address window still applies.
-  }
-  const [byEmail, byIp] = await Promise.all([
-    checkRateLimit(`signin-link:${email.data}`, 5),
-    checkRateLimit(`signin-link-ip:${ip}`, 30),
-  ]);
-  if (!byEmail.allowed || !byIp.allowed) return { ok: true };
+  if (!(await linkRequestAllowed("signin-link", email.data))) return { ok: true };
 
-  try {
-    const res = await requestBetterSignInLink(email.data, sendEmail);
+  // After the answer: a failure is logged by runAfterResponse (no address in it).
+  runAfterResponse("signin-link", async () => {
+    const res = await requestBetterSignInLink(email.data, (mail) => sendLinkMail("signin-link", mail));
     const entry = signInRequestAudit(email.data, res);
     if (entry) logAudit(entry);
-  } catch (err) {
-    // The answer stays the same; the failure is for the logs (no address in it).
-    console.warn("[signin-link]", err instanceof Error ? err.message : "failed");
-  }
+  });
   return { ok: true };
 }

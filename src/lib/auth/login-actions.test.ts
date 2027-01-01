@@ -11,13 +11,22 @@ const mocks = vi.hoisted(() => ({
   link: vi.fn(),
   audit: vi.fn(),
   send: vi.fn(),
+  recovery: vi.fn(),
+  generateLink: vi.fn(),
+  after: [] as { label: string; task: () => Promise<unknown> }[],
+}));
+// The tasks wait here until a test runs them, as the real helper keeps them until the answer is out.
+vi.mock("@/lib/after-response", () => ({
+  runAfterResponse: (label: string, task: () => Promise<unknown>) => {
+    mocks.after.push({ label, task });
+  },
 }));
 vi.mock("next/headers", () => ({ headers: mocks.headers }));
 vi.mock("@/lib/rate-limit", () => ({ checkRateLimit: mocks.rate }));
 vi.mock("@/lib/auth/provider", () => ({ authProvider: mocks.provider }));
 vi.mock("@/lib/auth/session", () => ({
   signInWithBetterAuth: mocks.better,
-  createBetterRecoveryLink: vi.fn(),
+  createBetterRecoveryLink: mocks.recovery,
   requestBetterSignInLink: mocks.link,
 }));
 vi.mock("@/lib/audit", () => ({ logAudit: mocks.audit }));
@@ -30,12 +39,22 @@ vi.mock("@/lib/supabase/server", () => ({
 }));
 vi.mock("@/lib/supabase/admin", () => ({
   getServiceSupabase: () => ({
+    auth: { admin: { generateLink: mocks.generateLink } },
     from: () => ({
       select: () => ({ eq: () => ({ maybeSingle: mocks.profile }) }),
     }),
   }),
 }));
-import { loginWithPassword, requestSignInLink } from "./login-actions";
+import { loginWithPassword, requestPasswordReset, requestSignInLink } from "./login-actions";
+
+/** Runs what was left for after the answer, and gives back what escaped it. */
+async function runAfter(): Promise<unknown[]> {
+  const escaped: unknown[] = [];
+  for (const { task } of mocks.after.splice(0)) {
+    await task().catch((err: unknown) => escaped.push(err));
+  }
+  return escaped;
+}
 
 const INPUT = { email: " Admin@Example.com ", password: "correct horse" };
 
@@ -47,7 +66,10 @@ function supabaseMode() {
   mocks.profile.mockResolvedValue({ data: { user_id: "u1" } });
 }
 
-afterEach(() => vi.clearAllMocks());
+afterEach(() => {
+  vi.clearAllMocks();
+  mocks.after.length = 0;
+});
 
 // Audit MMG-M3: the Supabase sign-in had no limit of its own.
 describe("loginWithPassword on the Supabase path", () => {
@@ -128,7 +150,8 @@ describe("requestSignInLink", () => {
     expect(await requestSignInLink({ email: " Admin@Example.com " })).toEqual({ ok: true });
     expect(mocks.rate).toHaveBeenCalledWith("signin-link:admin@example.com", 5);
     expect(mocks.rate).toHaveBeenCalledWith("signin-link-ip:198.51.100.7", 30);
-    expect(mocks.link).toHaveBeenCalledWith("admin@example.com", mocks.send);
+    await runAfter();
+    expect(mocks.link).toHaveBeenCalledWith("admin@example.com", expect.any(Function));
     expect(mocks.audit).toHaveBeenCalledWith(
       expect.objectContaining({ actor_id: "u1", action: "signin_link_requested", diff: { method: "link", sent: true, forwarded: false } }),
     );
@@ -138,6 +161,7 @@ describe("requestSignInLink", () => {
     betterMode();
     mocks.link.mockResolvedValue({ userId: null, sentTo: null });
     expect(await requestSignInLink({ email: "nobody@example.com" })).toEqual({ ok: true });
+    await runAfter();
     expect(mocks.audit).not.toHaveBeenCalled();
   });
 
@@ -145,25 +169,129 @@ describe("requestSignInLink", () => {
     betterMode();
     mocks.rate.mockImplementation(async (key: string) => ({ allowed: !key.startsWith("signin-link-ip:") }));
     expect(await requestSignInLink({ email: "admin@example.com" })).toEqual({ ok: true });
-    expect(mocks.link).not.toHaveBeenCalled();
+    expect(mocks.after).toHaveLength(0);
     mocks.rate.mockResolvedValue({ allowed: true });
     expect(await requestSignInLink({ email: "not-an-email" })).toEqual({ ok: true });
-    expect(mocks.link).not.toHaveBeenCalled();
+    expect(mocks.after).toHaveLength(0);
   });
 
   it("does nothing on the Supabase path", async () => {
     supabaseMode();
     expect(await requestSignInLink({ email: "admin@example.com" })).toEqual({ ok: true });
     expect(mocks.rate).not.toHaveBeenCalled();
-    expect(mocks.link).not.toHaveBeenCalled();
+    expect(mocks.after).toHaveLength(0);
   });
 
-  it("answers the same when making the link fails", async () => {
+  it("answers the same when making the link fails: the failure comes after the answer", async () => {
     betterMode();
     mocks.link.mockRejectedValue(new Error("db down"));
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     expect(await requestSignInLink({ email: "admin@example.com" })).toEqual({ ok: true });
-    expect(warn).toHaveBeenCalledWith("[signin-link]", "db down");
-    warn.mockRestore();
+    expect(await runAfter()).toEqual([new Error("db down")]); // logged by runAfterResponse
+    expect(mocks.audit).not.toHaveBeenCalled();
+  });
+});
+
+describe("a request for an emailed link gives nothing away", () => {
+  const forms = [
+    { name: "sign-in link", ask: requestSignInLink, scope: "signin-link" },
+    { name: "password reset", ask: requestPasswordReset, scope: "pw-reset" },
+  ] as const;
+
+  function setup() {
+    mocks.provider.mockReturnValue("better-auth");
+    mocks.headers.mockResolvedValue(new Headers({ "cf-connecting-ip": "198.51.100.7" }));
+    mocks.rate.mockResolvedValue({ allowed: true });
+    mocks.send.mockResolvedValue({ ok: true, id: "m1" });
+    // Only admin@ is an admin. The link form mails through the sender it is given.
+    mocks.link.mockImplementation(
+      async (email: string, mail: (m: object) => Promise<{ ok: boolean }>) => {
+        if (email !== "admin@example.com") return { userId: null, sentTo: null };
+        const sent = await mail({ to: email, subject: "Sign in", html: "link" });
+        return { userId: "u1", sentTo: sent.ok ? email : null };
+      },
+    );
+    mocks.recovery.mockImplementation(async (email: string) =>
+      email === "admin@example.com" ? "https://example.test/auth/callback?token=t" : null,
+    );
+  }
+
+  it.each(forms)("$name: the answer is out before the address is looked up, admin or not", async ({ ask, scope }) => {
+    setup();
+    for (const email of ["admin@example.com", "nobody@example.com"]) {
+      mocks.rate.mockClear();
+      expect(await ask({ email })).toEqual({ ok: true });
+      // The same work for both before the answer: two counters, and nothing that knows the admins.
+      expect(mocks.rate.mock.calls).toEqual([
+        [`${scope}:${email}`, 5],
+        [`${scope}-ip:198.51.100.7`, 30],
+      ]);
+      expect(mocks.link).not.toHaveBeenCalled();
+      expect(mocks.recovery).not.toHaveBeenCalled();
+      expect(mocks.send).not.toHaveBeenCalled();
+    }
+    expect(mocks.after.map((t) => t.label)).toEqual([scope, scope]);
+    expect(await runAfter()).toEqual([]);
+    expect(mocks.send).toHaveBeenCalledTimes(1);
+    expect(mocks.send.mock.calls[0][0]).toMatchObject({ to: "admin@example.com" });
+  });
+
+  it.each(forms)("$name: answers even when the database and the mail service never do", async ({ ask }) => {
+    setup();
+    const never = () => new Promise<never>(() => {});
+    mocks.link.mockImplementation(never);
+    mocks.recovery.mockImplementation(never);
+    mocks.send.mockImplementation(never);
+    expect(await ask({ email: "admin@example.com" })).toEqual({ ok: true });
+  });
+
+  it.each(forms)("$name: stops at 30 an hour for one visitor, with the same answer", async ({ ask, scope }) => {
+    setup();
+    mocks.rate.mockImplementation(async (key: string) => ({ allowed: !key.startsWith(`${scope}-ip:`) }));
+    expect(await ask({ email: "admin@example.com" })).toEqual({ ok: true });
+    expect(mocks.after).toHaveLength(0);
+  });
+
+  it.each(forms)("$name: tries a failed send again, then logs it without the address", async ({ ask, scope }) => {
+    setup();
+    vi.useFakeTimers();
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      mocks.send.mockResolvedValue({ ok: false, error: "refused for admin@example.com" });
+      await ask({ email: "admin@example.com" });
+      const done = runAfter();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(await done).toEqual([]);
+      expect(mocks.send).toHaveBeenCalledTimes(3);
+      expect(error.mock.calls).toEqual([[`[${scope}] link mail not sent: 3 tries failed`]]);
+
+      // A mail service that never answers is given up before the Worker is stopped, and logged.
+      error.mockClear();
+      mocks.send.mockImplementation(() => new Promise(() => {}));
+      await ask({ email: "admin@example.com" });
+      const hung = runAfter();
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(await hung).toEqual([]);
+      expect(error.mock.calls).toEqual([[`[${scope}] link mail not sent: no answer in time`]]);
+    } finally {
+      error.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("password reset on the Supabase path: the same order, and a mail only for an admin", async () => {
+    supabaseMode();
+    mocks.send.mockResolvedValue({ ok: true });
+    mocks.generateLink.mockResolvedValue({
+      data: { user: { id: "u1" }, properties: { hashed_token: "h" } },
+      error: null,
+    });
+    expect(await requestPasswordReset({ email: "admin@example.com" })).toEqual({ ok: true });
+    expect(mocks.generateLink).not.toHaveBeenCalled();
+    await runAfter();
+    expect(mocks.send).toHaveBeenCalledTimes(1);
+    mocks.profile.mockResolvedValue({ data: null });
+    await requestPasswordReset({ email: "nobody@example.com" });
+    await runAfter();
+    expect(mocks.send).toHaveBeenCalledTimes(1);
   });
 });
