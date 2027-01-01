@@ -37,6 +37,8 @@ export const dynamic = "force-dynamic";
 // The NOT STORED email has its own, longer limit.
 const STORE_DEADLINE_MS = 5000;
 const NOT_STORED_EMAIL_DEADLINE_MS = 8000;
+// How long the phone alert waits for sorting. The model step has 12 s of its own (sorting.ts).
+const SORT_WAIT_MS = 15_000;
 
 type LeadFields = {
   full_name: string;
@@ -452,13 +454,34 @@ export async function POST(request: NextRequest) {
     // phone, email or text goes in it. Spam sends none: the board is for enquiries to answer.
     if (leadId && !isSpam) {
       const pointerLeadId = leadId;
+      // Sorting, the approver alert and the instant note (below), started once by whichever
+      // after-response task comes first. The phone alert reads its answer.
+      let started: ReturnType<typeof onNewLead> | null = null;
+      const sortedOnce = () =>
+        (started ??= onNewLead(pointerLeadId, {
+          fullName: parsed.data.full_name,
+          email: parsed.data.email,
+          description: parsed.data.description,
+          practiceArea: parsed.data.practice_area,
+          incidentDate: parsed.data.incident_date,
+          hasAttorney: parsed.data.has_attorney,
+          locale,
+        }));
+      // Automatic lead replies (docs/lead-replies.md): sorting, the approver alert and the fixed
+      // instant note, each behind its own switch and all off by default. Only for a new enquiry
+      // stored by this request: a duplicate returned above, and an enquiry replayed later from
+      // the hold never passes here, so neither can get a second or a late note.
+      runAfterResponse("leads-auto-replies", sortedOnce);
       runAfterResponse("leads-last-stored", () => recordLastStored());
       // OPS-379: the reply draft comes after the pointer, and only when the pointer reached the
       // board (updateLead on a siteRef with no board row fails). The draft is built from the values
       // held here, never from a second database read, and never holds an email address or phone.
       // OPS-495: then ONE phone alert to the desk, after the draft try, so it can say a reply waits
       // for approval. It goes whatever the pointer or draft did (finally), and carries the case type,
-      // the city and the call-back clock only, never a name, number or message.
+      // the city and the call-back clock only, never a name, number or message. An enquiry that
+      // sorting filed as spam gets none. When sorting gives no answer in time the alert goes: a
+      // needless alert is better than a person nobody calls. A wrongly filed one still shows on the
+      // dashboard under Needs attention, and the firm's email below goes for it as before.
       const receivedAt = new Date();
       runAfterResponse("leads-pointer", async () => {
         let drafted = false;
@@ -481,15 +504,18 @@ export async function POST(request: NextRequest) {
           });
           drafted = draft.ok;
         } finally {
-          await notifyDesk(
-            leadNote({
-              id: pointerLeadId,
-              practiceArea: parsed.data.practice_area,
-              city: parsed.data.city_slug,
-              drafted,
-              receivedAt,
-            }),
-          );
+          const sorted = await withDeadline(sortedOnce(), SORT_WAIT_MS);
+          if (sorted?.sort?.class !== "spam") {
+            await notifyDesk(
+              leadNote({
+                id: pointerLeadId,
+                practiceArea: parsed.data.practice_area,
+                city: parsed.data.city_slug,
+                drafted,
+                receivedAt,
+              }),
+            );
+          }
         }
       });
       // OPS-497: one staff note (likely matter, dates they wrote). It does not wait on the board
@@ -500,25 +526,6 @@ export async function POST(request: NextRequest) {
           practiceArea: parsed.data.practice_area,
           incidentDate: parsed.data.incident_date,
           description: parsed.data.description,
-        });
-      });
-    }
-
-    // Automatic lead replies (docs/lead-replies.md): sorting, the approver alert and the fixed
-    // instant note, each behind its own switch and all off by default. Only for a new enquiry
-    // stored by this request: a duplicate returned above, and an enquiry replayed later from
-    // the hold never passes here, so neither can get a second or a late note.
-    if (leadId && !isSpam) {
-      const sortedLeadId = leadId;
-      runAfterResponse("leads-auto-replies", async () => {
-        await onNewLead(sortedLeadId, {
-          fullName: parsed.data.full_name,
-          email: parsed.data.email,
-          description: parsed.data.description,
-          practiceArea: parsed.data.practice_area,
-          incidentDate: parsed.data.incident_date,
-          hasAttorney: parsed.data.has_attorney,
-          locale,
         });
       });
     }

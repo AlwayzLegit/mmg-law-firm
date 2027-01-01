@@ -30,6 +30,11 @@ describe("the system text holds each rule (OPS-379)", () => {
     expect(system).toContain("ask for a good time to talk");
     expect(system).toContain(FIRM.phone);
   });
+  it("names the matter and the city only when the facts have them", () => {
+    expect(system).toContain("only when the facts have a Matter line");
+    expect(system).toContain("the city only when they have a City line");
+    expect(system).not.toContain("city they named");
+  });
   it("forbids legal advice, a view on the case or its value, and a deadline", () => {
     expect(system).toContain("Never give legal advice");
     expect(system).toContain("whether they have a case, what a case is worth");
@@ -150,5 +155,20 @@ describe("the fixed check refuses a draft that breaks a rule", () => {
     ],
   ])("refuses %s", (_label, text, reason) => {
     expect(draftViolation(text)).toBe(reason);
+  });
+  it("refuses a draft that says they named a city when they did not", () => {
+    // The sentence the staging draft of Dec 31, 2026 held, for an enquiry with no city.
+    const seen =
+      "We have received your enquiry about a car accident matter and noted the city you named.";
+    const none = buildDraftFacts({
+      fullName: "Test",
+      practiceArea: "car-accidents",
+      description: "Rear-ended. City: none",
+    });
+    expect(draftViolation(seen, none)).toBe("city not given");
+    expect(draftViolation("Thank you for the city you've mentioned.", none)).toBe("city not given");
+    const named = buildDraftFacts({ fullName: "Test", city: "glendale" });
+    expect(draftViolation(seen, named)).toBeNull();
+    expect(draftViolation(ok, none)).toBeNull();
   });
 });

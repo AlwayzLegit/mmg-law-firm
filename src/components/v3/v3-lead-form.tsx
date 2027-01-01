@@ -4,6 +4,7 @@ import * as React from "react";
 import type { CSSProperties } from "react";
 import { useForm } from "react-hook-form";
 
+import { showConfirmation } from "@/components/marketing/show-confirmation";
 import { Turnstile } from "@/components/marketing/turnstile";
 import {
   ConsentCheckbox,
@@ -181,7 +182,7 @@ export function V3LeadForm({
 
   if (sent) {
     return (
-      <div id={id} role="status" aria-live="polite">
+      <div id={id} ref={showConfirmation} tabIndex={-1} role="status" aria-live="polite" style={{ outline: "none" }}>
         <p style={{ fontSize: 26, lineHeight: 1.25, color: "#131a20" }}>{fmt(copy.successTitle, { name: sent })}</p>
         <p style={{ marginTop: 12, fontSize: 16.5, lineHeight: 1.6, color: "#3a434a" }}>
           {copy.successBody}{" "}

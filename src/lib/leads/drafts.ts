@@ -229,7 +229,7 @@ export async function draftWith(
     if ("reason" in answer) return fail(answer.reason);
 
     const text = answer.text.slice(0, MAX_DRAFT_CHARS);
-    const broken = draftViolation(text);
+    const broken = draftViolation(text, subject.facts);
     if (broken) return fail(`rule: ${broken}`);
 
     await storeDraftWith(bucket, subject.leadId, text, now);

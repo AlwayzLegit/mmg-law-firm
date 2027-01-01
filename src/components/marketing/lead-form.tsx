@@ -49,6 +49,7 @@ import { recordStoredLead } from "@/lib/analytics/stored-lead";
 import { useHydrated } from "@/lib/use-hydrated";
 import { cn } from "@/lib/utils";
 
+import { showConfirmation } from "@/components/marketing/show-confirmation";
 import { Turnstile } from "./turnstile";
 
 type LeadFormProps = {
@@ -219,8 +220,11 @@ export function LeadForm({
   if (submitted) {
     return (
       <div
+        ref={showConfirmation}
+        tabIndex={-1}
+        role="status"
         className={cn(
-          "border-success/30 bg-card ring-success/10 relative overflow-hidden rounded-3xl border p-7 shadow-[0_40px_80px_-40px_rgba(18,23,27,0.25)] ring-1 md:p-9",
+          "border-success/30 bg-card outline-none ring-success/10 relative overflow-hidden rounded-3xl border p-7 shadow-[0_40px_80px_-40px_rgba(18,23,27,0.25)] ring-1 md:p-9",
           className,
         )}
       >
