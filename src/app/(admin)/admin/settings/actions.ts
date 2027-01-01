@@ -6,6 +6,8 @@ import { z } from "zod";
 import { requireAdmin } from "@/lib/auth/require-admin";
 import { authProvider } from "@/lib/auth/provider";
 import { inviteLifetimeText } from "@/lib/auth/invite-ttl";
+import { requestPasswordReset } from "@/lib/auth/login-actions";
+import { readNewPassword } from "@/lib/auth/new-password";
 import {
   createBetterInviteLink,
   getAuthUserEmail,
@@ -482,14 +484,11 @@ export async function removeAdmin(formData: FormData): Promise<ActionResult> {
   return { ok: true };
 }
 
-const PasswordInput = z
-  .string()
-  .min(10, "Use at least 10 characters")
-  .max(72, "Passwords can be at most 72 characters");
-
 /**
  * Set or change the signed-in admin's password. Used by /onboarding (first
- * sign-in and password reset) and the Security card in settings.
+ * sign-in) and the Security card in settings. On Better Auth a change needs
+ * the current password too, and a reset has its own action
+ * (reset-password/actions.ts).
  */
 export async function setPassword(formData: FormData): Promise<ActionResult> {
   // allowUnonboarded: this is the action the /onboarding page calls, so the
@@ -497,16 +496,14 @@ export async function setPassword(formData: FormData): Promise<ActionResult> {
   // bounce them back to onboarding before they can complete it.
   const { user } = await requireAdmin({ allowUnonboarded: true });
 
-  const parsed = PasswordInput.safeParse(formData.get("password"));
-  if (!parsed.success) {
-    return { ok: false, error: parsed.error.issues[0]?.message ?? "Invalid" };
-  }
-  const confirm = formData.get("confirm");
-  if (confirm !== parsed.data) {
-    return { ok: false, error: "Passwords don't match." };
-  }
+  const chosen = readNewPassword(formData);
+  if (!chosen.ok) return chosen;
 
-  const saved = await setOwnPassword(parsed.data);
+  const current = formData.get("current");
+  const saved = await setOwnPassword(
+    chosen.password,
+    typeof current === "string" && current ? current : undefined,
+  );
   if (!saved.ok) {
     return { ok: false, error: saved.error };
   }
@@ -531,6 +528,18 @@ export async function setPassword(formData: FormData): Promise<ActionResult> {
     action: "set_password",
   });
 
+  return { ok: true };
+}
+
+/**
+ * Email the signed-in admin a link to choose a password. For an admin who signs in by emailed link:
+ * there is no current password to ask for, so the mailbox is the proof. Same link, limits and audit
+ * row as "Forgot password?".
+ */
+export async function emailOwnPasswordLink(): Promise<ActionResult> {
+  const { user } = await requireAdmin();
+  if (!user.email) return { ok: false, error: "Your account has no email address." };
+  await requestPasswordReset({ email: user.email });
   return { ok: true };
 }
 

@@ -6,7 +6,7 @@ import { z } from "zod";
 
 import { clientIpFromHeaders } from "@/lib/client-ip";
 import type { D1Like } from "@/lib/db/d1Client";
-import { LINK_TYPES, consumeLink } from "@/lib/auth/links";
+import { RESET_TICKET, consumeLink, issueLink, retireLinks } from "@/lib/auth/links";
 import { BETTER_AUTH_COOKIE_PREFIX } from "@/lib/auth/session-cookies";
 
 /**
@@ -64,17 +64,55 @@ export async function mayHaveSession(db: D1Like, userId: string, now = new Date(
   return true;
 }
 
+const NewPassword = z.string().min(10).max(72);
+
+/** The parts of Better Auth's context that save a password. */
+type PasswordContext = {
+  password: { hash(password: string): Promise<string> };
+  internalAdapter: {
+    findCredentialAccount(userId: string): Promise<unknown>;
+    updatePassword(userId: string, hash: string): Promise<unknown>;
+    linkAccount(account: { userId: string; providerId: string; accountId: string; password: string }): Promise<unknown>;
+    deleteUserSessions(userId: string): Promise<unknown>;
+  };
+};
+
+/**
+ * Store a user's password (a user with no credential account gets one), then end every session and
+ * every unused link of that user (OWASP session management).
+ */
+async function storePassword(context: PasswordContext, db: D1Like, userId: string, password: string): Promise<void> {
+  const hash = await context.password.hash(password);
+  if (await context.internalAdapter.findCredentialAccount(userId)) {
+    await context.internalAdapter.updatePassword(userId, hash);
+  } else {
+    await context.internalAdapter.linkAccount({ userId, providerId: "credential", accountId: userId, password: hash });
+  }
+  await context.internalAdapter.deleteUserSessions(userId);
+  await retireLinks(db, userId);
+}
+
+/** Has this admin finished setting up (chosen a password, or been marked as signing in by emailed link)? */
+async function isSetUp(db: D1Like, userId: string): Promise<boolean> {
+  const { results } = await db
+    .prepare("SELECT password_set FROM admin_profiles WHERE user_id = ?")
+    .bind(userId)
+    .all<{ password_set: number }>();
+  return Number(results[0]?.password_set ?? 1) !== 0;
+}
+
 function mmgPlugin(deps: BetterAuthDeps) {
   return {
     id: "mmg-admin",
     endpoints: {
       /**
-       * Redeem an invite, magic or recovery link: the token is read once, a
+       * Redeem an invite, magic or sign-in link: the token is read once, a
        * session is created for its user and the session cookie is set. Server
-       * only: it has no URL, /auth/callback calls it through auth.api.
+       * only: it has no URL, /auth/callback calls it through auth.api. A reset
+       * link opens no session, so this refuses it (openReset below).
        */
       verifyLink: createAuthEndpoint.serverOnly(
-        { method: "POST", body: z.object({ token: z.string().min(20).max(200), type: z.enum(LINK_TYPES) }) },
+        { method: "POST", body: z.object({ token: z.string().min(20).max(200), type: z.enum(["invite", "magiclink", "signin"]) }) },
         async (ctx) => {
           const userId = await consumeLink(deps.db, { token: ctx.body.token, type: ctx.body.type });
           if (!userId) throw new APIError("UNAUTHORIZED", { message: "This link has expired or was already used." });
@@ -88,30 +126,72 @@ function mmgPlugin(deps: BetterAuthDeps) {
       ),
 
       /**
-       * Set the signed-in user's password (first password after an invite, a
-       * reset, or a change). Creates the credential account for an invited
-       * user who has none. Ends every session and gives this browser a new one,
-       * so the old session id stops working (OWASP session management).
+       * Exchange a reset link for a reset ticket. No session is opened: until a
+       * new password is saved, the link gives access to nothing else.
+       */
+      openReset: createAuthEndpoint.serverOnly(
+        { method: "POST", body: z.object({ token: z.string().min(20).max(200) }) },
+        async (ctx) => {
+          const userId = await consumeLink(deps.db, { token: ctx.body.token, type: "recovery" });
+          if (!userId || !(await mayHaveSession(deps.db, userId))) {
+            throw new APIError("UNAUTHORIZED", { message: "This link has expired or was already used." });
+          }
+          const { token } = await issueLink(deps.db, { userId, type: RESET_TICKET });
+          return ctx.json({ userId, ticket: token });
+        },
+      ),
+
+      /** Save a new password with a reset ticket. Ends every session; the admin signs in afterwards. */
+      savePasswordFromReset: createAuthEndpoint.serverOnly(
+        { method: "POST", body: z.object({ ticket: z.string().min(20).max(200), password: NewPassword }) },
+        async (ctx) => {
+          const userId = await consumeLink(deps.db, { token: ctx.body.ticket, type: RESET_TICKET });
+          if (!userId || !(await mayHaveSession(deps.db, userId))) {
+            throw new APIError("UNAUTHORIZED", { message: "This reset has expired. Ask for a new link." });
+          }
+          await storePassword(ctx.context, deps.db, userId, ctx.body.password);
+          return ctx.json({ userId });
+        },
+      ),
+
+      /**
+       * Set the signed-in user's password: the first one after an invite, or a
+       * change in Settings. A change needs the current password, so a browser
+       * left open is not enough to take the account over (OWASP Authentication
+       * cheat sheet). An admin who signs in by emailed link has no password to
+       * give, so theirs goes through a reset link to their own mailbox instead.
+       * Ends every session and gives this browser a new one.
        */
       setOwnPassword: createAuthEndpoint.serverOnly(
-        { method: "POST", body: z.object({ password: z.string().min(10).max(72) }), requireHeaders: true },
+        {
+          method: "POST",
+          body: z.object({ password: NewPassword, currentPassword: z.string().max(200).optional() }),
+          requireHeaders: true,
+        },
         async (ctx) => {
           const current = await getSessionFromCtx(ctx, { disableCookieCache: true });
           if (!current) throw new APIError("UNAUTHORIZED", { message: "Not signed in." });
           const { user } = current;
-          const hash = await ctx.context.password.hash(ctx.body.password);
-          const account = await ctx.context.internalAdapter.findCredentialAccount(user.id);
-          if (account) {
-            await ctx.context.internalAdapter.updatePassword(user.id, hash);
-          } else {
-            await ctx.context.internalAdapter.linkAccount({
-              userId: user.id,
-              providerId: "credential",
-              accountId: user.id,
-              password: hash,
+          if (await isSetUp(deps.db, user.id)) {
+            const account = await ctx.context.internalAdapter.findCredentialAccount(user.id);
+            if (!account?.password) {
+              throw new APIError("FORBIDDEN", {
+                message: "You have no password yet. Use “Email me a link” to choose one.",
+              });
+            }
+            if (!ctx.body.currentPassword) {
+              throw new APIError("BAD_REQUEST", { message: "Enter your current password." });
+            }
+            if (!(await deps.allow(`pw-current:${user.id}`, 10))) {
+              throw new APIError("TOO_MANY_REQUESTS", { message: "Too many tries. Try again in an hour." });
+            }
+            const right = await ctx.context.password.verify({
+              hash: account.password,
+              password: ctx.body.currentPassword,
             });
+            if (!right) throw new APIError("BAD_REQUEST", { message: "Your current password isn't right." });
           }
-          await ctx.context.internalAdapter.deleteUserSessions(user.id);
+          await storePassword(ctx.context, deps.db, user.id, ctx.body.password);
           const session = await ctx.context.internalAdapter.createSession(user.id);
           if (!session) throw new APIError("UNAUTHORIZED", { message: "This account isn't authorized for the admin." });
           await setSessionCookie(ctx, { session, user });

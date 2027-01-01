@@ -160,14 +160,15 @@ export async function loginWithPassword(input: {
 }
 
 /**
- * Email a password-reset link. The link signs the admin in and lands on
- * /reset-password to choose a new password. It also works for an invited
- * admin who never finished setting one up.
+ * Email a password-reset link. The link lands on /reset-password to choose a
+ * new password; on Better Auth it opens nothing else until one is saved. It
+ * also works for an invited admin who never finished setting one up.
  *
  * Always reports success so the form cannot be used to discover which
  * addresses are admins; the email is only sent when the address belongs to
  * an admin_profiles user. Limited to 5 requests per address and 30 per
- * client IP an hour. As with the sign-in link below, the address is looked
+ * client IP an hour. The request is written to the audit log (never the
+ * link). As with the sign-in link below, the address is looked
  * up only after the answer has gone, so neither the time it takes nor a
  * failure tells an admin's address from any other.
  */
@@ -185,11 +186,18 @@ export async function requestPasswordReset(input: {
 
 /** Makes the reset link for an admin address and mails it. Any other address ends here, silently. */
 async function mailPasswordReset(email: string): Promise<void> {
+  const audit = (userId: string, sentTo: string | null) => {
+    const entry = signInRequestAudit(email, { userId, sentTo }, "reset_link_requested");
+    if (entry) logAudit(entry);
+  };
   let url: string;
+  let to = email;
+  let userId: string;
   if (authProvider() === "better-auth") {
-    const betterUrl = await createBetterRecoveryLink(email);
-    if (!betterUrl) return;
-    url = betterUrl;
+    const link = await createBetterRecoveryLink(email);
+    if (!link) return;
+    if (!link.to) return audit(link.userId, null);
+    ({ url, to, userId } = link);
   } else {
     const admin = getServiceSupabase();
     const { data: link, error } = await admin.auth.admin.generateLink({
@@ -201,13 +209,14 @@ async function mailPasswordReset(email: string): Promise<void> {
     }
     if (!(await isAdminUser(link.user.id))) return;
 
+    userId = link.user.id;
     url = `${siteUrl()}/auth/callback?token_hash=${encodeURIComponent(
       link.properties.hashed_token,
     )}&type=recovery&next=${encodeURIComponent("/reset-password")}`;
   }
 
-  await sendLinkMail("pw-reset", {
-    to: email,
+  const sent = await sendLinkMail("pw-reset", {
+    to,
     subject: `Reset your ${FIRM.legalName} admin password`,
     html: `
       <div style="font-family: ui-sans-serif, system-ui, sans-serif; max-width: 520px; margin: 0 auto; color: #1a1a1a;">
@@ -231,6 +240,7 @@ async function mailPasswordReset(email: string): Promise<void> {
       </div>
     `,
   });
+  audit(userId, sent.ok ? to : null);
 }
 
 /**

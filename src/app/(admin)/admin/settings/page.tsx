@@ -85,7 +85,11 @@ export default async function AdminSettingsPage() {
       </div>
 
       <div className="mt-6 grid gap-6 lg:grid-cols-2">
-        <SecurityCard />
+        <SecurityCard
+          password={
+            !betterAuth ? "new-only" : linkOnly.has(user.id) ? "by-link" : "current"
+          }
+        />
         <PhoneAlertsCard publicKey={publicKey} alertsOn={alertsOn} devices={phoneDevices} />
         {profile.role === "owner" ? (
           <Card>

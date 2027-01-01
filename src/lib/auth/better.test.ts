@@ -6,7 +6,7 @@ import bcrypt from "bcryptjs";
 
 import { assertSecret, buildBetterAuth, clientIp, type BetterAuthInstance } from "@/lib/auth/better";
 import { authRowsFromSupabase } from "@/lib/auth/import-users";
-import { consumeLink, issueLink, linkIdentifier } from "@/lib/auth/links";
+import { RESET_TICKET, consumeLink, issueLink, linkIdentifier, linkIsLive } from "@/lib/auth/links";
 import { nodeD1 } from "@/test/node-d1";
 
 // Better Auth against the real D1 schema (migrations/d1/0001 and 0002) in
@@ -184,8 +184,8 @@ describe("one-time links", () => {
   });
 
   it("a revoked session is refused by a fresh read even while its cookie cache is still valid", async () => {
-    const { token } = await issueLink(db(), { userId: OWNER, type: "recovery" });
-    const ok = await auth.api.verifyLink({ body: { token, type: "recovery" }, headers: new Headers(), returnHeaders: true });
+    const { token } = await issueLink(db(), { userId: OWNER, type: "magiclink" });
+    const ok = await auth.api.verifyLink({ body: { token, type: "magiclink" }, headers: new Headers(), returnHeaders: true });
     const cookie = cookieHeader(ok.headers);
     const headers = new Headers({ cookie });
     expect(await auth.api.getSession({ headers })).not.toBeNull();
@@ -194,12 +194,12 @@ describe("one-time links", () => {
   });
 
   it("verifyLink opens a session once, and not again", async () => {
-    const { token } = await issueLink(db(), { userId: OWNER, type: "recovery" });
-    const ok = await auth.api.verifyLink({ body: { token, type: "recovery" }, headers: new Headers(), returnHeaders: true });
+    const { token } = await issueLink(db(), { userId: OWNER, type: "magiclink" });
+    const ok = await auth.api.verifyLink({ body: { token, type: "magiclink" }, headers: new Headers(), returnHeaders: true });
     expect(ok.response.userId).toBe(OWNER);
     expect(cookieHeader(ok.headers)).toContain("mmg.session_token=");
     expect(sessionCount(OWNER)).toBe(1);
-    await expect(auth.api.verifyLink({ body: { token, type: "recovery" }, headers: new Headers() })).rejects.toMatchObject({ status: "UNAUTHORIZED" });
+    await expect(auth.api.verifyLink({ body: { token, type: "magiclink" }, headers: new Headers() })).rejects.toMatchObject({ status: "UNAUTHORIZED" });
     expect(sessionCount(OWNER)).toBe(1);
   });
 
@@ -223,13 +223,13 @@ describe("one-time links", () => {
   });
 
   it("verifyLink gives no session to a user who has no admin_profiles row", async () => {
-    const { token } = await issueLink(db(), { userId: NO_PROFILE, type: "recovery" });
-    await expect(auth.api.verifyLink({ body: { token, type: "recovery" }, headers: new Headers() })).rejects.toMatchObject({ status: "UNAUTHORIZED" });
+    const { token } = await issueLink(db(), { userId: NO_PROFILE, type: "invite" });
+    await expect(auth.api.verifyLink({ body: { token, type: "invite" }, headers: new Headers() })).rejects.toMatchObject({ status: "UNAUTHORIZED" });
     expect(sessionCount(NO_PROFILE)).toBe(0);
   });
 
   it("has no URL for the server-only endpoints", async () => {
-    for (const path of ["mmg/verify-link", "verify-link", "set-own-password", "sign-out-others"]) {
+    for (const path of ["mmg/verify-link", "verify-link", "set-own-password", "sign-out-others", "open-reset", "save-password-from-reset"]) {
       const res = await auth.handler(new Request(`http://localhost/api/auth/ba/${path}`, { method: "POST", headers: { "content-type": "application/json", origin: "http://localhost" }, body: "{}" }));
       expect(res.status).toBe(404);
     }
@@ -270,7 +270,7 @@ describe("an invited user chooses a password", () => {
     const a = await signIn("owner@mmg.test");
     const b = await signIn("owner@mmg.test");
     expect(sessionCount(OWNER)).toBe(2);
-    await auth.api.setOwnPassword({ body: { password: "another long password" }, headers: new Headers({ cookie: cookieHeader(a.headers) }) });
+    await auth.api.setOwnPassword({ body: { password: "another long password", currentPassword: PASSWORD }, headers: new Headers({ cookie: cookieHeader(a.headers) }) });
     expect(sessionCount(OWNER)).toBe(1);
     expect(await auth.api.getSession({ headers: new Headers({ cookie: cookieHeader(b.headers) }), query: { disableCookieCache: true } })).toBeNull();
     await expect(signIn("owner@mmg.test", PASSWORD)).rejects.toMatchObject({ status: "UNAUTHORIZED" });
@@ -281,6 +281,105 @@ describe("an invited user chooses a password", () => {
     const { headers } = await signIn("owner@mmg.test");
     await expect(auth.api.setOwnPassword({ body: { password: "short" }, headers: new Headers({ cookie: cookieHeader(headers) }) })).rejects.toBeTruthy();
     await expect(auth.api.setOwnPassword({ body: { password: "a long enough password" }, headers: new Headers() })).rejects.toMatchObject({ status: "UNAUTHORIZED" });
+  });
+});
+
+describe("a change of password asks for the current one", () => {
+  const change = async (body: { password: string; currentPassword?: string }) => {
+    const { headers } = await signIn("owner@mmg.test");
+    return auth.api.setOwnPassword({ body, headers: new Headers({ cookie: cookieHeader(headers) }) });
+  };
+  const NEW = "another long password";
+
+  it("refuses without it and with a wrong one, and the old password keeps working", async () => {
+    await expect(change({ password: NEW })).rejects.toMatchObject({ body: { message: "Enter your current password." } });
+    await expect(change({ password: NEW, currentPassword: "not the password" })).rejects.toMatchObject({ body: { message: "Your current password isn't right." } });
+    await expect(signIn("owner@mmg.test", NEW)).rejects.toMatchObject({ status: "UNAUTHORIZED" });
+    await expect(signIn("owner@mmg.test")).resolves.toBeTruthy();
+  });
+
+  it("limits the tries, so the field cannot be used to guess", async () => {
+    const { headers } = await signIn("owner@mmg.test");
+    allowed = false;
+    await expect(
+      auth.api.setOwnPassword({ body: { password: NEW, currentPassword: PASSWORD }, headers: new Headers({ cookie: cookieHeader(headers) }) }),
+    ).rejects.toMatchObject({ status: "TOO_MANY_REQUESTS" });
+  });
+
+  it("sends an admin who signs in by emailed link, and has no password, to the mailbox instead", async () => {
+    raw.prepare("DELETE FROM auth_accounts WHERE user_id = ?").run(OWNER);
+    const { token } = await issueLink(nodeD1(raw), { userId: OWNER, type: "signin" });
+    const opened = await auth.api.verifyLink({ body: { token, type: "signin" }, headers: new Headers(), returnHeaders: true });
+    await expect(
+      auth.api.setOwnPassword({ body: { password: NEW }, headers: new Headers({ cookie: cookieHeader(opened.headers) }) }),
+    ).rejects.toMatchObject({ status: "FORBIDDEN" });
+    expect(raw.prepare("SELECT COUNT(*) AS n FROM auth_accounts WHERE user_id = ?").get(OWNER)).toEqual({ n: 0 });
+    // Not locked out: the reset link gives them one.
+    const reset = await issueLink(nodeD1(raw), { userId: OWNER, type: "recovery" });
+    const { ticket } = await auth.api.openReset({ body: { token: reset.token } });
+    await auth.api.savePasswordFromReset({ body: { ticket, password: NEW } });
+    await expect(signIn("owner@mmg.test", NEW)).resolves.toBeTruthy();
+  });
+
+  it("lets an admin who was removed and invited again set up without the old password", async () => {
+    raw.prepare("UPDATE admin_profiles SET password_set = 0 WHERE user_id = ?").run(OWNER);
+    const { token } = await issueLink(nodeD1(raw), { userId: OWNER, type: "magiclink" });
+    const opened = await auth.api.verifyLink({ body: { token, type: "magiclink" }, headers: new Headers(), returnHeaders: true });
+    await auth.api.setOwnPassword({ body: { password: NEW }, headers: new Headers({ cookie: cookieHeader(opened.headers) }) });
+    await expect(signIn("owner@mmg.test", NEW)).resolves.toBeTruthy();
+  });
+});
+
+describe("a reset link opens nothing but the new password", () => {
+  const db = () => nodeD1(raw);
+  const NEW = "a password after reset";
+  const open = async (userId = OWNER) => {
+    const { token } = await issueLink(db(), { userId, type: "recovery" });
+    return { token, res: await auth.api.openReset({ body: { token }, returnHeaders: true }) };
+  };
+
+  it("gives a ticket and no session or cookie, and works once", async () => {
+    const { token, res } = await open();
+    expect(res.response.userId).toBe(OWNER);
+    expect(res.headers.getSetCookie()).toEqual([]);
+    expect(sessionCount(OWNER)).toBe(0);
+    expect(await linkIsLive(db(), { token: res.response.ticket, type: RESET_TICKET })).toBe(true);
+    await expect(auth.api.openReset({ body: { token } })).rejects.toMatchObject({ status: "UNAUTHORIZED" });
+  });
+
+  it("neither the link nor the ticket opens a session", async () => {
+    const { token } = await issueLink(db(), { userId: OWNER, type: "recovery" });
+    await expect(auth.api.verifyLink({ body: { token, type: "recovery" as never }, headers: new Headers() })).rejects.toBeTruthy();
+    const { res } = await open();
+    for (const type of ["invite", "magiclink", "signin", RESET_TICKET] as never[]) {
+      await expect(auth.api.verifyLink({ body: { token: res.response.ticket, type }, headers: new Headers() })).rejects.toBeTruthy();
+    }
+    expect(sessionCount(OWNER)).toBe(0);
+  });
+
+  it("saves the password once, ends every session and every other unused link", async () => {
+    await signIn("owner@mmg.test");
+    const other = await issueLink(db(), { userId: OWNER, type: "signin" });
+    const { res } = await open();
+    const { ticket } = res.response;
+    await expect(auth.api.savePasswordFromReset({ body: { ticket, password: "short" } })).rejects.toBeTruthy();
+    expect(await auth.api.savePasswordFromReset({ body: { ticket, password: NEW } })).toEqual({ userId: OWNER });
+    expect(sessionCount(OWNER)).toBe(0);
+    await expect(auth.api.savePasswordFromReset({ body: { ticket, password: "one more password" } })).rejects.toMatchObject({ status: "UNAUTHORIZED" });
+    expect(await consumeLink(db(), { token: other.token, type: "signin" })).toBeNull();
+    await expect(signIn("owner@mmg.test")).rejects.toMatchObject({ status: "UNAUTHORIZED" });
+    await expect(signIn("owner@mmg.test", NEW)).resolves.toBeTruthy();
+  });
+
+  it("is refused when the ticket is over 30 minutes old, and for a banned or removed admin", async () => {
+    const old = await issueLink(db(), { userId: OWNER, type: RESET_TICKET, now: new Date(Date.now() - 31 * 60 * 1000) });
+    expect(await linkIsLive(db(), { token: old.token, type: RESET_TICKET })).toBe(false);
+    await expect(auth.api.savePasswordFromReset({ body: { ticket: old.token, password: NEW } })).rejects.toMatchObject({ status: "UNAUTHORIZED" });
+    for (const userId of [BANNED, NO_PROFILE]) await expect(open(userId)).rejects.toMatchObject({ status: "UNAUTHORIZED" });
+    // Removed while the page was open.
+    const { res } = await open();
+    raw.prepare("DELETE FROM admin_profiles WHERE user_id = ?").run(OWNER);
+    await expect(auth.api.savePasswordFromReset({ body: { ticket: res.response.ticket, password: NEW } })).rejects.toMatchObject({ status: "UNAUTHORIZED" });
   });
 });
 

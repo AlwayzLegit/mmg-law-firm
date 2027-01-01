@@ -2,8 +2,8 @@ import type { D1Like } from "@/lib/db/d1Client";
 import { consumeLink, issueLink } from "@/lib/auth/links";
 import {
   requestSignInLinkWith,
+  linkUsedAudit,
   signInRequestAudit,
-  signInUsedAudit,
   type SignInAuditEntry,
   type SignInMailer,
 } from "@/lib/auth/signin-link";
@@ -163,7 +163,7 @@ export async function runSignInLinkSelftest(deps: {
     // The audit rows the code builds fit the audit_log table, and hold neither a link nor a token.
     const entries: SignInAuditEntry[] = [
       signInRequestAudit(qa.email, first),
-      signInUsedAudit(qa.id),
+      linkUsedAudit(qa.id, "signin"),
     ].filter((e): e is SignInAuditEntry => e !== null);
     for (const e of entries) {
       await db

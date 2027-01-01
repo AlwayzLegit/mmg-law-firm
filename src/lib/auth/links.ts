@@ -16,12 +16,22 @@ import type { D1Like } from "@/lib/db/d1Client";
 export const LINK_TYPES = ["invite", "magiclink", "recovery", "signin"] as const;
 export type LinkType = (typeof LINK_TYPES)[number];
 
-export const LINK_TTL_SECONDS: Record<LinkType, number> = {
+/**
+ * The reset ticket: what a redeemed reset link is exchanged for. It is no link type (nothing mails
+ * it and /auth/callback refuses it) and it opens no session: it only lets /reset-password save one
+ * new password for its user. Held by the browser in an HttpOnly cookie, stored hashed like a link.
+ */
+export const RESET_TICKET = "reset-ticket";
+type TokenType = LinkType | typeof RESET_TICKET;
+
+export const LINK_TTL_SECONDS: Record<TokenType, number> = {
   invite: 72 * 60 * 60,
   magiclink: 72 * 60 * 60,
   recovery: 60 * 60,
   // OPS-813: "Email me a sign-in link" on /login (NIST SP 800-63B: short lived, single use).
   signin: 15 * 60,
+  // Time to choose a password once the reset link is open.
+  [RESET_TICKET]: 30 * 60,
 };
 
 /** The hours an invite link lives, for the texts that say so (Better Auth path). */
@@ -48,7 +58,7 @@ export async function sha256Hex(text: string): Promise<string> {
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-export async function linkIdentifier(type: LinkType, token: string): Promise<string> {
+export async function linkIdentifier(type: TokenType, token: string): Promise<string> {
   return `${PREFIX}:${type}:${await sha256Hex(token)}`;
 }
 
@@ -57,19 +67,20 @@ export async function linkIdentifier(type: LinkType, token: string): Promise<str
  * clear). Earlier unused tokens of the same type for the same user are
  * deleted, so "Resend invite" retires the old link. An invite and a magic link
  * are one family (a resend of a first invite becomes a magic link once the user
- * exists), so issuing either retires both; recovery and a sign-in link each
- * stand alone, so a new sign-in link retires only the older sign-in link.
+ * exists), so issuing either retires both; recovery, a sign-in link and a reset
+ * ticket each stand alone, so a new sign-in link retires only the older
+ * sign-in link.
  */
 export async function issueLink(
   db: D1Like,
-  input: { userId: string; type: LinkType; now?: Date },
+  input: { userId: string; type: TokenType; now?: Date },
 ): Promise<{ token: string; expiresAt: string }> {
   const now = input.now ?? new Date();
   const token = newLinkToken();
   const identifier = await linkIdentifier(input.type, token);
   const expiresAt = new Date(now.getTime() + LINK_TTL_SECONDS[input.type] * 1000).toISOString();
-  const family: LinkType[] =
-    input.type === "recovery" ? ["recovery"] : input.type === "signin" ? ["signin"] : ["invite", "magiclink"];
+  const family: TokenType[] =
+    input.type === "invite" || input.type === "magiclink" ? ["invite", "magiclink"] : [input.type];
   await db
     .prepare(`DELETE FROM auth_verifications WHERE value = ? AND (${family.map(() => "identifier LIKE ?").join(" OR ")})`)
     .bind(input.userId, ...family.map((t) => `${PREFIX}:${t}:%`))
@@ -88,7 +99,7 @@ export async function issueLink(
  */
 export async function consumeLink(
   db: D1Like,
-  input: { token: string; type: LinkType; now?: Date },
+  input: { token: string; type: TokenType; now?: Date },
 ): Promise<string | null> {
   const identifier = await linkIdentifier(input.type, input.token);
   const { results } = await db
@@ -100,4 +111,25 @@ export async function consumeLink(
   const now = input.now ?? new Date();
   if (!(new Date(row.expires_at).getTime() > now.getTime())) return null;
   return row.value;
+}
+
+/** Whether a token is stored and has not expired, without using it up. */
+export async function linkIsLive(
+  db: D1Like,
+  input: { token: string; type: TokenType; now?: Date },
+): Promise<boolean> {
+  const { results } = await db
+    .prepare("SELECT expires_at FROM auth_verifications WHERE identifier = ?")
+    .bind(await linkIdentifier(input.type, input.token))
+    .all<{ expires_at: string }>();
+  const now = input.now ?? new Date();
+  return Boolean(results[0]) && new Date(results[0].expires_at).getTime() > now.getTime();
+}
+
+/** Delete every unused link and ticket of a user: a saved password ends them all. */
+export async function retireLinks(db: D1Like, userId: string): Promise<void> {
+  await db
+    .prepare("DELETE FROM auth_verifications WHERE value = ? AND identifier LIKE ?")
+    .bind(userId, `${PREFIX}:%`)
+    .run();
 }
