@@ -921,6 +921,11 @@ loads:
 only, has no pull request trigger, and holds only `CLOUDFLARE_API_TOKEN` and
 `CLOUDFLARE_ACCOUNT_ID`, no Supabase key.
 
+**API keys.** A key made on the live site must not open staging. On staging every
+`api_keys` row arrives revoked, with a made-up hash and prefix in place of the real
+ones; the row itself stays because agent runs point at it. Make a staging key in the
+staging admin when one is needed. Production gets the rows as they are.
+
 **How to run it.** Actions, Staging copy (MMG Law), Run workflow, from main.
 
 1. `dry_run` true (the default). Reads the export, checks every checksum and that
