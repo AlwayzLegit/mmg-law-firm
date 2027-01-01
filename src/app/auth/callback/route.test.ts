@@ -44,8 +44,18 @@ describe("GET /auth/callback with a sign-in link", () => {
     mocks.provider.mockReturnValue("better-auth");
     mocks.verify.mockResolvedValue(null);
     const res = await call(`token=${TOKEN}&type=signin&next=%2Fadmin`);
-    expect(where(res)).toBe("/login?error=auth-failed");
+    expect(where(res)).toBe("/login?error=signin-link");
     expect(mocks.audit).not.toHaveBeenCalled();
+  });
+
+  it("keeps the reset offer for a refused invite or reset link", async () => {
+    mocks.provider.mockReturnValue("better-auth");
+    mocks.verify.mockResolvedValue(null);
+    for (const type of ["invite", "recovery", "magiclink"]) {
+      expect(where(await call(`token=${TOKEN}&type=${type}`))).toBe(
+        "/login?error=auth-failed",
+      );
+    }
   });
 
   it("does not audit an invite or a reset link as a sign-in link", async () => {

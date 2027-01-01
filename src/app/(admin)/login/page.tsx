@@ -19,6 +19,8 @@ const ERRORS: Record<string, string> = {
     "This account isn't authorized for the admin. Contact the firm owner to request access.",
   "auth-failed":
     "That link has expired or was already used. Request a new one below.",
+  "signin-link":
+    "That sign-in link has expired or was already used. Enter your email below and press “Email me a sign-in link” to get a new one.",
   "missing-code":
     "That link was incomplete. Open it again from the email, or request a new one below.",
 };
@@ -44,10 +46,15 @@ export default async function LoginPage({ searchParams }: Props) {
       ) : null}
       {error ? (
         <div className="mt-5 rounded-md border border-destructive/30 bg-destructive/10 p-3 text-xs text-destructive">
-          {error}{" "}
-          <Link href="/forgot-password" className="font-medium underline">
-            Reset password
-          </Link>
+          {error}
+          {params.error === "signin-link" ? null : (
+            <>
+              {" "}
+              <Link href="/forgot-password" className="font-medium underline">
+                Reset password
+              </Link>
+            </>
+          )}
         </div>
       ) : null}
 
